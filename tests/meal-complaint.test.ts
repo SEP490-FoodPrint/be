@@ -1,5 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import type { TestContext } from "node:test";
+import express from "express";
+import type { RequestHandler } from "express";
 import {
   validateComplaintComment,
   validateComplaintReopen,
@@ -9,14 +12,15 @@ import {
 } from "../src/modules/feedback/feedback.validation";
 import { createFeedbackRepository } from "../src/modules/feedback/feedback.repository";
 import { createFeedbackService } from "../src/modules/feedback/feedback.service";
+import { createFeedbackRouter } from "../src/modules/feedback/feedback.routes";
+import { globalErrorHandler } from "../src/middlewares/error.middleware";
+import { startHttp } from "./helpers/http";
 import type { AuthPrincipal } from "../src/types/auth";
 import { listScopes } from "../src/utils/resource-access";
 import type { Prisma, PrismaClient } from "../src/generated/prisma/client";
 import type { FeedbackRepository } from "../src/modules/feedback/feedback.repository";
 import type { ComplaintTicketRepository } from "../src/modules/complaint-ticket/complaint-ticket.repository";
 import type { EvidenceStorage } from "../src/utils/evidence-files";
-import { HttpError } from "../src/utils/http-error";
-import { RequestValidationError } from "../src/utils/request-validation";
 
 const principal = (overrides: Partial<AuthPrincipal> = {}): AuthPrincipal => ({
   id: "10000000-0000-4000-8000-000000000001",
@@ -261,14 +265,17 @@ void test("RESOLVED: người gửi có 48h để Hài lòng / Yêu cầu xử l
 });
 
 // ---------------------------------------------------------------------------
-// Unit test cho FeedbackService.create (tạo khiếu nại bữa ăn) theo ma trận UTCID.
+// Unit test cho POST /api/meal-complaints (tạo khiếu nại bữa ăn) theo ma trận UTCID.
 // Precondition chung: GVCN lớp 5A đủ quyền `meal_complaint.submit`, trường ACTIVE,
 // hôm nay (NOW) lớp có suất trưa đã giao (DISTRIBUTED) và suất chiều đã chốt (FINALIZED).
-// Body đi qua `validateCreateComplaint` như controller trước khi vào service.
+// Mỗi UTC gửi một request HTTP thật qua `createFeedbackRouter` (auth giả gắn principal,
+// middleware quyền, multer `files`, controller, validation, service) + `globalErrorHandler`;
+// lỗi được quan sát là response HTTP. Repository, DB và lưu trữ tệp đều là bản giả.
 // ---------------------------------------------------------------------------
 const LUNCH_ID = "10000000-0000-4000-8000-000000000021";
 const AFTERNOON_ID = "10000000-0000-4000-8000-000000000022";
 const CREATED_ID = "10000000-0000-4000-8000-000000000030";
+const COMPLAINTS_PATH = "/api/meal-complaints";
 
 function identityOf(actor: AuthPrincipal) {
   return {
@@ -291,6 +298,41 @@ function identityOf(actor: AuthPrincipal) {
   };
 }
 
+interface UploadFile {
+  name: string;
+  type: string;
+  content: Buffer;
+}
+interface ApiBody {
+  success: boolean;
+  statusCode: number;
+  message: string;
+  data?: {
+    code: string;
+    title: string;
+    description: string;
+    complaintType: string;
+    status: string;
+    meal: { className: string; mealType: string; allocationStatus: string };
+    attachments: { fileName: string; mimeType: string; sizeBytes: number }[];
+  };
+  error?: { fields: { field: string; message: string }[] };
+}
+
+const pngFile = (name = "anh-bua-an.png"): UploadFile => ({
+  name,
+  type: "image/png",
+  content: Buffer.concat([
+    Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]),
+    Buffer.from("png-body"),
+  ]),
+});
+const pdfFile = (name = "bien-ban.pdf"): UploadFile => ({
+  name,
+  type: "application/pdf",
+  content: Buffer.from("%PDF-1.4 bien ban"),
+});
+
 function createFixture(
   options: {
     actor?: AuthPrincipal;
@@ -302,6 +344,16 @@ function createFixture(
   const actor = options.actor ?? principal();
   const created: Record<string, unknown>[] = [];
   const history: string[] = [];
+  const uploads: string[] = [];
+  const attachments: {
+    complaintId: string;
+    files: {
+      publicId: string;
+      mimeType: string;
+      sizeBytes: number;
+      fileName: string;
+    }[];
+  }[] = [];
   const emails: {
     complaintId: string;
     event: string;
@@ -373,7 +425,17 @@ function createFixture(
               },
             },
           },
-          attachments: [],
+          attachments: attachments
+            .flatMap((item) => item.files)
+            .map((file, index) => ({
+              id: `att-${index + 1}`,
+              storagePublicId: file.publicId,
+              mimeType: file.mimeType,
+              sizeBytes: file.sizeBytes,
+              originalFilename: file.fileName,
+              uploaderSide: "REQUESTER",
+              createdAt: NOW,
+            })),
           comments: [],
         }),
       );
@@ -381,7 +443,13 @@ function createFixture(
   } as unknown as FeedbackRepository;
   const tickets = {
     allocateCode: () => Promise.resolve("FP-MC-58213"),
-    addAttachments: () => Promise.resolve(),
+    addAttachments: (
+      _tx: unknown,
+      input: (typeof attachments)[number] & { side: string },
+    ) => {
+      attachments.push(input);
+      return Promise.resolve();
+    },
     recordCreated: (_tx: unknown, id: string) => {
       history.push(id);
       return Promise.resolve();
@@ -407,10 +475,14 @@ function createFixture(
       return Promise.resolve();
     },
   } as unknown as ComplaintTicketRepository;
+  // Lưu trữ giả: không gọi Cloudinary, chỉ ghi lại publicId đã "upload".
   const storage = {
-    upload: () => Promise.reject(new Error("không dùng")),
+    upload: (_file: unknown, publicId: string) => {
+      uploads.push(publicId);
+      return Promise.resolve();
+    },
     remove: () => Promise.resolve(),
-    url: () => "https://example.test/file",
+    url: (publicId: string) => `https://example.test/${publicId}`,
   } as unknown as EvidenceStorage;
   const service = createFeedbackService(
     repository,
@@ -424,35 +496,86 @@ function createFixture(
     created,
     history,
     emails,
-    // Giống controller: body được validate trước khi vào service.
-    create: (body: Record<string, unknown>, who: AuthPrincipal = actor) =>
-      service.create(validateCreateComplaint(body), who),
+    uploads,
+    attachments,
+    /** Gửi `POST /api/meal-complaints` như client: JSON, hoặc multipart khi có tệp. */
+    async post(
+      context: TestContext,
+      body: Record<string, string>,
+      files: UploadFile[] = [],
+      who: AuthPrincipal = actor,
+    ) {
+      context.mock.method(console, "error", () => undefined);
+      const authHandler: RequestHandler = (req, _res, next) => {
+        req.auth = who;
+        next();
+      };
+      const app = express();
+      app.use(express.json());
+      app.use(COMPLAINTS_PATH, createFeedbackRouter(service, authHandler));
+      app.use(globalErrorHandler);
+      const http = await startHttp(app);
+      try {
+        let init: RequestInit;
+        if (files.length) {
+          const form = new FormData();
+          for (const [key, value] of Object.entries(body))
+            form.append(key, value);
+          for (const file of files)
+            form.append(
+              "files",
+              new Blob([new Uint8Array(file.content)], { type: file.type }),
+              file.name,
+            );
+          init = { method: "POST", body: form };
+        } else
+          init = {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(body),
+          };
+        const response = await http.request(COMPLAINTS_PATH, init);
+        return { status: response.status, body: response.body as ApiBody };
+      } finally {
+        await http.close();
+      }
+    },
   };
 }
-const complaintBody = (extra: Record<string, unknown> = {}) => ({
+const complaintBody = (extra: Record<string, string> = {}) => ({
   dailyMealPortionId: LUNCH_ID,
   complaintType: "MEAL_QUALITY",
   title: "Suất ăn có mùi lạ",
   description: "Suất ăn có mùi bất thường.",
   ...extra,
 });
-const fieldError = (field: string, message: string) => (error: unknown) =>
-  error instanceof RequestValidationError &&
-  error.fields.some(
-    (issue) => issue.field === field && issue.message === message,
-  );
-const statusError = (statusCode: number, message: string) => (error: unknown) =>
-  error instanceof HttpError &&
-  error.statusCode === statusCode &&
-  error.message === message;
+const CREATED_MESSAGE = "Gửi khiếu nại thành công";
+const validationResponse = (field: string, message: string) => ({
+  success: false,
+  statusCode: 400,
+  message: "Thông tin chưa đúng. Kiểm tra lại.",
+  error: { fields: [{ field, message }] },
+});
+const businessResponse = (statusCode: number, message: string) => ({
+  success: false,
+  statusCode,
+  message,
+});
 
-void test("UTCID01 [N] create: GVCN gửi MEAL_QUALITY cho suất trưa đã giao → tạo khiếu nại FP-MC, ghi lịch sử, gửi email", async () => {
+void test("UTCID01 [N] create: GVCN gửi MEAL_QUALITY cho suất trưa đã giao → 201, tạo khiếu nại FP-MC, ghi lịch sử, gửi email", async (context) => {
   const fixture = createFixture();
-  const result = await fixture.create(complaintBody());
-  assert.equal(result.code, "FP-MC-58213");
-  assert.equal(result.complaintType, "MEAL_QUALITY");
-  assert.equal(result.meal.className, "5A");
-  assert.equal(result.meal.mealType, "LUNCH");
+  const response = await fixture.post(context, complaintBody());
+  assert.equal(response.status, 201);
+  assert.equal(response.body.success, true);
+  assert.equal(response.body.statusCode, 201);
+  assert.equal(response.body.message, CREATED_MESSAGE);
+  const data = response.body.data;
+  assert.equal(data?.code, "FP-MC-58213");
+  assert.equal(data?.complaintType, "MEAL_QUALITY");
+  assert.equal(data?.status, "NEW");
+  assert.equal(data?.meal.className, "5A");
+  assert.equal(data?.meal.mealType, "LUNCH");
+  assert.deepEqual(data?.attachments, []);
   assert.deepEqual(fixture.created[0], {
     code: "FP-MC-58213",
     title: "Suất ăn có mùi lạ",
@@ -466,82 +589,121 @@ void test("UTCID01 [N] create: GVCN gửi MEAL_QUALITY cho suất trưa đã gia
   assert.deepEqual(fixture.history, [CREATED_ID]);
   assert.equal(fixture.emails.length, 1);
   assert.equal(fixture.emails[0]?.event, "CREATED");
+  assert.equal(fixture.uploads.length, 0);
 });
 
-void test("UTCID02 [N] create: Ban đại diện phụ huynh gửi FOOD_HYGIENE → tạo thành công", async () => {
+void test("UTCID02 [N] create: Ban đại diện phụ huynh gửi FOOD_HYGIENE → 201", async (context) => {
   const fixture = createFixture({
     actor: principal({ role: "PARENTS_COMMITTEE" }),
   });
-  const result = await fixture.create(
+  const response = await fixture.post(
+    context,
     complaintBody({ complaintType: "FOOD_HYGIENE" }),
   );
-  assert.equal(result.complaintType, "FOOD_HYGIENE");
+  assert.equal(response.status, 201);
+  assert.equal(response.body.success, true);
+  assert.equal(response.body.message, CREATED_MESSAGE);
+  assert.equal(response.body.data?.complaintType, "FOOD_HYGIENE");
+  assert.equal(response.body.data?.status, "NEW");
   assert.equal(fixture.created[0]?.senderRoleCode, "PARENTS_COMMITTEE");
 });
 
-void test("UTCID03 [N] create: loại OTHER cho suất chiều đã chốt (FINALIZED) → tạo thành công", async () => {
+void test("UTCID03 [N] create: loại OTHER cho suất chiều đã chốt (FINALIZED) → 201", async (context) => {
   const fixture = createFixture();
-  const result = await fixture.create(
+  const response = await fixture.post(
+    context,
     complaintBody({ dailyMealPortionId: AFTERNOON_ID, complaintType: "OTHER" }),
   );
-  assert.equal(result.complaintType, "OTHER");
-  assert.equal(result.meal.mealType, "AFTERNOON");
+  assert.equal(response.status, 201);
+  assert.equal(response.body.message, CREATED_MESSAGE);
+  assert.equal(response.body.data?.complaintType, "OTHER");
+  assert.equal(response.body.data?.meal.mealType, "AFTERNOON");
+  assert.equal(response.body.data?.meal.allocationStatus, "FINALIZED");
 });
 
-void test("UTCID04 [B] create: tiêu đề đúng 5 ký tự → hợp lệ", async () => {
+void test("UTCID04 [B] create: tiêu đề đúng 5 ký tự → 201", async (context) => {
   const fixture = createFixture();
-  const result = await fixture.create(complaintBody({ title: "Cơm s" }));
-  assert.equal(result.title, "Cơm s");
+  const response = await fixture.post(
+    context,
+    complaintBody({ title: "Cơm s" }),
+  );
+  assert.equal(response.status, 201);
+  assert.equal(response.body.message, CREATED_MESSAGE);
+  assert.equal(response.body.data?.title, "Cơm s");
 });
 
-void test("UTCID05 [B] create: tiêu đề 4 ký tự → lỗi 'Tiêu đề tối thiểu 5 ký tự'", async () => {
+void test("UTCID05 [B] create: tiêu đề 4 ký tự → 400 'Tiêu đề tối thiểu 5 ký tự'", async (context) => {
   const fixture = createFixture();
-  await assert.rejects(
-    async () => fixture.create(complaintBody({ title: "Cơmm" })),
-    fieldError("title", "Tiêu đề tối thiểu 5 ký tự"),
+  const response = await fixture.post(
+    context,
+    complaintBody({ title: "Cơmm" }),
+  );
+  assert.equal(response.status, 400);
+  assert.deepEqual(
+    response.body,
+    validationResponse("title", "Tiêu đề tối thiểu 5 ký tự"),
   );
   assert.equal(fixture.created.length, 0);
 });
 
-void test("UTCID06 [B] create: tiêu đề đúng 255 ký tự → hợp lệ", async () => {
+void test("UTCID06 [B] create: tiêu đề đúng 255 ký tự → 201", async (context) => {
   const fixture = createFixture();
   const title = "ạ".repeat(255);
-  const result = await fixture.create(complaintBody({ title }));
-  assert.equal(result.title, title);
+  const response = await fixture.post(context, complaintBody({ title }));
+  assert.equal(response.status, 201);
+  assert.equal(response.body.message, CREATED_MESSAGE);
+  assert.equal(response.body.data?.title, title);
 });
 
-void test("UTCID07 [B] create: tiêu đề 256 ký tự → lỗi 'Tiêu đề chỉ nhận tối đa 255 ký tự'", async () => {
+void test("UTCID07 [B] create: tiêu đề 256 ký tự → 400 'Tiêu đề chỉ nhận tối đa 255 ký tự'", async (context) => {
   const fixture = createFixture();
-  await assert.rejects(
-    async () => fixture.create(complaintBody({ title: "ạ".repeat(256) })),
-    fieldError("title", "Tiêu đề chỉ nhận tối đa 255 ký tự"),
+  const response = await fixture.post(
+    context,
+    complaintBody({ title: "ạ".repeat(256) }),
+  );
+  assert.equal(response.status, 400);
+  assert.deepEqual(
+    response.body,
+    validationResponse("title", "Tiêu đề chỉ nhận tối đa 255 ký tự"),
   );
   assert.equal(fixture.created.length, 0);
 });
 
-void test("UTCID08 [B] create: nội dung đúng 10 ký tự → hợp lệ", async () => {
+void test("UTCID08 [B] create: nội dung đúng 10 ký tự → 201", async (context) => {
   const fixture = createFixture();
-  const result = await fixture.create(
+  const response = await fixture.post(
+    context,
     complaintBody({ description: "Cơm bị sốn" }),
   );
-  assert.equal(result.description, "Cơm bị sốn");
+  assert.equal(response.status, 201);
+  assert.equal(response.body.message, CREATED_MESSAGE);
+  assert.equal(response.body.data?.description, "Cơm bị sốn");
 });
 
-void test("UTCID09 [B] create: nội dung 9 ký tự → lỗi 'Nội dung tối thiểu 10 ký tự'", async () => {
+void test("UTCID09 [B] create: nội dung 9 ký tự → 400 'Nội dung tối thiểu 10 ký tự'", async (context) => {
   const fixture = createFixture();
-  await assert.rejects(
-    async () => fixture.create(complaintBody({ description: "Cơm bị số" })),
-    fieldError("description", "Nội dung tối thiểu 10 ký tự"),
+  const response = await fixture.post(
+    context,
+    complaintBody({ description: "Cơm bị số" }),
+  );
+  assert.equal(response.status, 400);
+  assert.deepEqual(
+    response.body,
+    validationResponse("description", "Nội dung tối thiểu 10 ký tự"),
   );
   assert.equal(fixture.created.length, 0);
 });
 
-void test("UTCID10 [A] create: loại HEALTH_ISSUE → lỗi, vấn đề sức khỏe gửi qua báo cáo sự cố", async () => {
+void test("UTCID10 [A] create: loại HEALTH_ISSUE → 400, vấn đề sức khỏe gửi qua báo cáo sự cố", async (context) => {
   const fixture = createFixture();
-  await assert.rejects(
-    async () =>
-      fixture.create(complaintBody({ complaintType: "HEALTH_ISSUE" })),
-    fieldError(
+  const response = await fixture.post(
+    context,
+    complaintBody({ complaintType: "HEALTH_ISSUE" }),
+  );
+  assert.equal(response.status, 400);
+  assert.deepEqual(
+    response.body,
+    validationResponse(
       "complaintType",
       "Loại khiếu nại không hợp lệ; vấn đề sức khỏe gửi qua báo cáo sự cố",
     ),
@@ -549,72 +711,193 @@ void test("UTCID10 [A] create: loại HEALTH_ISSUE → lỗi, vấn đề sức 
   assert.equal(fixture.created.length, 0);
 });
 
-void test("UTCID11 [A] create: dailyMealPortionId không phải UUID → lỗi 'Mục đã chọn không hợp lệ.'", async () => {
+void test("UTCID11 [A] create: dailyMealPortionId không phải UUID → 400 'Mục đã chọn không hợp lệ.'", async (context) => {
   const fixture = createFixture();
-  await assert.rejects(
-    async () => fixture.create(complaintBody({ dailyMealPortionId: "abc" })),
-    fieldError("dailyMealPortionId", "Mục đã chọn không hợp lệ."),
+  const response = await fixture.post(
+    context,
+    complaintBody({ dailyMealPortionId: "abc" }),
+  );
+  assert.equal(response.status, 400);
+  assert.deepEqual(
+    response.body,
+    validationResponse("dailyMealPortionId", "Mục đã chọn không hợp lệ."),
   );
   assert.equal(fixture.created.length, 0);
 });
 
-void test("UTCID12 [A] create: Ban giám hiệu gửi khiếu nại → 403", async () => {
-  const fixture = createFixture({ actor: board() });
-  await assert.rejects(
-    async () => fixture.create(complaintBody()),
-    statusError(403, "Vai trò không được phép gửi khiếu nại"),
+void test("UTCID12 [A] create: Ban giám hiệu được cấp quyền meal_complaint.submit vẫn không được gửi khiếu nại → 403 theo vai trò", async (context) => {
+  // Có quyền nên qua được middleware; service chặn theo vai trò người gửi.
+  const fixture = createFixture({
+    actor: board({
+      permissions: [
+        "meal_complaint.view",
+        "meal_complaint.respond",
+        "meal_complaint.submit",
+      ],
+    }),
+  });
+  const response = await fixture.post(context, complaintBody());
+  assert.equal(response.status, 403);
+  assert.deepEqual(
+    response.body,
+    businessResponse(403, "Vai trò không được phép gửi khiếu nại"),
   );
   assert.equal(fixture.created.length, 0);
 });
 
-void test("UTCID13 [A] create: GVCN thiếu quyền meal_complaint.submit → 403", async () => {
+void test("UTCID13 [A] create: GVCN thiếu quyền meal_complaint.submit → 403", async (context) => {
   const fixture = createFixture({
     actor: principal({ permissions: ["meal_complaint.view"] }),
   });
-  await assert.rejects(
-    async () => fixture.create(complaintBody()),
-    statusError(403, "Bạn không có quyền thực hiện thao tác này"),
+  const response = await fixture.post(context, complaintBody());
+  assert.equal(response.status, 403);
+  assert.deepEqual(
+    response.body,
+    businessResponse(403, "Bạn không có quyền thực hiện thao tác này"),
   );
   assert.equal(fixture.created.length, 0);
 });
 
-void test("UTCID14 [A] create: suất ăn không thuộc lớp/hôm nay → 404", async () => {
+void test("UTCID14 [A] create: suất ăn không thuộc lớp/hôm nay → 404", async (context) => {
   const fixture = createFixture();
-  await assert.rejects(
-    async () =>
-      fixture.create(
-        complaintBody({
-          dailyMealPortionId: "10000000-0000-4000-8000-000000000099",
-        }),
-      ),
-    statusError(404, "Suất ăn không thuộc phạm vi được gửi hôm nay"),
+  const response = await fixture.post(
+    context,
+    complaintBody({
+      dailyMealPortionId: "10000000-0000-4000-8000-000000000099",
+    }),
+  );
+  assert.equal(response.status, 404);
+  assert.deepEqual(
+    response.body,
+    businessResponse(404, "Suất ăn không thuộc phạm vi được gửi hôm nay"),
   );
   assert.equal(fixture.created.length, 0);
 });
 
-void test("UTCID15 [A] create: bữa ăn chưa xác nhận giao (ALLOCATED) → 409", async () => {
+void test("UTCID15 [A] create: bữa ăn chưa xác nhận giao (ALLOCATED) → 409", async (context) => {
   const fixture = createFixture({ lunchStatus: "ALLOCATED" });
-  await assert.rejects(
-    async () => fixture.create(complaintBody()),
-    statusError(409, "Bữa ăn chưa được xác nhận giao"),
+  const response = await fixture.post(context, complaintBody());
+  assert.equal(response.status, 409);
+  assert.deepEqual(
+    response.body,
+    businessResponse(409, "Bữa ăn chưa được xác nhận giao"),
   );
   assert.equal(fixture.created.length, 0);
 });
 
-void test("UTCID16 [A] create: GVCN chưa được phân công chủ nhiệm → 404", async () => {
+void test("UTCID16 [A] create: GVCN chưa được phân công chủ nhiệm → 404", async (context) => {
   const fixture = createFixture({ classes: [] });
-  await assert.rejects(
-    async () => fixture.create(complaintBody()),
-    statusError(404, "Chưa có phân công chủ nhiệm trong niên khóa hiện tại"),
+  const response = await fixture.post(context, complaintBody());
+  assert.equal(response.status, 404);
+  assert.deepEqual(
+    response.body,
+    businessResponse(
+      404,
+      "Chưa có phân công chủ nhiệm trong niên khóa hiện tại",
+    ),
   );
   assert.equal(fixture.created.length, 0);
 });
 
-void test("UTCID17 [A] create: trường không còn hoạt động → 409", async () => {
+void test("UTCID17 [A] create: trường không còn hoạt động → 409", async (context) => {
   const fixture = createFixture({ schoolStatus: "INACTIVE" });
-  await assert.rejects(
-    async () => fixture.create(complaintBody()),
-    statusError(409, "Trường không còn hoạt động"),
+  const response = await fixture.post(context, complaintBody());
+  assert.equal(response.status, 409);
+  assert.deepEqual(
+    response.body,
+    businessResponse(409, "Trường không còn hoạt động"),
   );
+  assert.equal(fixture.created.length, 0);
+});
+
+void test("UTCID18 [B] create: nội dung đúng 2000 ký tự → 201", async (context) => {
+  const fixture = createFixture();
+  const description = "ạ".repeat(2000);
+  const response = await fixture.post(context, complaintBody({ description }));
+  assert.equal(response.status, 201);
+  assert.equal(response.body.message, CREATED_MESSAGE);
+  assert.equal(response.body.data?.description, description);
+  assert.equal(fixture.created.length, 1);
+});
+
+void test("UTCID19 [B] create: nội dung 2001 ký tự → 400 theo field description", async (context) => {
+  const fixture = createFixture();
+  const response = await fixture.post(
+    context,
+    complaintBody({ description: "ạ".repeat(2001) }),
+  );
+  assert.equal(response.status, 400);
+  assert.deepEqual(
+    response.body,
+    validationResponse("description", "Giá trị không hợp lệ"),
+  );
+  assert.equal(fixture.created.length, 0);
+});
+
+void test("UTCID20 [N] create: kèm 1 tệp PNG hợp lệ (multipart) → 201, tệp được lưu vào khiếu nại", async (context) => {
+  const fixture = createFixture();
+  const file = pngFile();
+  const response = await fixture.post(context, complaintBody(), [file]);
+  assert.equal(response.status, 201);
+  assert.equal(response.body.message, CREATED_MESSAGE);
+  assert.equal(response.body.data?.code, "FP-MC-58213");
+  assert.deepEqual(
+    response.body.data?.attachments.map(
+      ({ fileName, mimeType, sizeBytes }) => ({
+        fileName,
+        mimeType,
+        sizeBytes,
+      }),
+    ),
+    [
+      {
+        fileName: "anh-bua-an.png",
+        mimeType: "image/png",
+        sizeBytes: file.content.length,
+      },
+    ],
+  );
+  assert.equal(fixture.uploads.length, 1);
+  assert.match(
+    fixture.uploads[0] ?? "",
+    new RegExp(`^foodprint/complaints/${fixture.actor.id}/[0-9a-f-]+\\.png$`),
+  );
+  assert.equal(fixture.attachments.length, 1);
+  assert.equal(fixture.attachments[0]?.complaintId, CREATED_ID);
+  assert.equal(fixture.attachments[0]?.files[0]?.publicId, fixture.uploads[0]);
+});
+
+void test("UTCID21 [B] create: kèm đúng 5 tệp (tối đa) → 201", async (context) => {
+  const fixture = createFixture();
+  const files = [
+    pngFile("anh-1.png"),
+    pngFile("anh-2.png"),
+    pngFile("anh-3.png"),
+    pdfFile("bien-ban-1.pdf"),
+    pdfFile("bien-ban-2.pdf"),
+  ];
+  const response = await fixture.post(context, complaintBody(), files);
+  assert.equal(response.status, 201);
+  assert.equal(response.body.message, CREATED_MESSAGE);
+  assert.deepEqual(
+    response.body.data?.attachments.map((item) => item.fileName),
+    files.map((file) => file.name),
+  );
+  assert.equal(fixture.uploads.length, 5);
+  assert.equal(fixture.attachments[0]?.files.length, 5);
+});
+
+void test("UTCID22 [B] create: kèm 6 tệp → 400 'Chỉ được đính kèm tối đa 5 tệp'", async (context) => {
+  const fixture = createFixture();
+  const files = Array.from({ length: 6 }, (_, index) =>
+    pngFile(`anh-${index + 1}.png`),
+  );
+  const response = await fixture.post(context, complaintBody(), files);
+  assert.equal(response.status, 400);
+  assert.deepEqual(
+    response.body,
+    validationResponse("files", "Chỉ được đính kèm tối đa 5 tệp"),
+  );
+  assert.equal(fixture.uploads.length, 0);
   assert.equal(fixture.created.length, 0);
 });
