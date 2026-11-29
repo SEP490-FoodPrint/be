@@ -13,6 +13,7 @@ import {
   validateClassStatus,
   validateCopyClasses,
   validateImportClasses,
+  validateMealPortionLockQuery,
 } from "./class.validation";
 
 export function createClassController(service: ClassService = classService) {
@@ -29,6 +30,13 @@ export function createClassController(service: ClassService = classService) {
       const query = validateClassListQuery(req.query);
       const result = await service.getAll(query, requirePrincipal(req));
       sendSuccess(res, result, "Lấy danh sách lớp học thành công");
+    }),
+    getMealPortionLock: asyncHandler(async (req, res) => {
+      const { academicYear } = validateMealPortionLockQuery(req.query);
+      sendSuccess(
+        res,
+        await service.getMealPortionLock(academicYear, requirePrincipal(req)),
+      );
     }),
     getAcademicYears: asyncHandler(async (req, res) => {
       sendSuccess(res, await service.getAcademicYears(requirePrincipal(req)));

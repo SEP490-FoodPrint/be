@@ -56,7 +56,11 @@ import {
   kitchenSummarySelect as select,
 } from "./kitchen.repository";
 import { recordPhotoUrl } from "../../utils/record-photo";
-import { grossFromNet, netFromGross } from "../../utils/waste-rate";
+import {
+  directUseWasteRate,
+  grossFromNet,
+  netFromGross,
+} from "../../utils/waste-rate";
 import { gradeDishLines } from "../../utils/dish-portion";
 import { convertQuantity } from "../../utils/quantity-conversion";
 import { addPortion, portionsOrNull } from "../../utils/portions";
@@ -1174,10 +1178,10 @@ function dto(batch: Detail): CookingBatchDetailDTO {
     quantityUsed: lot.quantityUsed.toString(),
     cookedQuantity: netFromGross(
       lot.quantityUsed,
-      lot.IngredientLot?.DeliveryItem?.IngredientEntry?.wasteRate ??
-        lot.IngredientLot?.DeliveryItem?.SupplyRequestItem?.IngredientEntry
-          ?.wasteRate ??
-        0,
+      directUseWasteRate(
+        lot.IngredientLot?.DeliveryItem?.IngredientEntry ??
+          lot.IngredientLot?.DeliveryItem?.SupplyRequestItem?.IngredientEntry,
+      ),
     )
       .toDecimalPlaces(3)
       .toString(),
@@ -1616,7 +1620,10 @@ export function createKitchenLifecycle(
         const sharedSeasoningIds = new Set(
           (menu.mealSeasonings ?? []).map((row) => row.ingredientEntryId),
         );
-        const wasteByEntry = new Map<string, Prisma.Decimal>();
+        const wasteByEntry = new Map<
+          string,
+          ReturnType<typeof directUseWasteRate>
+        >();
         const recipes = menu.menuDayDishes
           .filter((dish) => !input.dishId || dish.dishId === input.dishId)
           .flatMap((dish) => {
@@ -1632,13 +1639,14 @@ export function createKitchenLifecycle(
                   "Nguyên liệu chưa có trong kho trường.",
                 );
               // Thực đơn lưu định lượng thành phẩm; bếp lấy hàng theo lượng sống đã tính hao hụt.
-              wasteByEntry.set(entries[0].id, entries[0].wasteRate);
+              const wasteRate = directUseWasteRate(entries[0]);
+              wasteByEntry.set(entries[0].id, wasteRate);
               return {
                 ingredientEntryId: entries[0].id,
                 ingredientName: row.ingredient.name,
                 quantityPerPortion: grossFromNet(
                   row.quantityPerPortion,
-                  entries[0].wasteRate,
+                  wasteRate,
                 ).toString(),
                 unit: row.unit,
               };

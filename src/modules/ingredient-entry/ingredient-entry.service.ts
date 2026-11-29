@@ -7,6 +7,7 @@ import {
   withSchoolTransaction,
 } from "../../utils/authorization";
 import { HttpError } from "../../utils/http-error";
+import { assertWasteRateUnlocked } from "../supply-round/pipeline-lock";
 import { withReadTransaction } from "../../utils/read-transaction";
 import {
   listWindow,
@@ -126,6 +127,14 @@ export function createIngredientEntryService(
               404,
               "Không tìm thấy nguyên liệu trong danh mục của trường",
             );
+          if (entry.wasteRate.toFixed(4) === input.wasteRate)
+            return toWasteRateDto(entry);
+          await assertWasteRateUnlocked(
+            tx,
+            schoolId,
+            entry.id,
+            entry.Ingredient.name,
+          );
           return toWasteRateDto(
             await repository.updateWasteRate(tx, entry.id, input.wasteRate),
           );

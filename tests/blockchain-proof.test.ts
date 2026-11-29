@@ -445,13 +445,15 @@ function proofHarness(
           (v) => v.kind === "delivery-declarations" && v.recordId === id,
         ),
       ),
-    hasDistributionVersion: (_db: unknown, school: string, date: string) =>
+    latestDistributionVersion: (_db: unknown, school: string, date: string) =>
       Promise.resolve(
-        versions.some(
-          (v) =>
-            v.kind === "meal-distributions" &&
-            v.recordId === `${school}:${date}`,
-        ),
+        versions
+          .filter(
+            (v) =>
+              v.kind === "meal-distributions" &&
+              v.recordId === `${school}:${date}`,
+          )
+          .sort((a, b) => b.version - a.version)[0] ?? null,
       ),
     readDistribution: () => Promise.resolve(distribution),
     cookingBatchHashes: () =>
@@ -1128,6 +1130,58 @@ void test("meal distribution is one proof per school-day, linked to its cooking 
     null,
   );
   assert.equal(await disabled.service.prepareDeliveryDeclared(tx, A, C), null);
+});
+
+void test("TCC-7: each confirmed meal seals a new version of the school-day distribution", async () => {
+  const h = proofHarness();
+  const D = "44444444-4444-4444-8444-444444444444";
+  const date = "2026-11-15";
+  // Lunch confirmed → version 1 with lunch only.
+  const lunch = await h.service.prepareMealDistributed(tx, C, date, B);
+  assert.ok(lunch);
+  // Confirming nothing new adds no version.
+  assert.equal(await h.service.prepareMealDistributed(tx, C, date, B), null);
+
+  // Afternoon meal confirmed → version 2 covering both meals, linked to v1.
+  h.distribution.push({
+    id: D,
+    dailyMealPortionId: D,
+    distributedAt: at,
+    distributedByUserId: B,
+    DailyMealPortion: { classId: A, mealType: "AFTERNOON", totalPortions: 5 },
+    mealAllocationBatches: [
+      { cookingBatchId: B, dishId: A, allocatedPortions: 5 },
+    ],
+  });
+  const afternoon = await h.service.prepareMealDistributed(tx, C, date, B);
+  assert.ok(afternoon);
+  assert.equal(await h.service.prepareMealDistributed(tx, C, date, B), null);
+
+  const proofs = h.versions.filter((v) => v.kind === "meal-distributions");
+  assert.equal(proofs.length, 2);
+  const [v1, v2] = proofs;
+  assert.equal(v1.version, 1);
+  assert.equal(v1.previousVersionId, null);
+  assert.equal(v2.version, 2);
+  assert.equal(v2.previousVersionId, v1.id);
+  const meals = (version: (typeof proofs)[number]) =>
+    (
+      version.snapshot as { allocations: { mealType: string }[] }
+    ).allocations.map((a) => a.mealType);
+  assert.deepEqual(meals(v1), ["LUNCH"]);
+  assert.deepEqual(meals(v2).sort(), ["AFTERNOON", "LUNCH"]);
+  assert.equal((v2.snapshot as { totalPortions: number }).totalPortions, 13);
+
+  // The older version still verifies after the later meal was added.
+  await h.service.anchorVersion(lunch);
+  await h.service.anchorVersion(afternoon);
+  for (const ref of [lunch, afternoon]) {
+    const check = await h.service.verify(
+      { kind: "meal-distributions", versionId: ref.id },
+      verifier,
+    );
+    assert.equal(check.verificationStatus, "VERIFIED", ref.id);
+  }
 });
 
 void test("chain links match, break on a tampered reference and skip unanchored ones", async () => {

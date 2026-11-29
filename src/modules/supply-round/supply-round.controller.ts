@@ -16,6 +16,13 @@ export const supplyRoundController = {
     );
     sendSuccess(res, result, "Đã tải kế hoạch theo đợt giao");
   }),
+  sync: asyncHandler(async (req, res) => {
+    const result = await supplyRoundService.sync(
+      validateRoundInput(roundQuerySchema, req.body),
+      req.auth!,
+    );
+    sendSuccess(res, result, "Đã đồng bộ kế hoạch theo đợt giao");
+  }),
   retry: asyncHandler(async (req, res) => {
     const result = await supplyRoundService.retry(
       validateRoundInput(roundDishParamsSchema, req.params),

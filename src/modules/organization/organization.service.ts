@@ -20,6 +20,7 @@ import {
 import { getPrisma } from "../../utils/database";
 import { toWardLocation } from "../../utils/ward-location";
 import { HttpError } from "../../utils/http-error";
+import { assertSchoolMealSettingsUnlocked } from "../supply-round/pipeline-lock";
 import { withReadTransaction } from "../../utils/read-transaction";
 import { listScopes } from "../../utils/resource-access";
 import {
@@ -342,8 +343,11 @@ export function createOrganizationService(
         await getClient(),
         principal,
         COOKING_MODE_PERMISSION,
-        (tx, actor, schoolId) => {
+        async (tx, actor, schoolId) => {
           assertCookingModeManager(actor);
+          const current = await data.findCookingMode(schoolId, tx);
+          if (current.cookingMode === input.cookingMode) return current;
+          await assertSchoolMealSettingsUnlocked(tx, schoolId, "chế độ nấu");
           return data.updateCookingMode(tx, schoolId, input.cookingMode);
         },
       );
@@ -400,8 +404,19 @@ export function createOrganizationService(
         await getClient(),
         principal,
         SAMPLE_POLICY_PERMISSION,
-        (tx, actor, schoolId) => {
+        async (tx, actor, schoolId) => {
           assertSamplePolicyManager(actor);
+          const current = await data.findSamplePolicy(schoolId, tx);
+          const values = mapSamplePolicy(current);
+          if (
+            Number(values.sampleGrams) !== Number(input.sampleGrams) ||
+            Number(values.sampleMilliliters) !== Number(input.sampleMilliliters)
+          )
+            await assertSchoolMealSettingsUnlocked(
+              tx,
+              schoolId,
+              "chính sách lưu mẫu",
+            );
           return data.saveSamplePolicy(tx, schoolId, {
             sampleGrams: input.sampleGrams,
             sampleMilliliters: input.sampleMilliliters,

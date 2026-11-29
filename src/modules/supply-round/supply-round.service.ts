@@ -30,6 +30,11 @@ import {
   type RoundRequest,
 } from "./supply-round.repository";
 import { convertQuantity } from "../../utils/quantity-conversion";
+import { vietnamToday } from "../../utils/date-time";
+import { newRoundEvents, type RoundEvents } from "./round-events";
+import { notifyRoundEvents } from "./supply-round-notification";
+
+export { newRoundEvents, type RoundEvents };
 import type {
   RoundApprovalDTO,
   RoundDishParamsDTO,
@@ -92,6 +97,72 @@ function isDeclared(request: RoundRequest) {
   );
 }
 
+/** Kho chỉ duyệt/lập lại kế hoạch của đợt có ngày giao là hôm nay (BUG-2 mục 4). */
+export function isRoundActionable(deliveryDate: Date, now: Date = new Date()) {
+  return deliveryDate.getTime() === vietnamToday(now).getTime();
+}
+
+const NOT_ACTIONABLE_MESSAGE = "Chỉ xử lý kế hoạch của đợt giao hôm nay.";
+
+export type WaitingStage = "DECLARE" | "DELIVER" | "RECEIVE" | "PLANNING";
+const WAITING_ORDER: readonly WaitingStage[] = [
+  "DECLARE",
+  "DELIVER",
+  "RECEIVE",
+  "PLANNING",
+];
+
+/**
+ * Giai đoạn đang chờ của một đơn với món còn `WAITING_SUPPLIERS` (BUG-2 mục 2).
+ * Đợt 2 nấu riêng chỉ chờ NCC khai báo lô; Đợt 1 và Đợt 2 nấu chung chờ nhận đủ hàng.
+ * `null` = đơn đã xong phần của NCC/kho, món chỉ còn chờ hệ thống lập mẻ.
+ */
+export function requestWaitingStage(
+  request: Pick<RoundRequest, "status" | "deliveries">,
+  separateRound2: boolean,
+): Exclude<WaitingStage, "PLANNING"> | null {
+  if (separateRound2)
+    return isDeclared(request as RoundRequest) ? null : "DECLARE";
+  const [delivery] = request.deliveries;
+  if (
+    !["ACCEPTED", "IN_PROGRESS", "COMPLETED"].includes(request.status) ||
+    !delivery
+  )
+    return "DECLARE";
+  if (request.deliveries.every(({ status }) => status === "RECEIVED"))
+    return null;
+  return request.deliveries.some(({ status }) =>
+    ["PREPARING", "IN_TRANSIT", "CREATED"].includes(status),
+  )
+    ? "DELIVER"
+    : "RECEIVE";
+}
+
+/** Giai đoạn chờ sớm nhất của món và các NCC đang ở giai đoạn đó. */
+export function dishWaiting(
+  stages: readonly {
+    supplierName: string;
+    stage: Exclude<WaitingStage, "PLANNING"> | null;
+  }[],
+): { waitingStage: WaitingStage; waitingSuppliers: string[] } {
+  const pending = stages.filter((row) => row.stage !== null);
+  if (!pending.length)
+    return { waitingStage: "PLANNING", waitingSuppliers: [] };
+  const waitingStage = WAITING_ORDER.find((stage) =>
+    pending.some((row) => row.stage === stage),
+  )!;
+  return {
+    waitingStage,
+    waitingSuppliers: [
+      ...new Set(
+        pending
+          .filter((row) => row.stage === waitingStage)
+          .map((row) => row.supplierName),
+      ),
+    ],
+  };
+}
+
 function waitingRequests(
   occurrence: RoundOccurrence,
   requests: RoundRequest[],
@@ -99,6 +170,44 @@ function waitingRequests(
   return requests.filter(
     (request) => usesRequest(occurrence, request) && !isDeclared(request),
   );
+}
+
+/**
+ * Giai đoạn kế tiếp của chuyến Đợt 2 nấu riêng theo trạng thái các món dùng hàng của chuyến.
+ * Chuyến không gắn món nào chỉ đi tiếp khi mọi món của đợt đã duyệt; chuyến có lượng
+ * lấy thêm dừng ở bước NCC xác nhận bổ sung lưu mẫu.
+ */
+export function nextPreparationStage(
+  states: readonly (string | undefined)[],
+  roundStates: readonly (string | undefined)[],
+  hasTopUp: boolean,
+): "PENDING_WAREHOUSE" | "TOP_UP_PENDING" | "READY_TO_DISPATCH" | null {
+  const relevant = states.length ? states : roundStates;
+  if (relevant.length && relevant.every((state) => state === "APPROVED"))
+    return hasTopUp ? "TOP_UP_PENDING" : "READY_TO_DISPATCH";
+  return states.some(
+    (state) => state === "PENDING_WAREHOUSE" || state === "APPROVED",
+  )
+    ? "PENDING_WAREHOUSE"
+    : null;
+}
+
+/** Kho duyệt hoặc hệ thống tự duyệt một món Đợt 2: duyệt phần gộp, mẻ mới và kế hoạch của món. */
+async function approveDishPlan(
+  tx: Tx,
+  roundId: string,
+  dishId: string,
+  actorId: string,
+  planVersion?: string,
+) {
+  await repository.approveParts(tx, roundId, dishId, actorId);
+  await repository.approveBatches(tx, roundId, dishId, "ROUND2_APPROVED");
+  await repository.updatePlan(tx, roundId, dishId, {
+    status: "APPROVED",
+    ...(planVersion !== undefined ? { planVersion, failureMessage: null } : {}),
+    approvedAt: new Date(),
+    approvedByUserId: actorId,
+  });
 }
 
 async function refreshRoundStatus(tx: Tx, round: Round) {
@@ -120,18 +229,19 @@ async function refreshStages(
   round: Round,
   requests: RoundRequest[],
   dishes: Map<string, RoundOccurrence[]>,
+  events?: RoundEvents,
 ) {
   if (round.batchNo === 2) {
     const plans = await repository.plans(tx, round.id);
     const statusFor = new Map(plans.map((plan) => [plan.dishId, plan.status]));
-    const roundSamples = await repository.batchSamples(tx, round.id);
-    // Chỉ mẻ lấy thêm làm chuyến chờ NCC xác nhận; mẻ cắt mẫu không cần NCC mang thêm
-    // (cùng điều kiện với danh sách lô lấy thêm của NCC).
+    // Cùng định nghĩa "lấy thêm" với danh sách lô của NCC (top-up.ts): chỉ chuyến có lượng
+    // NCC phải giao thêm mới dừng ở bước xác nhận bổ sung lưu mẫu.
     const topUpDeliveries = new Set(
-      roundSamples
-        .filter((sample) => sample.CookingBatch.sampleStrategy !== "CUT")
-        .map((sample) => sample.IngredientLot.DeliveryItem.Delivery.id),
+      (await repository.topUpLines(tx, round)).map(
+        (line) => line.IngredientLot.DeliveryItem.deliveryId,
+      ),
     );
+    const roundStates = [...dishes.keys()].map((id) => statusFor.get(id));
     for (const request of requests) {
       const delivery = request.deliveries[0];
       if (
@@ -143,24 +253,19 @@ async function refreshStages(
       const states = [...dishes.values()]
         .filter(([dish]) => usesRequest(dish, request))
         .map(([dish]) => statusFor.get(dish.dishId));
-      if (
-        (states.length || dishes.size) &&
-        states.every((state) => state === "APPROVED")
-      ) {
-        await repository.setStage(
-          tx,
-          delivery.id,
-          topUpDeliveries.has(delivery.id)
-            ? "TOP_UP_PENDING"
-            : "READY_TO_DISPATCH",
-        );
-      } else if (
-        states.some(
-          (state) => state === "PENDING_WAREHOUSE" || state === "APPROVED",
-        )
-      ) {
-        await repository.setStage(tx, delivery.id, "PENDING_WAREHOUSE");
-      }
+      const next = nextPreparationStage(
+        states,
+        roundStates,
+        topUpDeliveries.has(delivery.id),
+      );
+      if (!next || next === delivery.preparationStage) continue;
+      const changed = await repository.setStage(tx, delivery.id, next);
+      if (changed.count)
+        events?.stageChanges.push({
+          deliveryId: delivery.id,
+          from: delivery.preparationStage,
+          to: next,
+        });
     }
   }
   await refreshRoundStatus(tx, round);
@@ -181,6 +286,7 @@ async function planOne(
   actorId: string,
   requested: boolean,
   phase: RoundPhase,
+  events?: RoundEvents,
 ) {
   const requests = await repository.requests(tx, round);
   const occurrences = groupOccurrences(await repository.occurrences(tx, round));
@@ -226,21 +332,27 @@ async function planOne(
       actorId,
       phase,
     );
-    // Đợt 1 và Đợt 2 nấu chung tự động, kho không duyệt (V12, V14).
-    await repository.updatePlan(
-      tx,
-      round.id,
-      dishId,
-      phase === "ROUND2_SEPARATE"
-        ? { status: "PENDING_WAREHOUSE", planVersion, failureMessage: null }
-        : {
-            status: "APPROVED",
-            planVersion,
-            failureMessage: null,
-            approvedAt: new Date(),
-            approvedByUserId: actorId,
-          },
-    );
+    if (phase !== "ROUND2_SEPARATE") {
+      // Đợt 1 và Đợt 2 nấu chung tự động, kho không duyệt (V12, V14).
+      await repository.updatePlan(tx, round.id, dishId, {
+        status: "APPROVED",
+        planVersion,
+        failureMessage: null,
+        approvedAt: new Date(),
+        approvedByUserId: actorId,
+      });
+    } else if ((await repository.topUpLines(tx, round, dishId)).length) {
+      // Đợt 2 nấu riêng: chỉ món NCC phải giao thêm để lưu mẫu mới chờ kho duyệt.
+      await repository.updatePlan(tx, round.id, dishId, {
+        status: "PENDING_WAREHOUSE",
+        planVersion,
+        failureMessage: null,
+      });
+      events?.pendingDishes.push({ roundId: round.id, dishId, planVersion });
+    } else {
+      // Không cần bổ sung lưu mẫu: hệ thống tự duyệt như Đợt 1 (BUG-2 mục 3.Q).
+      await approveDishPlan(tx, round.id, dishId, actorId, planVersion);
+    }
   } catch (error) {
     await repository.rollbackDish(tx);
     if (!(error instanceof HttpError))
@@ -260,7 +372,7 @@ async function planOne(
     });
   }
   await repository.releaseDish(tx);
-  await refreshStages(tx, round, requests, occurrences);
+  await refreshStages(tx, round, requests, occurrences, events);
 }
 
 /** Đợt 1 xong lập mẻ: ghi phần bù (chỉ khi Đợt 2 chưa có đơn, V7 khóa phần bù đã đặt). */
@@ -276,7 +388,12 @@ async function afterRound1Planned(tx: Tx, round: Round, phase: RoundPhase) {
     await refreshCompensations(tx, round);
 }
 
-async function reconcile(key: RoundKey, actorId: string, forced?: RoundPhase) {
+async function reconcile(
+  key: RoundKey,
+  actorId: string,
+  forced?: RoundPhase,
+  events?: RoundEvents,
+) {
   const database = await getPrisma();
   const queue = await database.$transaction(async (tx) => {
     await repository.lock(tx, key);
@@ -300,7 +417,7 @@ async function reconcile(key: RoundKey, actorId: string, forced?: RoundPhase) {
       const round = await repository.findById(tx, key.schoolId, queue.roundId);
       if (!round || round.status === "CLOSED" || round.status === "NOT_NEEDED")
         return;
-      await planOne(tx, round, dishId, actorId, false, queue.phase);
+      await planOne(tx, round, dishId, actorId, false, queue.phase, events);
     }, transactionOptions);
   }
   if (key.batchNo === 1)
@@ -590,6 +707,14 @@ async function view(tx: Tx, key: RoundKey): Promise<SupplyRoundResponseDTO> {
     });
     bucket.set(groupKey, group);
   };
+  const cookingMode = await samples.cookingMode(tx, key.schoolId);
+  const separateRound2 = key.batchNo === 2 && cookingMode === "SEPARATE_BY_LOT";
+  const topUpDishes =
+    round && separateRound2
+      ? new Set(
+          (await repository.topUpLines(tx, round)).map((line) => line.dishId),
+        )
+      : null;
   if (round) {
     for (const row of await repository.batchSamples(tx, round.id)) {
       const [dish] = row.CookingBatch.dishes;
@@ -622,29 +747,40 @@ async function view(tx: Tx, key: RoundKey): Promise<SupplyRoundResponseDTO> {
         });
       }
   }
+  const dishStatus = (id: string) =>
+    first.get(id)?.status ?? "WAITING_SUPPLIERS";
+  const dishIds = [...matching.keys()];
   return {
     id: round?.id ?? null,
     date: key.deliveryDate.toISOString().slice(0, 10),
     batchNo: key.batchNo,
     status: round?.status ?? null,
+    actionable: isRoundActionable(key.deliveryDate),
+    sampleTopUp: !separateRound2
+      ? null
+      : topUpDishes?.size
+        ? "REQUIRED"
+        : dishIds.length && dishIds.every((id) => dishStatus(id) === "APPROVED")
+          ? "NOT_REQUIRED"
+          : "PENDING",
     dishes: [...matching].map(([id, [dish]]) => ({
       id,
       name: dish.Dish.name,
-      status: first.get(id)?.status ?? "WAITING_SUPPLIERS",
+      topUpRequired: separateRound2 ? Boolean(topUpDishes?.has(id)) : null,
+      status: dishStatus(id),
       planVersion: first.get(id)?.planVersion ?? null,
       failureMessage: first.get(id)?.failureMessage ?? null,
-      // Đợt 1 (TASK-10 v8): chờ NCC giao và trường kiểm nhận đủ; Đợt 2: chờ NCC khai báo lô.
-      waitingSuppliers: [
-        ...new Set(
-          (key.batchNo === 1
-            ? requests.filter(
-                (request) =>
-                  usesRequest(dish, request) && !allReceived([request]),
-              )
-            : waitingRequests(dish, requests)
-          ).map((request) => request.Supplier.name),
-        ),
-      ],
+      // Chỉ món còn chờ mới có giai đoạn chờ và danh sách NCC đang chờ.
+      ...(dishStatus(id) === "WAITING_SUPPLIERS"
+        ? dishWaiting(
+            requests
+              .filter((request) => usesRequest(dish, request))
+              .map((request) => ({
+                supplierName: request.Supplier.name,
+                stage: requestWaitingStage(request, separateRound2),
+              })),
+          )
+        : { waitingStage: null, waitingSuppliers: [] }),
     })),
     deliveries: requests.flatMap((request) =>
       request.deliveries.map(({ id, preparationStage }) => ({
@@ -655,7 +791,7 @@ async function view(tx: Tx, key: RoundKey): Promise<SupplyRoundResponseDTO> {
     ),
     topUps: [...topUps.values()],
     fromStock: [...fromStock.values()],
-    cookingMode: await samples.cookingMode(tx, key.schoolId),
+    cookingMode,
     ...(await roundExtras(tx, key, round)),
   };
 }
@@ -1003,15 +1139,14 @@ export const supplyRoundService = {
       request.batchNo !== 2
     )
       return;
-    await reconcile(
-      {
-        schoolId: request.schoolId,
-        deliveryDate: request.requestedDeliveryDate,
-        batchNo: 2,
-      },
-      declared.createdByUserId,
-      "ROUND2_SEPARATE",
-    );
+    const key = {
+      schoolId: request.schoolId,
+      deliveryDate: request.requestedDeliveryDate,
+      batchNo: 2,
+    };
+    const events = newRoundEvents();
+    await reconcile(key, declared.createdByUserId, "ROUND2_SEPARATE", events);
+    await notifyRoundEvents(key, events);
   },
   async onDeliveryRejected(
     tx: Tx,
@@ -1069,9 +1204,51 @@ export const supplyRoundService = {
     const db = await getPrisma();
     return db.$transaction((tx) => view(tx, key));
   },
+  /**
+   * Kho mở/tải lại trang kế hoạch của đợt hôm nay: chạy lại các bước tự động (idempotent)
+   * để gỡ trường hợp hook sau khai báo lô hoặc sau nhận hàng bị lỗi (BUG-2 mục 2). Ngày khác chỉ đọc.
+   */
+  async sync(query: RoundQueryDTO, principal: AuthPrincipal) {
+    const schoolId = schoolScope(principal, APPROVE);
+    const key = {
+      schoolId,
+      deliveryDate: query.date,
+      batchNo: query.batchNo,
+    };
+    if (isRoundActionable(key.deliveryDate) && key.batchNo === 2) {
+      const database = await getPrisma();
+      const state = await database.$transaction(
+        async (tx) => ({
+          mode: await samples.cookingMode(tx, schoolId),
+          requests: await repository.requests(tx, key),
+          round: await repository.findByKey(tx, key),
+        }),
+        transactionOptions,
+      );
+      if (state.requests.length && state.mode === "SEPARATE_BY_LOT") {
+        const events = newRoundEvents();
+        await reconcile(key, principal.id, "ROUND2_SEPARATE", events);
+        await notifyRoundEvents(key, events);
+      } else if (
+        state.mode === "COMBINE_LOTS" &&
+        allReceived(state.requests) &&
+        state.round?.status !== "READY" &&
+        state.round?.status !== "CLOSED"
+      )
+        await supplyRoundService.afterDayProgress({
+          schoolId,
+          deliveryDate: key.deliveryDate,
+          actorId: principal.id,
+        });
+    }
+    // Đợt 1 đã nhận đủ mà chưa lập mẻ được xử lý trong `get` (ensureRound1Planned).
+    return supplyRoundService.get(query, principal);
+  },
   async retry(params: RoundDishParamsDTO, principal: AuthPrincipal) {
     schoolScope(principal, APPROVE);
-    return withSchoolTransaction(
+    const events = newRoundEvents();
+    let mailKey: RoundKey | null = null;
+    const result = await withSchoolTransaction(
       await getPrisma(),
       principal,
       APPROVE,
@@ -1088,6 +1265,8 @@ export const supplyRoundService = {
           current.status === "NOT_NEEDED"
         )
           throw new HttpError(409, "Đợt giao không còn lập được mẻ");
+        if (!isRoundActionable(current.deliveryDate))
+          throw new HttpError(409, NOT_ACTIONABLE_MESSAGE);
         const phase = await phaseFor(tx, current);
         if (
           phase === "ROUND1" &&
@@ -1097,11 +1276,22 @@ export const supplyRoundService = {
             409,
             "Đợt 1 chưa nhận đủ hàng; mẻ chỉ lập sau khi nhận đủ",
           );
-        await planOne(tx, current, params.dishId, actor.id, true, phase);
+        await planOne(
+          tx,
+          current,
+          params.dishId,
+          actor.id,
+          true,
+          phase,
+          events,
+        );
         if (current.batchNo === 1) await afterRound1Planned(tx, current, phase);
+        mailKey = current;
         return view(tx, current);
       },
     );
+    if (mailKey) await notifyRoundEvents(mailKey, events);
+    return result;
   },
   async approve(
     params: RoundDishParamsDTO,
@@ -1109,7 +1299,9 @@ export const supplyRoundService = {
     principal: AuthPrincipal,
   ) {
     schoolScope(principal, APPROVE);
-    return withSchoolTransaction(
+    const events = newRoundEvents();
+    let mailKey: RoundKey | null = null;
+    const result = await withSchoolTransaction(
       await getPrisma(),
       principal,
       APPROVE,
@@ -1127,6 +1319,8 @@ export const supplyRoundService = {
           current.status === "NOT_NEEDED"
         )
           throw new HttpError(409, "Đợt giao không còn duyệt được");
+        if (!isRoundActionable(current.deliveryDate))
+          throw new HttpError(409, NOT_ACTIONABLE_MESSAGE);
         const plan = (await repository.plans(tx, current.id)).find(
           ({ dishId }) => dishId === params.dishId,
         );
@@ -1137,26 +1331,19 @@ export const supplyRoundService = {
           plan.planVersion !== input.planVersion
         )
           throw new HttpError(409, "Kế hoạch đã thay đổi");
-        await repository.approveParts(tx, current.id, params.dishId, actor.id);
-        await repository.approveBatches(
-          tx,
-          current.id,
-          params.dishId,
-          "ROUND2_APPROVED",
-        );
-        await repository.updatePlan(tx, current.id, params.dishId, {
-          status: "APPROVED",
-          approvedAt: new Date(),
-          approvedByUserId: actor.id,
-        });
+        await approveDishPlan(tx, current.id, params.dishId, actor.id);
         await refreshStages(
           tx,
           current,
           await repository.requests(tx, current),
           groupOccurrences(await repository.occurrences(tx, current)),
+          events,
         );
+        mailKey = current;
         return view(tx, current);
       },
     );
+    if (mailKey) await notifyRoundEvents(mailKey, events);
+    return result;
   },
 };

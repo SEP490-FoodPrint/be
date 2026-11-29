@@ -7,6 +7,8 @@ import {
 } from "../../utils/authorization";
 import { getPrisma } from "../../utils/database";
 import { HttpError } from "../../utils/http-error";
+import { formatDateDMY, vietnamToday } from "../../utils/date-time";
+import { hasRunningMealDay } from "../class/class-meal-lock";
 import { isAssignableAcademicYear } from "../class/academic-year";
 import type {
   CreateAcademicYearRequestDTO,
@@ -96,6 +98,24 @@ function duplicateError(error: unknown): never {
   throw error;
 }
 
+function calendarExcludesNewDays(
+  current: AcademicYearRow,
+  next: UpdateAcademicYearRequestDTO,
+) {
+  const previousHolidays = mapHoliday(current.holidays);
+  const covers = (holiday: HolidayResponseDTO, date: string) =>
+    holiday.startDate <= date && date <= holiday.endDate;
+  return (day: Date) => {
+    if (day < current.startDate || day > current.endDate) return false;
+    const key = dateOnly(day);
+    if (key < next.startDate || key > next.endDate) return true;
+    return (
+      next.holidays.some((holiday) => covers(holiday, key)) &&
+      !previousHolidays.some((holiday) => covers(holiday, key))
+    );
+  };
+}
+
 export function createSchoolAcademicYearService(
   repository: SchoolAcademicYearRepository = schoolAcademicYearRepository,
   connect: () => Promise<PrismaClient> = getPrisma,
@@ -152,11 +172,25 @@ export function createSchoolAcademicYearService(
         MANAGE_PERMISSION,
         async (tx, actor, schoolId) => {
           requireBoard(actor, MANAGE_PERMISSION);
-          if (!(await repository.findById(schoolId, id, tx)))
+          const current = await repository.findById(schoolId, id, tx);
+          if (!current)
             throw new HttpError(404, "Không tìm thấy cấu hình niên khóa");
-          return mapResponse(
-            await repository.update(schoolId, id, writeInput(input), tx),
+          const next = writeInput(input);
+          const day = await hasRunningMealDay(
+            tx,
+            schoolId,
+            vietnamToday(clock()),
+            {
+              includesDay: calendarExcludesNewDays(current, input),
+              allOrders: true,
+            },
           );
+          if (day)
+            throw new HttpError(
+              409,
+              `Không thể đặt ngày nghỉ hoặc thu hẹp niên khóa vì quy trình suất ăn ngày ${formatDateDMY(day)} chưa hoàn tất.`,
+            );
+          return mapResponse(await repository.update(schoolId, id, next, tx));
         },
       );
     },

@@ -302,6 +302,82 @@ export function projectAllocationDay(
   date: string,
   mealType?: "LUNCH" | "AFTERNOON",
 ): AllocationDayResponse {
+  const day = projectAllocationView(
+    mealType ? allocationDataForMeal(data, mealType) : data,
+    date,
+    mealType,
+  );
+  const positiveDemands = data.demands.filter((row) => row.totalPortions > 0);
+  const lunchPending = positiveDemands.some(
+    (row) => row.mealType === "LUNCH" && !isServedAllocation(row),
+  );
+  day.mealDistribution = (mealType ? [mealType] : mealTypes).map((type) => {
+    const demands = positiveDemands.filter((row) => row.mealType === type);
+    if (demands.length > 0 && demands.every(isServedAllocation)) {
+      const timestamps = demands.flatMap((row) => {
+        const timestamp = row.MealAllocation?.distributedAt;
+        return timestamp ? [timestamp.toISOString()] : [];
+      });
+      return {
+        mealType: type,
+        status: "DISTRIBUTED",
+        distributedAt: timestamps.sort().at(-1) ?? null,
+        message: "",
+      };
+    }
+    const view = mealType
+      ? day
+      : projectAllocationView(allocationDataForMeal(data, type), date, type);
+    const blockedByLunch = type === "AFTERNOON" && lunchPending;
+    const ready =
+      demands.some((row) => row.MealAllocation?.status === "ALLOCATED") &&
+      view.distribution.canConfirmDistribution &&
+      !blockedByLunch;
+    return {
+      mealType: type,
+      status: ready ? "READY" : "PENDING",
+      distributedAt: null,
+      ...(blockedByLunch && { blockedByLunch }),
+      message: blockedByLunch
+        ? "Cần xác nhận giao bữa trưa trước."
+        : view.distribution.message || view.message,
+    };
+  });
+  return day;
+}
+
+function isServedAllocation(demand: AllocationDay["demands"][number]) {
+  const status = demand.MealAllocation?.status;
+  return status === "DISTRIBUTED" || status === "FINALIZED";
+}
+
+function allocationDataForMeal(
+  data: AllocationDay,
+  mealType: "LUNCH" | "AFTERNOON",
+): AllocationDay {
+  return {
+    menus: data.menus.map((menu) => ({
+      ...menu,
+      mealSeasonings: menu.mealSeasonings?.filter(
+        (row) => row.mealType === mealType,
+      ),
+      menuDayDishes: menu.menuDayDishes.filter(
+        (row) => row.mealType === mealType,
+      ),
+      portionGroups: menu.portionGroups.filter(
+        (row) => row.mealType === mealType,
+      ),
+    })),
+    batches: data.batches.filter((row) => row.mealType === mealType),
+    demands: data.demands.filter((row) => row.mealType === mealType),
+  };
+}
+
+function projectAllocationView(
+  data: AllocationDay,
+  date: string,
+  mealType?: "LUNCH" | "AFTERNOON",
+): AllocationDayResponse {
   if (
     data.demands.some((d) =>
       d.MealAllocation?.mealAllocationBatches.some(
@@ -580,6 +656,7 @@ export function projectAllocationDay(
     date,
     totals,
     meals,
+    mealDistribution: [],
     missingSampleBatches,
     revision,
     distribution: projectDistribution(data),
@@ -1237,7 +1314,7 @@ export function createMealAllocationService(
               tx,
               schoolId,
               new Date(date),
-              query.mealType,
+              query.mealType === "LUNCH" ? query.mealType : undefined,
             ),
             date,
             query.mealType,
@@ -1306,6 +1383,7 @@ export function createMealAllocationService(
       assertPermission(principal, "meal_allocation.update");
       schoolIdFor(principal);
       let proof: ProofRef | null = null;
+      const { mealType } = input;
       const result = await withSchoolTransaction(
         await connect(),
         principal,
@@ -1318,16 +1396,30 @@ export function createMealAllocationService(
           const day = new Date(date);
           const data = await readAllocationDay(tx, schoolId, day);
           const view = projectAllocationDay(data, date);
-          if (view.distribution.status === "DISTRIBUTED") return view;
-          if (view.revision !== input.revision)
+          const meal = view.mealDistribution.find(
+            (entry) => entry.mealType === mealType,
+          );
+          if (meal?.status === "DISTRIBUTED") return view;
+          if (
+            view.revision !== input.revision &&
+            projectAllocationView(
+              allocationDataForMeal(data, mealType),
+              date,
+              mealType,
+            ).revision !== input.revision
+          )
             throw new HttpError(
               409,
               "Dữ liệu phân bổ đã thay đổi. Vui lòng tải lại.",
               "ALLOCATION_STALE",
             );
-          if (view.distribution.status !== "READY")
-            throw new HttpError(409, view.distribution.message);
+          if (meal?.status !== "READY")
+            throw new HttpError(
+              409,
+              meal?.message || view.distribution.message,
+            );
           const ids = data.demands.flatMap((demand) =>
+            demand.mealType === mealType &&
             demand.totalPortions > 0 &&
             demand.MealAllocation?.status === "ALLOCATED"
               ? [demand.MealAllocation.id]
@@ -1337,6 +1429,7 @@ export function createMealAllocationService(
             tx,
             schoolId,
             day,
+            mealType,
             ids,
             actor.id,
             timestamp,
@@ -1358,7 +1451,7 @@ export function createMealAllocationService(
           );
         },
       );
-      proofs.scheduleAnchor(proof);
+      if (proof) proofs.scheduleAnchor(proof);
       return result;
     },
   };

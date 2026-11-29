@@ -3,7 +3,13 @@ import { test } from "node:test";
 import { Prisma } from "../src/generated/prisma/client";
 import type { AuthPrincipal } from "../src/types/auth";
 import { HttpError } from "../src/utils/http-error";
-import { INSPECTION_TIER_LABELS } from "../src/constants/delivery-inspection";
+import {
+  DEFAULT_INSPECTION_TIERS,
+  DRY_STOCK_INSPECTION_TIERS,
+  INSPECTION_TIER_LABELS,
+  LEGACY_INSPECTION_TIERS,
+  resolveInspectionTiers,
+} from "../src/constants/delivery-inspection";
 import { ROLES, ROLE_LABELS } from "../src/constants/roles";
 import { createOrganizationService } from "../src/modules/organization/organization.service";
 import type { OrganizationRepository } from "../src/modules/organization/organization.repository";
@@ -947,4 +953,39 @@ void test("T15: Response DTO tính đúng canConfirmArrival, canInspect, current
     optionalApproved: 0,
     optionalTotal: 1, // Phụ huynh (OPTIONAL)
   });
+});
+
+void test("T16: Xe chưa đến trường hoặc đã hủy tính tiến độ theo cấu hình trường; LEGACY chỉ cho dữ liệu cũ đã kiểm tra", () => {
+  const school = {
+    ...DEFAULT_INSPECTION_TIERS,
+    [ROLES.SCHOOL_KITCHEN_STAFF]: "OPTIONAL",
+    [ROLES.INGREDIENT_MANAGEMENT]: "PRIMARY",
+  } as const;
+  for (const status of ["CREATED", "PREPARING", "IN_TRANSIT", "CANCELLED"]) {
+    assert.deepEqual(resolveInspectionTiers({ status }, false, school), school);
+    assert.deepEqual(
+      resolveInspectionTiers({ status }, false, null),
+      DEFAULT_INSPECTION_TIERS,
+    );
+  }
+  for (const status of ["ARRIVED", "PENDING_APPROVAL", "RECEIVED", "REJECTED"])
+    assert.deepEqual(
+      resolveInspectionTiers({ status }, false, school),
+      LEGACY_INSPECTION_TIERS,
+    );
+  assert.deepEqual(
+    resolveInspectionTiers({ status: "PREPARING" }, true, school),
+    DRY_STOCK_INSPECTION_TIERS,
+  );
+  const snapshot = [
+    { tier: "PRIMARY" as const, roleCode: ROLES.SCHOOL_NUTRITION_OFFICER },
+  ];
+  assert.equal(
+    resolveInspectionTiers(
+      { status: "RECEIVED", inspectionRoles: snapshot },
+      true,
+      school,
+    )[ROLES.SCHOOL_NUTRITION_OFFICER],
+    "PRIMARY",
+  );
 });

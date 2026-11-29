@@ -1,4 +1,12 @@
 type MealType = "LUNCH" | "AFTERNOON";
+export interface MealDistributionStatus {
+  mealType: MealType;
+  status: "PENDING" | "READY" | "DISTRIBUTED";
+  distributedAt: string | null;
+  message: string;
+  blockedByLunch?: boolean;
+  hasUnappliedDrafts?: boolean;
+}
 type DecimalWireValue<T> = T extends number ? string : T;
 export type DecimalPortionFields<T> = T extends readonly (infer Item)[]
   ? DecimalPortionFields<Item>[]
@@ -91,6 +99,7 @@ export interface AllocationDayResponse {
   action: "RETRY" | "COOKING" | "SAMPLES" | null;
   totals: Totals;
   meals: (Totals & { mealType: MealType })[];
+  mealDistribution: MealDistributionStatus[];
   missingSampleBatches: number;
   revision: string;
   distribution: {

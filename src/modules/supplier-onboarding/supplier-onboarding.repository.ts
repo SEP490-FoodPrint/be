@@ -249,23 +249,6 @@ export const ingredientHandlingRepository = {
       ],
     });
   },
-  /** Xe đã đến/đang chờ duyệt của trường có chở một trong các nguyên liệu. */
-  pendingDeliveries(
-    tx: Prisma.TransactionClient,
-    schoolId: string,
-    ingredientIds: string[],
-  ) {
-    return tx.delivery.findMany({
-      where: {
-        schoolId,
-        status: { in: ["ARRIVED", "PENDING_APPROVAL"] },
-        deliveryItems: { some: { ingredientId: { in: ingredientIds } } },
-      },
-      select: { deliveryNo: true },
-      orderBy: { deliveryNo: "asc" },
-      take: 20,
-    });
-  },
   createEvent(
     tx: Prisma.TransactionClient,
     data: {

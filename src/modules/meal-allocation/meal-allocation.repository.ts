@@ -169,6 +169,7 @@ export async function readAllocationDay(
           select: {
             id: true,
             status: true,
+            distributedAt: true,
             mealAllocationBatches: {
               select: {
                 cookingBatchId: true,
@@ -286,8 +287,11 @@ export type AllocationDay = Omit<
     MealAllocation:
       | (Omit<
           NonNullable<RawDemand["MealAllocation"]>,
-          "mealAllocationBatches"
-        > & { mealAllocationBatches: CompatibleRow[] })
+          "mealAllocationBatches" | "distributedAt"
+        > & {
+          distributedAt?: Date | null;
+          mealAllocationBatches: CompatibleRow[];
+        })
       | null;
     Class: {
       id: string;
@@ -302,6 +306,7 @@ export async function confirmAllocationDistribution(
   tx: Prisma.TransactionClient,
   schoolId: string,
   date: Date,
+  mealType: "LUNCH" | "AFTERNOON",
   allocationIds: string[],
   actorId: string,
   distributedAt: Date,
@@ -310,7 +315,7 @@ export async function confirmAllocationDistribution(
     where: {
       id: { in: allocationIds },
       status: "ALLOCATED",
-      DailyMealPortion: { mealDate: date, Class: { schoolId } },
+      DailyMealPortion: { mealDate: date, mealType, Class: { schoolId } },
     },
     data: {
       status: "DISTRIBUTED",
@@ -446,12 +451,20 @@ export async function readMaterialAllocationData(
                 select: {
                   Ingredient: { select: { name: true } },
                   IngredientEntry: {
-                    select: { ingredientId: true, wasteRate: true },
+                    select: {
+                      ingredientId: true,
+                      handlingType: true,
+                      wasteRate: true,
+                    },
                   },
                   SupplyRequestItem: {
                     select: {
                       IngredientEntry: {
-                        select: { ingredientId: true, wasteRate: true },
+                        select: {
+                          ingredientId: true,
+                          handlingType: true,
+                          wasteRate: true,
+                        },
                       },
                     },
                   },

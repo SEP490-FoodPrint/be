@@ -899,6 +899,22 @@ void test("supplier onboarding with real login, PostgreSQL migration, files, con
       const oldSnapshot = (
         await db.supplyRequest.findUniqueOrThrow({ where: { id: sentId } })
       ).contractSnapshot;
+      // Đơn đang mở cho hôm nay chặn ngừng hoạt động nguyên liệu (khóa A5); chuyển về ngày cũ để kiểm tra lưu vết lịch sử.
+      assert.equal(
+        (
+          await call(
+            "/ingredients/management/" + ingredientA + "/status",
+            admin,
+            "PATCH",
+            { status: "INACTIVE" },
+          )
+        ).status,
+        409,
+      );
+      await db.supplyRequest.update({
+        where: { id: sentId },
+        data: { requestedDeliveryDate: new Date(today.getTime() - 86400000) },
+      });
       const hidden = await call(
         "/ingredients/management/" + ingredientA + "/status",
         admin,

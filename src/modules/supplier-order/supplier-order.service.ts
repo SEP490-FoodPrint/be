@@ -999,9 +999,13 @@ export function createSupplierOrderService(
           try {
             await supplyRoundService.onLotsDeclared(result.id);
           } catch (error) {
+            // Kho mở lại trang kế hoạch đợt hôm nay sẽ tự đồng bộ lại (POST /supply-rounds/sync).
             console.warn("Supply round hook could not reconcile declaration", {
               deliveryId: result.id,
+              schoolId: result.schoolId,
               name: error instanceof Error ? error.name : "unknown",
+              message:
+                error instanceof HttpError ? error.message : "internal error",
             });
           }
         }

@@ -3,8 +3,11 @@ import assert from "node:assert/strict";
 import { Prisma } from "../src/generated/prisma/client";
 import {
   aggregateDishRecipes,
+  assertDishEditable,
   selectDishGradeRecipes,
 } from "../src/modules/dish/dish.service";
+import { HttpError } from "../src/utils/http-error";
+import { vietnamToday } from "../src/utils/date-time";
 import { validateDishRecipe } from "../src/modules/dish/dish.validation";
 import {
   isScaledUnit,
@@ -65,6 +68,70 @@ void test("dish catalogue requests newest first with stable pagination within th
   assert.deepEqual(captured?.orderBy, [{ createdAt: "desc" }, { id: "desc" }]);
   assert.equal(captured?.skip, 100);
   assert.equal(captured?.take, 100);
+});
+
+void test("dish edit lock reads submitted or approved menu days from today and keeps the latest date per dish", async () => {
+  let captured: Record<string, unknown> | undefined;
+  const day = (value: string) => ({ menuDate: new Date(`${value}T00:00:00Z`) });
+  const tx = {
+    menuDayDish: {
+      findMany: (args: Record<string, unknown>) => {
+        captured = args;
+        return Promise.resolve([
+          { dishId: "dish-a", MenuDay: day("2026-12-08") },
+          { dishId: "dish-a", MenuDay: day("2026-12-10") },
+          { dishId: "dish-b", MenuDay: day("2026-12-07") },
+        ]);
+      },
+    },
+  };
+  const today = new Date("2026-12-07T00:00:00Z");
+  const locks = await dishRecipeRepository.editLocks(
+    tx as never,
+    "school-a",
+    ["dish-a", "dish-b", "dish-c"],
+    today,
+  );
+  assert.deepEqual(captured?.where, {
+    dishId: { in: ["dish-a", "dish-b", "dish-c"] },
+    MenuDay: {
+      approvalStatus: { in: ["PENDING_APPROVAL", "APPROVED"] },
+      menuDate: { gte: today },
+      WeeklyMenu: { schoolId: "school-a" },
+    },
+  });
+  assert.equal(locks.get("dish-a")?.toISOString().slice(0, 10), "2026-12-10");
+  assert.equal(locks.get("dish-b")?.toISOString().slice(0, 10), "2026-12-07");
+  assert.equal(locks.has("dish-c"), false);
+  const empty = await dishRecipeRepository.editLocks(
+    {} as never,
+    "school-a",
+    [],
+    today,
+  );
+  assert.equal(empty.size, 0);
+});
+
+void test("locked dish refuses every change and names the first editable day", () => {
+  assert.doesNotThrow(() => assertDishEditable(undefined));
+  assert.throws(
+    () => assertDishEditable(new Date("2026-12-10T00:00:00Z")),
+    (error: unknown) =>
+      error instanceof HttpError &&
+      error.statusCode === 409 &&
+      error.message.includes("11/12/2026"),
+  );
+});
+
+void test("vietnam today switches at local midnight, not UTC midnight", () => {
+  assert.equal(
+    vietnamToday(new Date("2026-12-06T16:59:59Z")).toISOString(),
+    "2026-12-06T00:00:00.000Z",
+  );
+  assert.equal(
+    vietnamToday(new Date("2026-12-06T17:00:00Z")).toISOString(),
+    "2026-12-07T00:00:00.000Z",
+  );
 });
 
 void test("convert Vietnamese and standard unit spellings without guessing dimensions", () => {

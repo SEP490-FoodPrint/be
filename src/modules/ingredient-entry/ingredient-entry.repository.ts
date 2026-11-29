@@ -25,7 +25,7 @@ export const ingredientEntryRepository = {
   findActiveInSchool(db: Db, id: string, schoolId: string) {
     return db.ingredientEntry.findFirst({
       where: { id, schoolId, status: "ACTIVE" },
-      select: { id: true },
+      select: wasteRateSelect,
     });
   },
   updateWasteRate(db: Db, id: string, wasteRate: string) {
