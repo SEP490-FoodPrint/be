@@ -6,7 +6,7 @@ import { Prisma } from "../../generated/prisma/client";
 import { isScaledUnit } from "../../utils/dish-portion";
 import { HttpError } from "../../utils/http-error";
 import { convertQuantity } from "../../utils/quantity-conversion";
-import { grossFromNet } from "../../utils/waste-rate";
+import { directUseWasteRate, grossFromNet } from "../../utils/waste-rate";
 
 const Decimal = Prisma.Decimal;
 type DecimalValue = Prisma.Decimal;
@@ -136,6 +136,7 @@ export interface SampleRecipeLine {
   /** Lượng thành phẩm trong mốc chuẩn của món. */
   requiredQuantity: DecimalInput;
   unit: string;
+  handlingType: string;
   wasteRate: DecimalInput | null;
 }
 
@@ -163,7 +164,7 @@ export function sampleLines(
     const gross =
       line.ingredientRole === "SEASONING"
         ? net
-        : grossFromNet(net, line.wasteRate);
+        : grossFromNet(net, directUseWasteRate(line));
     return {
       ingredientEntryId: line.ingredientEntryId,
       ingredientName: line.ingredientName,

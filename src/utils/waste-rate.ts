@@ -3,6 +3,13 @@ import { Prisma } from "../generated/prisma/client";
 const Decimal = Prisma.Decimal;
 type DecimalInput = Prisma.Decimal | string | number;
 
+export function directUseWasteRate(
+  entry:
+    { handlingType: string; wasteRate: DecimalInput | null } | null | undefined,
+): DecimalInput {
+  return entry?.handlingType === "DIRECT_USE" ? (entry.wasteRate ?? 0) : 0;
+}
+
 /** Tỷ lệ hao hụt hợp lệ: 0 <= r < 1. Giá trị thiếu hoặc null được coi là 0. */
 function rate(value: DecimalInput | null | undefined): Prisma.Decimal {
   const r = new Decimal(value ?? 0);

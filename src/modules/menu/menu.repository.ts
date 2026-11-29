@@ -779,7 +779,12 @@ export const menuRepository = {
     return client.ingredientEntry.findMany({
       where: { schoolId, ingredientId: { in: ingredientIds } },
 
-      select: { id: true, ingredientId: true, wasteRate: true },
+      select: {
+        id: true,
+        ingredientId: true,
+        handlingType: true,
+        wasteRate: true,
+      },
     });
   },
   batchAssignments(client: Tx, meal: MealReference) {
