@@ -5,8 +5,12 @@ import {
   buildProcessReminderEmail,
   dispatchKey,
   dueProcessReminders,
+  dueWeeklyDeliveryReminders,
+  nextWeekStart,
+  weeklyDeliveryEventKey,
   normalizeRecipients,
   processReminderEventKey,
+  reminderCandidateDates,
   reminderDateRange,
   reminderRoleCodes,
   type DueProcessReminder,
@@ -116,6 +120,87 @@ async function dispatchReminder(
   );
 }
 
+/**
+ * Đơn Đợt 1 theo tuần có giờ giao riêng từng ngày: nhắc NCC trước giờ giao của đơn, không theo mốc chung
+ * (specs/batch1-order-mode FR-008). Chống gửi trùng bằng khoá UNIQUE của `EmailOutbox`.
+ */
+async function dispatchWeeklyDeliveryReminders(
+  db: PrismaClient,
+  repository: ProcessReminderRepository,
+  rules: readonly { process: string; minutesBefore: number }[],
+  now: Date,
+  result: ProcessReminderRunResult,
+  logError: Logger,
+): Promise<void> {
+  const deliveryRules = rules.filter(
+    (rule) => rule.process === "DELIVERY_RECEIPT_BATCH_1",
+  ) as { process: "DELIVERY_RECEIPT_BATCH_1"; minutesBefore: number }[];
+  if (!deliveryRules.length) return;
+  const dates = deliveryRules
+    .flatMap((rule) => reminderCandidateDates(rule.minutesBefore, now))
+    .map((date) => date.getTime());
+  try {
+    const rows = await repository.weeklyDeliveryOrders(db, {
+      from: new Date(Math.min(...dates)),
+      to: new Date(Math.max(...dates)),
+    });
+    const orders = rows.flatMap((row) =>
+      row.requestedDeliveryDate && row.requestedDeliveryTime
+        ? [
+            {
+              id: row.id,
+              schoolId: row.schoolId,
+              schoolName: row.School.name,
+              deliveryDate: row.requestedDeliveryDate,
+              deliveryTime: row.requestedDeliveryTime,
+              users: row.Supplier.users,
+            },
+          ]
+        : [],
+    );
+    const logoUrl = readEmailLogoUrl();
+    for (const { order, reminder } of dueWeeklyDeliveryReminders(
+      orders,
+      deliveryRules,
+      now,
+    )) {
+      const users =
+        orders.find((candidate) => candidate.id === order.id)?.users ?? [];
+      const recipients = normalizeRecipients(users);
+      if (!recipients.length) continue;
+      const outbox = recipients.map((recipient) => {
+        const { subject, letter } = buildProcessReminderEmail(
+          reminder,
+          recipient.fullName,
+        );
+        const { html, text } = renderLetterEmail(letter, { logoUrl });
+        return {
+          menuEventKey: weeklyDeliveryEventKey(
+            order.id,
+            reminder.minutesBefore,
+            recipient.email,
+          ),
+          recipientEmail: recipient.email,
+          subject,
+          html,
+          text,
+        };
+      });
+      const queued = await db.$transaction((tx) =>
+        repository.queueEmails(tx, outbox),
+      );
+      if (queued) {
+        result.dispatched += 1;
+        result.emails += queued;
+      }
+    }
+  } catch (error) {
+    logError(
+      `Chưa ghi được nhắc giờ giao Đợt 1 theo tuần (${errorName(error)}); sẽ thử lại ở lượt sau.`,
+    );
+  }
+}
+
 /** Một lượt quét: gửi mọi cảnh báo đến hạn tại `now` chưa có nhật ký. Lỗi của từng cảnh báo chỉ ghi log. */
 export async function runProcessReminders(
   db: PrismaClient,
@@ -134,20 +219,45 @@ export async function runProcessReminders(
     repository.reminderRoles(db),
     repository.activeSchools(db, { processes, ...range }),
   ]);
-  // Trường tự động theo tuần: Đợt 1 tạo ngay khi thực đơn tuần được duyệt (email báo riêng), không nhắc
-  // theo giờ hằng ngày (specs/weekly-batch1-order FR-008). Trường xác nhận từng ngày vẫn nhắc như cũ.
+  // Mốc "Tạo yêu cầu nhập hàng đợt 1": trường xác nhận từng ngày nhắc tạo đơn mỗi ngày như cũ; trường tự động theo
+  // tuần chỉ nhắc khi tuần sau đã duyệt hết thực đơn mà chưa có yêu cầu tuần (specs/batch1-order-mode FR-009).
   const dailyBatch1 = new Set(
     schools
       .filter((school) => school.batch1OrderMode === "DAILY_MANUAL")
       .map((school) => school.id),
   );
-  const due = schools
-    .flatMap((school) => dueProcessReminders(school, rules, now))
-    .filter(
-      (reminder) =>
-        reminder.process !== "SUPPLY_REQUEST_BATCH_1" ||
-        dailyBatch1.has(reminder.schoolId),
-    );
+  await dispatchWeeklyDeliveryReminders(
+    db,
+    repository,
+    rules,
+    now,
+    result,
+    logError,
+  );
+
+  const due: DueProcessReminder[] = [];
+  for (const reminder of schools.flatMap((school) =>
+    dueProcessReminders(school, rules, now),
+  )) {
+    if (
+      reminder.process !== "SUPPLY_REQUEST_BATCH_1" ||
+      dailyBatch1.has(reminder.schoolId)
+    ) {
+      due.push(reminder);
+      continue;
+    }
+    const weekStart = nextWeekStart(reminder.occurrenceDate);
+    try {
+      if (
+        await repository.weeklyRequestMissing(db, reminder.schoolId, weekStart)
+      )
+        due.push({ ...reminder, weeklyRequestWeekStart: weekStart });
+    } catch (error) {
+      logError(
+        `Chưa kiểm tra được yêu cầu Đợt 1 theo tuần (${errorName(error)}); sẽ thử lại ở lượt sau.`,
+      );
+    }
+  }
   if (!due.length) return result;
 
   const sent = new Set(

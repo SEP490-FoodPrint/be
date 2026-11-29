@@ -60,6 +60,16 @@ export interface ProcessReminderOutboxRow {
   html: string;
 }
 
+/** Đơn Đợt 1 thuộc yêu cầu tuần: có giờ giao riêng, nhắc NCC theo giờ đó (specs/batch1-order-mode FR-008). */
+export interface WeeklyDeliveryOrderRow {
+  id: string;
+  schoolId: string;
+  requestedDeliveryDate: Date | null;
+  requestedDeliveryTime: Date | null;
+  School: { name: string };
+  Supplier: { users: ProcessReminderRecipientRow[] };
+}
+
 export interface ProcessReminderRuleRow {
   process: SchoolProcess;
   minutesBefore: number;
@@ -122,6 +132,20 @@ export interface ProcessReminderRepository {
     tx: Prisma.TransactionClient,
     rows: readonly ProcessReminderOutboxRow[],
   ): Promise<number>;
+  /**
+   * Trường tự động theo tuần cần nhắc tạo yêu cầu Đợt 1 của tuần `weekStart`: tuần đó có thực đơn và mọi
+   * thực đơn đã duyệt, nhưng chưa có yêu cầu tuần nào (specs/batch1-order-mode FR-009).
+   */
+  weeklyRequestMissing(
+    db: ProcessReminderDb,
+    schoolId: string,
+    weekStart: Date,
+  ): Promise<boolean>;
+  /** Đơn Đợt 1 theo tuần còn hiệu lực có ngày giao trong khoảng xét. */
+  weeklyDeliveryOrders(
+    db: ProcessReminderDb,
+    filter: { from: Date; to: Date },
+  ): Promise<WeeklyDeliveryOrderRow[]>;
 }
 
 export function createProcessReminderRepository(): ProcessReminderRepository {
@@ -243,6 +267,7 @@ export function createProcessReminderRepository(): ProcessReminderRepository {
                 batchNo: order.batchNo,
                 requestedDeliveryDate: order.deliveryDate,
                 status: { in: [...DELIVERY_RECEIPT_ORDER_STATUSES] },
+                weekId: null,
               },
             },
           },
@@ -261,6 +286,56 @@ export function createProcessReminderRepository(): ProcessReminderRepository {
         skipDuplicates: true,
       });
       return count === 1;
+    },
+    async weeklyRequestMissing(db, schoolId, weekStart) {
+      const [menus, notApproved, weeks] = await Promise.all([
+        db.weeklyMenu.count({ where: { schoolId, weekStartDate: weekStart } }),
+        db.weeklyMenu.count({
+          where: {
+            schoolId,
+            weekStartDate: weekStart,
+            status: { not: "APPROVED" },
+          },
+        }),
+        db.supplyRequestWeek.count({
+          where: { schoolId, weekStartDate: weekStart },
+        }),
+      ]);
+      return menus > 0 && notApproved === 0 && weeks === 0;
+    },
+    weeklyDeliveryOrders(db, filter) {
+      return db.supplyRequest.findMany({
+        where: {
+          weekId: { not: null },
+          orderType: "DIRECT_USE",
+          batchNo: 1,
+          status: { in: [...DELIVERY_RECEIPT_ORDER_STATUSES] },
+          requestedDeliveryDate: { gte: filter.from, lte: filter.to },
+          requestedDeliveryTime: { not: null },
+          School: { status: "ACTIVE" },
+        },
+        select: {
+          id: true,
+          schoolId: true,
+          requestedDeliveryDate: true,
+          requestedDeliveryTime: true,
+          School: { select: { name: true } },
+          Supplier: {
+            select: {
+              users: {
+                where: {
+                  status: "ACTIVE",
+                  email: { not: null },
+                  roleCode: { in: [...DELIVERY_RECEIPT_REMINDER_ROLES] },
+                },
+                select: recipientSelect,
+                orderBy: { id: "asc" },
+              },
+            },
+          },
+        },
+        orderBy: { id: "asc" },
+      });
     },
     async queueEmails(tx, rows) {
       if (!rows.length) return 0;
