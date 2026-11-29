@@ -918,6 +918,8 @@ model IngredientEntry {
   shelfLifeDays          Int?                            @map("shelf_life_days") @db.Integer
   /// School-specific handling method: DRY_STOCK = dry goods kept across days (rice, salt, spices); DIRECT_USE = fresh ingredients received and prepared the same day. Both types retain lots and inventory movement/traceability records.
   handlingType           IngredientHandlingType          @map("handling_type")
+  /// Loại con của đồ lưu kho: SEASONING = gia vị (chỉ dùng làm gia vị của món / gia vị chung của bữa), DRY_GOODS = đồ khô còn lại (gạo, mì, sữa...). Bắt buộc khi handling_type = DRY_STOCK, NULL khi DIRECT_USE (CHECK trong SQL).
+  dryStockKind           DryStockKind?                   @map("dry_stock_kind")
   /// School-configured loss ratio from raw to cooked (0 <= r < 1): raw = cooked / (1 - r). Not applied to shared meal seasonings.
   wasteRate              Decimal                         @default(0) @map("waste_rate") @db.Decimal(5, 4)
   status                 EntityStatus                    @default(ACTIVE)
@@ -2039,6 +2041,8 @@ model SupplierContractItem {
   ingredientId String                  @map("ingredient_id") @db.Uuid
   /// Loại nguyên liệu chọn trong hồ sơ; được ghi vào IngredientEntry khi kích hoạt. NULL ở hồ sơ tạo trước khi có cột này.
   handlingType IngredientHandlingType? @map("handling_type")
+  /// Loại con khi handlingType = DRY_STOCK (Gia vị / Đồ khô); ghi sang IngredientEntry khi kích hoạt. NULL với DIRECT_USE hoặc hồ sơ cũ.
+  dryStockKind DryStockKind?          @map("dry_stock_kind")
   contract     SupplierContract        @relation(fields: [contractId], references: [id], onDelete: Restrict, onUpdate: NoAction)
   ingredient   Ingredient              @relation(fields: [ingredientId], references: [id], onDelete: Restrict, onUpdate: NoAction)
 
@@ -2487,6 +2491,14 @@ enum IngredientHandlingType {
   DIRECT_USE
 
   @@map("ingredient_handling_type")
+  @@schema("foodprint")
+}
+
+enum DryStockKind {
+  SEASONING
+  DRY_GOODS
+
+  @@map("dry_stock_kind")
   @@schema("foodprint")
 }
 

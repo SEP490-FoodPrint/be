@@ -52,10 +52,36 @@ function date(value: unknown): Date | null {
 const handlingTypeSchema = z.enum(["DRY_STOCK", "DIRECT_USE"], {
   error: "Chọn loại nguyên liệu: Lưu kho hoặc Dùng ngay",
 });
-const handlingItemSchema = z.strictObject({
-  ingredientId: requestUuidSchema,
-  handlingType: handlingTypeSchema,
+const dryStockKindSchema = z.enum(["SEASONING", "DRY_GOODS"], {
+  error: "Chọn loại đồ lưu kho: Gia vị hoặc Đồ khô",
 });
+/** Đồ lưu kho bắt buộc chọn Gia vị / Đồ khô; đồ dùng ngay không mang loại con (TASK-13). */
+const handlingItemSchema = z
+  .strictObject({
+    ingredientId: requestUuidSchema,
+    handlingType: handlingTypeSchema,
+    dryStockKind: dryStockKindSchema.nullable().optional(),
+  })
+  .superRefine((item, ctx) => {
+    if (item.handlingType === "DRY_STOCK" && !item.dryStockKind)
+      ctx.addIssue({
+        code: "custom",
+        path: ["dryStockKind"],
+        message: "Chọn loại đồ lưu kho: Gia vị hoặc Đồ khô",
+      });
+    if (item.handlingType === "DIRECT_USE" && item.dryStockKind)
+      ctx.addIssue({
+        code: "custom",
+        path: ["dryStockKind"],
+        message: "Nguyên liệu dùng ngay không chọn loại Gia vị/Đồ khô",
+      });
+  })
+  .transform((item) => ({
+    ingredientId: item.ingredientId,
+    handlingType: item.handlingType,
+    dryStockKind:
+      item.handlingType === "DRY_STOCK" ? (item.dryStockKind ?? null) : null,
+  }));
 const uniqueIngredients = (
   items: { ingredientId: string }[],
   ctx: z.RefinementCtx,

@@ -258,6 +258,9 @@ function seasoningWhere(schoolId: string): Prisma.IngredientEntryWhereInput {
 
     handlingType: "DRY_STOCK",
 
+    // TASK-13: gia vị chung của bữa chỉ lấy đồ lưu kho loại Gia vị.
+    dryStockKind: "SEASONING",
+
     Ingredient: { status: "ACTIVE" },
   };
 }
@@ -425,6 +428,8 @@ export const menuRepository = {
         status: "ACTIVE",
 
         handlingType: "DRY_STOCK",
+
+        dryStockKind: "SEASONING",
 
         Ingredient: { status: "ACTIVE" },
       },
@@ -739,6 +744,8 @@ export const menuRepository = {
         ingredientId: true,
 
         handlingType: true,
+
+        dryStockKind: true,
 
         Ingredient: {
           select: {

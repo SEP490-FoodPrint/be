@@ -165,6 +165,7 @@ export const supplierOrderRepository = {
 };
 
 type HandlingType = "DRY_STOCK" | "DIRECT_USE";
+type DryStockKind = "SEASONING" | "DRY_GOODS";
 
 export const ingredientHandlingRepository = {
   findEntries(
@@ -178,6 +179,7 @@ export const ingredientHandlingRepository = {
         id: true,
         ingredientId: true,
         handlingType: true,
+        dryStockKind: true,
         status: true,
       },
     });
@@ -186,13 +188,18 @@ export const ingredientHandlingRepository = {
     tx: Prisma.TransactionClient,
     schoolId: string,
     createdByUserId: string,
-    items: { ingredientId: string; handlingType: HandlingType }[],
+    items: {
+      ingredientId: string;
+      handlingType: HandlingType;
+      dryStockKind?: DryStockKind | null;
+    }[],
   ) {
     return tx.ingredientEntry.createMany({
       data: items.map((item) => ({
         schoolId,
         ingredientId: item.ingredientId,
         handlingType: item.handlingType,
+        dryStockKind: item.dryStockKind ?? null,
         status: "ACTIVE" as const,
         createdByUserId,
       })),
@@ -202,10 +209,11 @@ export const ingredientHandlingRepository = {
     tx: Prisma.TransactionClient,
     id: string,
     handlingType: HandlingType,
+    dryStockKind: DryStockKind | null,
   ) {
     return tx.ingredientEntry.update({
       where: { id },
-      data: { handlingType, status: "ACTIVE" },
+      data: { handlingType, dryStockKind, status: "ACTIVE" },
       select: { id: true },
     });
   },

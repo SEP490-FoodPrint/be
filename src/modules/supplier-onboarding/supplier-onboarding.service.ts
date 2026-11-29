@@ -192,30 +192,73 @@ async function event(
 }
 
 type HandlingType = "DRY_STOCK" | "DIRECT_USE";
-type HandlingItem = ContractItemsRequestDTO[number];
+type DryStockKind = "SEASONING" | "DRY_GOODS";
+/** Dòng loại nguyên liệu đã chuẩn hóa (ContractItemsRequestDTO); dryStockKind bỏ trống = NULL. */
+type HandlingItem = Omit<ContractItemsRequestDTO[number], "dryStockKind"> & {
+  dryStockKind?: DryStockKind | null;
+};
+/** Loại đầy đủ của nguyên liệu trường: dùng ngay, hoặc lưu kho kèm Gia vị / Đồ khô (TASK-13). */
+type HandlingKind = {
+  handlingType: HandlingType;
+  dryStockKind: DryStockKind | null;
+};
 type HandlingChange = {
   ingredientId: string;
-  from: HandlingType | null;
-  to: HandlingType;
+  from: HandlingKind | null;
+  to: HandlingKind;
 };
 
 export const HANDLING_LABELS: Record<HandlingType, string> = {
   DRY_STOCK: "Lưu kho",
   DIRECT_USE: "Dùng ngay",
 };
+const DRY_STOCK_KIND_LABELS: Record<DryStockKind, string> = {
+  SEASONING: "Gia vị",
+  DRY_GOODS: "Đồ khô",
+};
+
+export function handlingLabel(kind: HandlingKind | null): string {
+  if (!kind) return "Chưa có";
+  return kind.handlingType === "DRY_STOCK" && kind.dryStockKind
+    ? `${HANDLING_LABELS.DRY_STOCK} – ${DRY_STOCK_KIND_LABELS[kind.dryStockKind]}`
+    : HANDLING_LABELS[kind.handlingType];
+}
+
+type HandlingInput = {
+  handlingType: HandlingType;
+  dryStockKind?: DryStockKind | null;
+};
+const sameHandling = (entry: HandlingInput, item: HandlingInput) =>
+  entry.handlingType === item.handlingType &&
+  (entry.dryStockKind ?? null) === (item.dryStockKind ?? null);
 
 /** Hồ sơ tạo trước khi có cột loại nguyên liệu phải được chọn loại trước khi kích hoạt. */
 export function contractHandlingItems(
-  items: { ingredientId: string; handlingType: HandlingType | null }[],
+  items: {
+    ingredientId: string;
+    handlingType: HandlingType | null;
+    dryStockKind?: DryStockKind | null;
+  }[],
 ): HandlingItem[] {
   if (items.some((item) => !item.handlingType))
     throw new HttpError(
       409,
       "Còn nguyên liệu chưa chọn loại Lưu kho/Dùng ngay. Cập nhật hồ sơ trước khi kích hoạt.",
     );
+  if (
+    items.some(
+      (item) => item.handlingType === "DRY_STOCK" && !item.dryStockKind,
+    )
+  )
+    throw new HttpError(
+      409,
+      "Còn nguyên liệu lưu kho chưa chọn Gia vị/Đồ khô. Cập nhật hồ sơ trước khi kích hoạt.",
+    );
   return items.map((item) => ({
     ingredientId: item.ingredientId,
     handlingType: item.handlingType!,
+    dryStockKind:
+      item.handlingType === "DRY_STOCK" ? (item.dryStockKind ?? null) : null,
   }));
 }
 
@@ -239,6 +282,7 @@ export async function syncIngredientEntries(
   const byIngredient = new Map(
     existing.map((entry) => [entry.ingredientId, entry]),
   );
+  // Chỉ đổi Lưu kho ↔ Dùng ngay mới bị khóa theo đơn/đợt đang chạy; đổi Gia vị ↔ Đồ khô không ảnh hưởng tồn kho.
   const changedIds = items
     .filter(
       (item) =>
@@ -250,25 +294,32 @@ export async function syncIngredientEntries(
   const missing = items.filter((item) => !byIngredient.has(item.ingredientId));
   if (missing.length)
     await repository.createEntries(tx, schoolId, actorId, missing);
+  const kindOf = (item: HandlingInput): HandlingKind => ({
+    handlingType: item.handlingType,
+    dryStockKind: item.dryStockKind ?? null,
+  });
   const changes: HandlingChange[] = missing.map((item) => ({
     ingredientId: item.ingredientId,
     from: null,
-    to: item.handlingType,
+    to: kindOf(item),
   }));
   for (const item of items) {
     const entry = byIngredient.get(item.ingredientId);
-    if (
-      !entry ||
-      (entry.handlingType === item.handlingType && entry.status === "ACTIVE")
-    )
+    if (!entry || (sameHandling(entry, item) && entry.status === "ACTIVE"))
       continue;
-    const previous = entry.handlingType;
-    await repository.updateEntry(tx, entry.id, item.handlingType);
-    if (previous !== item.handlingType)
+    const previous = kindOf(entry);
+    const kindChanged = !sameHandling(previous, item);
+    await repository.updateEntry(
+      tx,
+      entry.id,
+      item.handlingType,
+      item.dryStockKind ?? null,
+    );
+    if (kindChanged)
       changes.push({
         ingredientId: item.ingredientId,
         from: previous,
-        to: item.handlingType,
+        to: kindOf(item),
       });
   }
   return changes;
@@ -288,9 +339,7 @@ async function suppliedIngredientsOf(
   const entries = await ingredientHandlingRepository.findEntries(db, schoolId, [
     ...new Set(rows.map((row) => row.ingredientId)),
   ]);
-  const handling = new Map(
-    entries.map((entry) => [entry.ingredientId, entry.handlingType]),
-  );
+  const handling = new Map(entries.map((entry) => [entry.ingredientId, entry]));
   const result = new Map<string, SuppliedIngredientResponseDTO>();
   for (const row of rows) {
     const item = result.get(row.ingredientId) ?? {
@@ -298,7 +347,8 @@ async function suppliedIngredientsOf(
       name: row.ingredient.name,
       unit: row.ingredient.defaultUnit,
       category: row.ingredient.ingredientCategory?.categoryName ?? null,
-      handlingType: handling.get(row.ingredientId) ?? null,
+      handlingType: handling.get(row.ingredientId)?.handlingType ?? null,
+      dryStockKind: handling.get(row.ingredientId)?.dryStockKind ?? null,
       contracts: [],
     };
     item.contracts.push({
@@ -696,10 +746,13 @@ export async function saveDraft(
             ...draft.data,
             revision: { increment: 1 },
             items: {
-              create: draft.items.map(({ ingredientId, handlingType }) => ({
-                ingredientId,
-                handlingType,
-              })),
+              create: draft.items.map(
+                ({ ingredientId, handlingType, dryStockKind }) => ({
+                  ingredientId,
+                  handlingType,
+                  dryStockKind,
+                }),
+              ),
             },
           },
           select: { id: true },
@@ -712,10 +765,13 @@ export async function saveDraft(
           supplierId,
           createdByUserId: actor.id,
           items: {
-            create: draft.items.map(({ ingredientId, handlingType }) => ({
-              ingredientId,
-              handlingType,
-            })),
+            create: draft.items.map(
+              ({ ingredientId, handlingType, dryStockKind }) => ({
+                ingredientId,
+                handlingType,
+                dryStockKind,
+              }),
+            ),
           },
         },
         select: { id: true },
@@ -899,6 +955,7 @@ export async function activateContract(
         name: item.ingredient.name,
         unit: item.ingredient.defaultUnit,
         handlingType: item.handlingType,
+        dryStockKind: item.dryStockKind,
       })),
       certification: contract.certification,
       exemptionNote: contract.exemptionNote,
@@ -1362,11 +1419,12 @@ export function createIngredientHandlingService(
           body.items.map((item) => item.ingredientId),
         );
         const current = new Map(
-          entries.map((entry) => [entry.ingredientId, entry.handlingType]),
+          entries.map((entry) => [entry.ingredientId, entry]),
         );
-        const changed = body.items.filter(
-          (item) => current.get(item.ingredientId) !== item.handlingType,
-        );
+        const changed = body.items.filter((item) => {
+          const entry = current.get(item.ingredientId);
+          return !entry || !sameHandling(entry, item);
+        });
         if (!changed.length) return { changes: [] };
         const changes = await syncIngredientEntries(
           tx,
@@ -1391,7 +1449,7 @@ export function createIngredientHandlingService(
           reason: result
             .map(
               (change) =>
-                `${change.name}: ${change.from ? HANDLING_LABELS[change.from] : "Chưa có"} → ${HANDLING_LABELS[change.to]}`,
+                `${change.name}: ${handlingLabel(change.from)} → ${handlingLabel(change.to)}`,
             )
             .join("; "),
         });

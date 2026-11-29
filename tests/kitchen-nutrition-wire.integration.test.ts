@@ -189,6 +189,7 @@ void test("kitchen and nutrition wire contracts use real scoped PostgreSQL data"
       schoolId: schoolA.id,
       ingredientId: rice.id,
       handlingType: "DRY_STOCK",
+      dryStockKind: "DRY_GOODS",
     },
   });
   const saltEntry = await db.ingredientEntry.create({
@@ -196,6 +197,7 @@ void test("kitchen and nutrition wire contracts use real scoped PostgreSQL data"
       schoolId: schoolA.id,
       ingredientId: salt.id,
       handlingType: "DRY_STOCK",
+      dryStockKind: "SEASONING",
     },
   });
   const foreignEntry = await db.ingredientEntry.create({
@@ -203,6 +205,7 @@ void test("kitchen and nutrition wire contracts use real scoped PostgreSQL data"
       schoolId: schoolB.id,
       ingredientId: foreignIngredient.id,
       handlingType: "DRY_STOCK",
+      dryStockKind: "DRY_GOODS",
     },
   });
   const inactiveEntry = await db.ingredientEntry.create({
@@ -210,6 +213,7 @@ void test("kitchen and nutrition wire contracts use real scoped PostgreSQL data"
       schoolId: schoolA.id,
       ingredientId: beans.id,
       handlingType: "DRY_STOCK",
+      dryStockKind: "DRY_GOODS",
       status: "INACTIVE",
     },
   });

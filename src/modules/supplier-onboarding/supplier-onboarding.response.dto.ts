@@ -14,6 +14,11 @@ export interface OrderSendResponseDTO {
 }
 
 type IngredientHandlingType = "DRY_STOCK" | "DIRECT_USE";
+type DryStockKind = "SEASONING" | "DRY_GOODS";
+type HandlingKind = {
+  handlingType: IngredientHandlingType;
+  dryStockKind: DryStockKind | null;
+};
 
 export interface SuppliedIngredientResponseDTO {
   ingredientId: string;
@@ -21,6 +26,7 @@ export interface SuppliedIngredientResponseDTO {
   unit: string;
   category: string | null;
   handlingType: IngredientHandlingType | null;
+  dryStockKind: DryStockKind | null;
   contracts: {
     id: string;
     number: string | null;
@@ -32,7 +38,7 @@ export interface IngredientHandlingResponseDTO {
   changes: {
     ingredientId: string;
     name: string;
-    from: IngredientHandlingType | null;
-    to: IngredientHandlingType;
+    from: HandlingKind | null;
+    to: HandlingKind;
   }[];
 }
