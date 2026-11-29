@@ -354,8 +354,12 @@ export function createBlockchainProofService(
     schoolId: string,
     date: string,
     hashFor: ((cookingBatchId: string) => string | null) | null,
+    onlyAllocationIds: ReadonlySet<string> | null = null,
   ) => {
-    const allocations = await repo.readDistribution(db, schoolId, date);
+    // An older version covers only the meals confirmed when it was sealed.
+    const allocations = (
+      await repo.readDistribution(db, schoolId, date)
+    ).filter((a) => !onlyAllocationIds || onlyAllocationIds.has(a.id));
     if (!allocations.length) return null;
     const hashes = hashFor
       ? null
@@ -537,6 +541,7 @@ export function createBlockchainProofService(
           row.subject.schoolId,
           row.subject.date,
           (id) => anchored.get(id) ?? null,
+          sealedAllocationIds(snapshot),
         )) ?? {}
       );
     }
@@ -713,21 +718,35 @@ export function createBlockchainProofService(
       );
       return { kind: "delivery-declarations", id };
     },
-    /** One proof per school-day once its distribution is confirmed. */
+    /**
+     * One version per confirmed meal of a school-day: lunch → v1, the afternoon
+     * meal → v2 covering both and pointing back to v1. Nothing new to seal → null.
+     */
     async prepareMealDistributed(
       tx: Tx,
       schoolId: string,
       date: string,
       actorId: string,
     ): Promise<ProofRef | null> {
-      if (!enabled() || (await repo.hasDistributionVersion(tx, schoolId, date)))
-        return null;
+      if (!enabled()) return null;
       const payload = await distributedPayload(tx, schoolId, date, null);
       if (!payload) return null;
+      const latest = await repo.latestDistributionVersion(tx, schoolId, date);
+      const sealed = latest
+        ? (sealedAllocationIds(asPayload(latest.snapshot)) ?? new Set<string>())
+        : null;
+      const current = sealedAllocationIds(payload) ?? new Set<string>();
+      if (sealed && [...current].every((id) => sealed.has(id))) return null;
       const id = await repo.createVersion(
         tx,
         { kind: "meal-distributions", schoolId, date },
-        newVersion("DISTRIBUTED", payload, actorId),
+        newVersion(
+          "DISTRIBUTED",
+          payload,
+          actorId,
+          latest ? latest.version + 1 : 1,
+          latest?.id ?? null,
+        ),
       );
       return { kind: "meal-distributions", id };
     },
@@ -1290,6 +1309,14 @@ const objects = (value: unknown): ProofPayload[] =>
           Boolean(item) && typeof item === "object" && !Array.isArray(item),
       )
     : [];
+
+/** Meal allocations a distribution snapshot sealed; null when it lists none. */
+function sealedAllocationIds(snapshot: ProofPayload): Set<string> | null {
+  const ids = objects(snapshot.allocations)
+    .map((item) => item.mealAllocationId)
+    .filter((id): id is string => typeof id === "string");
+  return ids.length ? new Set(ids) : null;
+}
 
 /**
  * Each reference hash a proof carries must equal the data hash of the proof it

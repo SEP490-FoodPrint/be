@@ -85,7 +85,9 @@ export function createMealAllocationController(
         serializeAllocationPortions(
           await service.confirmDistribution(input, requirePrincipal(req)),
         ),
-        "Đã xác nhận giao suất ăn trong ngày",
+        input.mealType === "LUNCH"
+          ? "Đã xác nhận giao bữa trưa"
+          : "Đã xác nhận giao bữa xế",
       );
     }),
   };

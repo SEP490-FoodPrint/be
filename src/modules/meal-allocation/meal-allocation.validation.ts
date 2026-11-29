@@ -4,16 +4,20 @@ import {
   requestUuidSchema,
 } from "../../utils/request-validation";
 
+const mealTypeSchema = z.enum(["LUNCH", "AFTERNOON"]);
 export const allocationQuerySchema = z.strictObject({
-  mealType: z.enum(["LUNCH", "AFTERNOON"]).optional(),
+  mealType: mealTypeSchema.optional(),
 });
-export const confirmDistributionSchema = z.strictObject({
+const allocationRevisionSchema = z.strictObject({
   revision: z
     .string()
     .regex(/^[a-f0-9]{64}$/, "Phiên bản phân bổ không hợp lệ"),
 });
+export const confirmDistributionSchema = allocationRevisionSchema.extend({
+  mealType: mealTypeSchema,
+});
 export const allocationApplySchema = z.strictObject({
-  ...confirmDistributionSchema.shape,
+  ...allocationRevisionSchema.shape,
   ...allocationQuerySchema.shape,
   batches: z.array(
     z.strictObject({
@@ -47,11 +51,10 @@ export const validateConfirmDistribution = (value: unknown) =>
   parseRequest(confirmDistributionSchema, value);
 
 export const materialPlanSchema = z.strictObject({
-  mealType: z.enum(["LUNCH", "AFTERNOON"]),
+  mealType: mealTypeSchema,
   priorityClassIds: z.array(requestUuidSchema).max(1000).default([]),
 });
 export const allocationDraftSchema = confirmDistributionSchema.extend({
-  mealType: z.enum(["LUNCH", "AFTERNOON"]),
   rows: z
     .array(
       z.strictObject({
