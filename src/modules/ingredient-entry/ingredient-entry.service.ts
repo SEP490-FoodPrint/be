@@ -35,6 +35,7 @@ const select = {
   ingredientId: true,
   shelfLifeDays: true,
   handlingType: true,
+  dryStockKind: true,
   wasteRate: true,
   status: true,
   createdAt: true,

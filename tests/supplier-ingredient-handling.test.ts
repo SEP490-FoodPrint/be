@@ -19,12 +19,20 @@ import { RequestValidationError } from "../src/utils/request-validation";
 import { testStaff } from "./helpers/authorization";
 
 type HandlingType = "DRY_STOCK" | "DIRECT_USE";
+type DryStockKind = "SEASONING" | "DRY_GOODS";
 type Entry = {
   id: string;
   ingredientId: string;
   handlingType: HandlingType;
+  dryStockKind: DryStockKind | null;
   status: "ACTIVE" | "INACTIVE";
 };
+const DRY = { handlingType: "DRY_STOCK", dryStockKind: "DRY_GOODS" } as const;
+const SEASONING = {
+  handlingType: "DRY_STOCK",
+  dryStockKind: "SEASONING",
+} as const;
+const DIRECT = { handlingType: "DIRECT_USE", dryStockKind: null } as const;
 
 const uuid = (n: number) =>
   `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
@@ -61,7 +69,11 @@ function fakeRepository(options: {
       _tx: unknown,
       school: string,
       actorId: string,
-      items: { ingredientId: string; handlingType: HandlingType }[],
+      items: {
+        ingredientId: string;
+        handlingType: HandlingType;
+        dryStockKind?: DryStockKind | null;
+      }[],
     ) => {
       assert.equal(school, schoolId);
       assert.equal(actorId, manager.id);
@@ -71,14 +83,21 @@ function fakeRepository(options: {
           id: `entry-${item.ingredientId}`,
           ingredientId: item.ingredientId,
           handlingType: item.handlingType,
+          dryStockKind: item.dryStockKind ?? null,
           status: "ACTIVE",
         });
       }
       return Promise.resolve({ count: items.length });
     },
-    updateEntry: (_tx: unknown, id: string, handlingType: HandlingType) => {
+    updateEntry: (
+      _tx: unknown,
+      id: string,
+      handlingType: HandlingType,
+      dryStockKind: DryStockKind | null,
+    ) => {
       const entry = entries.find((row) => row.id === id)!;
       entry.handlingType = handlingType;
+      entry.dryStockKind = dryStockKind;
       entry.status = "ACTIVE";
       return Promise.resolve({ id });
     },
@@ -191,21 +210,38 @@ void test("contract draft payload requires a handling type for every ingredient"
     {
       supplierId,
       items: [
-        { ingredientId: rice, handlingType: "DRY_STOCK" },
+        { ingredientId: rice, ...DRY },
         { ingredientId: fish, handlingType: "DIRECT_USE" },
+        { ingredientId: salt, ...SEASONING },
       ],
     },
     true,
   );
-  assert.deepEqual(ok.ingredientIds, [rice, fish]);
-  assert.equal(ok.items[1].handlingType, "DIRECT_USE");
+  assert.deepEqual(ok.ingredientIds, [rice, fish, salt]);
+  assert.deepEqual(ok.items, [
+    { ingredientId: rice, ...DRY },
+    { ingredientId: fish, ...DIRECT },
+    { ingredientId: salt, ...SEASONING },
+  ]);
 
   for (const items of [
     [{ ingredientId: rice }],
     [{ ingredientId: rice, handlingType: "FRESH" }],
     [
-      { ingredientId: rice, handlingType: "DRY_STOCK" },
-      { ingredientId: rice, handlingType: "DIRECT_USE" },
+      { ingredientId: rice, ...DRY },
+      { ingredientId: rice, ...DIRECT },
+    ],
+    // TC1 (TASK-13): đồ lưu kho phải chọn Gia vị / Đồ khô.
+    [{ ingredientId: rice, handlingType: "DRY_STOCK" }],
+    [{ ingredientId: rice, handlingType: "DRY_STOCK", dryStockKind: null }],
+    [{ ingredientId: rice, handlingType: "DRY_STOCK", dryStockKind: "SPICE" }],
+    // TC2: đồ dùng ngay không mang loại con.
+    [
+      {
+        ingredientId: fish,
+        handlingType: "DIRECT_USE",
+        dryStockKind: "DRY_GOODS",
+      },
     ],
     undefined,
   ])
@@ -227,14 +263,31 @@ void test("activation rejects contract lines without a handling type", () => {
   assert.throws(
     () =>
       contractHandlingItems([
-        { ingredientId: rice, handlingType: "DRY_STOCK" },
+        { ingredientId: rice, ...DRY },
         { ingredientId: salt, handlingType: null },
       ]),
     (error: unknown) => error instanceof HttpError && error.statusCode === 409,
   );
+  // Hồ sơ cũ đã chọn Lưu kho nhưng chưa chọn Gia vị / Đồ khô cũng không kích hoạt được.
+  assert.throws(
+    () =>
+      contractHandlingItems([
+        { ingredientId: rice, handlingType: "DRY_STOCK", dryStockKind: null },
+      ]),
+    (error: unknown) =>
+      error instanceof HttpError &&
+      error.statusCode === 409 &&
+      error.message.includes("Gia vị/Đồ khô"),
+  );
   assert.deepEqual(
-    contractHandlingItems([{ ingredientId: rice, handlingType: "DRY_STOCK" }]),
-    [{ ingredientId: rice, handlingType: "DRY_STOCK" }],
+    contractHandlingItems([
+      { ingredientId: rice, ...DRY },
+      { ingredientId: fish, handlingType: "DIRECT_USE", dryStockKind: null },
+    ]),
+    [
+      { ingredientId: rice, ...DRY },
+      { ingredientId: fish, ...DIRECT },
+    ],
   );
 });
 
@@ -244,18 +297,19 @@ void test("activation creates missing entries and updates existing ones without 
       {
         id: "entry-salt",
         ingredientId: salt,
-        handlingType: "DIRECT_USE",
+        ...DIRECT,
         status: "INACTIVE",
       },
     ],
   });
+  // TC3 (TASK-13): kích hoạt ghi loại Gia vị / Đồ khô sang IngredientEntry.
   const changes = await syncIngredientEntries(
     fake.tx,
     schoolId,
     manager.id,
     [
-      { ingredientId: rice, handlingType: "DRY_STOCK" },
-      { ingredientId: salt, handlingType: "DRY_STOCK" },
+      { ingredientId: rice, ...DRY },
+      { ingredientId: salt, ...SEASONING },
     ],
     fake.repository,
   );
@@ -265,20 +319,24 @@ void test("activation creates missing entries and updates existing ones without 
     fake.entries.map((entry) => [
       entry.ingredientId,
       entry.handlingType,
+      entry.dryStockKind,
       entry.status,
     ]),
     [
-      [salt, "DRY_STOCK", "ACTIVE"],
-      [rice, "DRY_STOCK", "ACTIVE"],
+      [salt, "DRY_STOCK", "SEASONING", "ACTIVE"],
+      [rice, "DRY_STOCK", "DRY_GOODS", "ACTIVE"],
     ],
   );
-  assert.equal(changes.length, 2);
+  assert.deepEqual(changes, [
+    { ingredientId: rice, from: null, to: DRY },
+    { ingredientId: salt, from: DIRECT, to: SEASONING },
+  ]);
 
   const again = await syncIngredientEntries(
     fake.tx,
     schoolId,
     manager.id,
-    [{ ingredientId: rice, handlingType: "DRY_STOCK" }],
+    [{ ingredientId: rice, ...DRY }],
     fake.repository,
   );
   assert.deepEqual(again, []);
@@ -296,7 +354,7 @@ void test("handling update is limited to contract managers", async () => {
       handling.updateIngredientHandling(
         actor,
         { supplierId },
-        { items: [{ ingredientId: rice, handlingType: "DIRECT_USE" }] },
+        { items: [{ ingredientId: rice, ...DIRECT }] },
       ),
       (error: unknown) =>
         error instanceof HttpError && error.statusCode === 403,
@@ -311,7 +369,7 @@ void test("handling update rejects ingredients outside the active contract", asy
       {
         id: "entry-rice",
         ingredientId: rice,
-        handlingType: "DRY_STOCK",
+        ...DRY,
         status: "ACTIVE",
       },
     ],
@@ -322,8 +380,8 @@ void test("handling update rejects ingredients outside the active contract", asy
       { supplierId },
       {
         items: [
-          { ingredientId: rice, handlingType: "DIRECT_USE" },
-          { ingredientId: fish, handlingType: "DIRECT_USE" },
+          { ingredientId: rice, ...DIRECT },
+          { ingredientId: fish, ...DIRECT },
         ],
       },
     ),
@@ -340,7 +398,7 @@ void test("handling update is blocked while an arrived or pending delivery carri
       {
         id: "entry-rice",
         ingredientId: rice,
-        handlingType: "DRY_STOCK",
+        ...DRY,
         status: "ACTIVE",
       },
     ],
@@ -350,7 +408,7 @@ void test("handling update is blocked while an arrived or pending delivery carri
     service(fake).updateIngredientHandling(
       manager,
       { supplierId },
-      { items: [{ ingredientId: rice, handlingType: "DIRECT_USE" }] },
+      { items: [{ ingredientId: rice, ...DIRECT }] },
     ),
     (error: unknown) =>
       error instanceof HttpError &&
@@ -372,13 +430,13 @@ void test("handling update saves once, writes one event and reclassifies upcomin
       {
         id: "entry-rice",
         ingredientId: rice,
-        handlingType: "DRY_STOCK",
+        ...DRY,
         status: "ACTIVE",
       },
       {
         id: "entry-salt",
         ingredientId: salt,
-        handlingType: "DRY_STOCK",
+        ...DRY,
         status: "ACTIVE",
       },
     ],
@@ -398,20 +456,20 @@ void test("handling update saves once, writes one event and reclassifies upcomin
     { supplierId },
     {
       items: [
-        { ingredientId: rice, handlingType: "DIRECT_USE" },
-        { ingredientId: salt, handlingType: "DRY_STOCK" },
+        { ingredientId: rice, ...DIRECT },
+        { ingredientId: salt, ...DRY },
       ],
     },
   );
   assert.equal(handling.writes(), 1);
   assert.deepEqual(result.changes, [
-    { ingredientId: rice, from: "DRY_STOCK", to: "DIRECT_USE", name: "Gạo" },
+    { ingredientId: rice, from: DRY, to: DIRECT, name: "Gạo" },
   ]);
   assert.deepEqual(fake.pendingQueries, [[rice]]);
   assert.deepEqual(fake.events, [
     {
       action: "INGREDIENT_HANDLING_CHANGED",
-      reason: "Gạo: Lưu kho → Dùng ngay",
+      reason: "Gạo: Lưu kho – Đồ khô → Dùng ngay",
     },
   ]);
   assert.equal(isDryDelivery(upcoming), false);
@@ -419,7 +477,7 @@ void test("handling update saves once, writes one event and reclassifies upcomin
   const unchanged = await handling.updateIngredientHandling(
     manager,
     { supplierId },
-    { items: [{ ingredientId: rice, handlingType: "DIRECT_USE" }] },
+    { items: [{ ingredientId: rice, ...DIRECT }] },
   );
   assert.deepEqual(unchanged.changes, []);
   assert.equal(fake.events.length, 1);
@@ -436,7 +494,7 @@ for (const served of [false, true]) {
         {
           id: "entry-rice",
           ingredientId: rice,
-          handlingType: "DRY_STOCK",
+          ...DRY,
           status: "ACTIVE",
         },
       ],
@@ -446,11 +504,11 @@ for (const served of [false, true]) {
         manager,
         { supplierId },
         {
-          items: [{ ingredientId: rice, handlingType: "DIRECT_USE" }],
+          items: [{ ingredientId: rice, ...DIRECT }],
         },
       );
     if (served) {
-      assert.equal((await update()).changes[0].to, "DIRECT_USE");
+      assert.deepEqual((await update()).changes[0].to, DIRECT);
       assert.equal(fake.events.length, 1);
     } else {
       const locked = (error: unknown) =>
@@ -464,7 +522,7 @@ for (const served of [false, true]) {
           fake.tx,
           schoolId,
           manager.id,
-          [{ ingredientId: rice, handlingType: "DIRECT_USE" }],
+          [{ ingredientId: rice, ...DIRECT }],
           fake.repository,
         ),
         locked,
@@ -474,3 +532,56 @@ for (const served of [false, true]) {
     }
   });
 }
+
+void test("TASK-13 TC4: đổi Gia vị ↔ Đồ khô không bị khóa theo chuyến, đổi sang Dùng ngay thì xóa loại con", async () => {
+  const fake = fakeRepository({
+    scope: [{ ingredientId: salt, name: "Muối" }],
+    entries: [
+      {
+        id: "entry-salt",
+        ingredientId: salt,
+        ...DRY,
+        status: "ACTIVE",
+      },
+    ],
+    // Có chuyến đang chờ: chỉ chặn khi đổi Lưu kho ↔ Dùng ngay.
+    pending: ["DLV-009"],
+  });
+  const handling = service(fake);
+  const kindOnly = await handling.updateIngredientHandling(
+    manager,
+    { supplierId },
+    { items: [{ ingredientId: salt, ...SEASONING }] },
+  );
+  assert.deepEqual(kindOnly.changes, [
+    { ingredientId: salt, from: DRY, to: SEASONING, name: "Muối" },
+  ]);
+  assert.deepEqual(fake.pendingQueries, []);
+  assert.equal(fake.entries[0].dryStockKind, "SEASONING");
+  assert.deepEqual(fake.events, [
+    {
+      action: "INGREDIENT_HANDLING_CHANGED",
+      reason: "Muối: Lưu kho – Đồ khô → Lưu kho – Gia vị",
+    },
+  ]);
+
+  const free = fakeRepository({
+    scope: [{ ingredientId: salt, name: "Muối" }],
+    entries: [
+      {
+        id: "entry-salt",
+        ingredientId: salt,
+        ...SEASONING,
+        status: "ACTIVE",
+      },
+    ],
+  });
+  const toDirect = await service(free).updateIngredientHandling(
+    manager,
+    { supplierId },
+    { items: [{ ingredientId: salt, ...DIRECT }] },
+  );
+  assert.deepEqual(toDirect.changes[0].to, DIRECT);
+  assert.equal(free.entries[0].handlingType, "DIRECT_USE");
+  assert.equal(free.entries[0].dryStockKind, null);
+});

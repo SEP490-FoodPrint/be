@@ -212,12 +212,14 @@ void test("supplier onboarding with real login, PostgreSQL migration, files, con
         schoolId: schoolA,
         ingredientId: ingredientA,
         handlingType: "DRY_STOCK",
+        dryStockKind: "DRY_GOODS",
       },
       {
         id: otherEntryA,
         schoolId: schoolA,
         ingredientId: otherIngredientA,
         handlingType: "DRY_STOCK",
+        dryStockKind: "DRY_GOODS",
       },
       {
         id: entryB,
@@ -312,7 +314,13 @@ void test("supplier onboarding with real login, PostgreSQL migration, files, con
     startsOn: dayString(today),
     endsOn: dayString(end),
     certificationId: certificate,
-    items: [{ ingredientId: ingredientA, handlingType: "DRY_STOCK" }],
+    items: [
+      {
+        ingredientId: ingredientA,
+        handlingType: "DRY_STOCK",
+        dryStockKind: "DRY_GOODS",
+      },
+    ],
   });
   const pdf = Buffer.from(
     "%PDF-1.4\n[TEST ONLY] signed agreement evidence\n%%EOF",

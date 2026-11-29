@@ -882,7 +882,11 @@ void test("authorization with real PostgreSQL, scoped HTTP APIs and concurrent a
           createdByUserId: supplierUser.id,
         },
       });
-      async function stock(name: string, quantities: number[]) {
+      async function stock(
+        name: string,
+        quantities: number[],
+        dryStockKind: "SEASONING" | "DRY_GOODS" = "DRY_GOODS",
+      ) {
         const ingredient = await db.ingredient.create({
           data: { supplierId: supplier.id, name, defaultUnit: "kg" },
         });
@@ -891,6 +895,7 @@ void test("authorization with real PostgreSQL, scoped HTTP APIs and concurrent a
             schoolId: school.id,
             ingredientId: ingredient.id,
             handlingType: "DRY_STOCK",
+            dryStockKind,
             createdByUserId: health.id,
           },
         });
@@ -931,7 +936,7 @@ void test("authorization with real PostgreSQL, scoped HTTP APIs and concurrent a
         return { ingredient, entry, lots };
       }
       const rice = await stock("API rice", [6, 3.6, 1.2]);
-      const seasoning = await stock("API seasoning", [1]);
+      const seasoning = await stock("API seasoning", [1], "SEASONING");
       async function dish(
         name: string,
         ...lines: [Awaited<ReturnType<typeof stock>>, number][]
@@ -1325,7 +1330,7 @@ void test("authorization with real PostgreSQL, scoped HTTP APIs and concurrent a
         grMilk = await stock("Group milk", [2]),
         grPeanut = await stock("Group peanut", [1]),
         grBeef = await stock("Group beef", [1]),
-        grSpice = await stock("Group spice", [1]);
+        grSpice = await stock("Group spice", [1], "SEASONING");
       const grMenu = await menus.create(
         validateMenuWrite({
           weekStartDate: "2032-01-05",
@@ -4189,6 +4194,7 @@ void test("authorization with real PostgreSQL, scoped HTTP APIs and concurrent a
           schoolId: school.id,
           ingredientId: ingredient.id,
           handlingType: "DRY_STOCK",
+          dryStockKind: "DRY_GOODS",
           status: "INACTIVE",
         },
       });
@@ -4204,6 +4210,7 @@ void test("authorization with real PostgreSQL, scoped HTTP APIs and concurrent a
           schoolId: school.id,
           ingredientId: otherIngredient.id,
           handlingType: "DRY_STOCK",
+          dryStockKind: "DRY_GOODS",
         },
       });
       const makeOrder = (
@@ -5509,6 +5516,7 @@ void test("authorization with real PostgreSQL, scoped HTTP APIs and concurrent a
           schoolId: historySchool.id,
           ingredientId: historyIngredient.id,
           handlingType: "DRY_STOCK",
+          dryStockKind: "DRY_GOODS",
         },
       });
       const historyRequest = await db.supplyRequest.create({
@@ -5793,6 +5801,7 @@ void test("authorization with real PostgreSQL, scoped HTTP APIs and concurrent a
           schoolId: schoolA.id,
           ingredientId: id,
           handlingType: "DRY_STOCK",
+          dryStockKind: "DRY_GOODS",
         },
       });
       assert.equal(
@@ -5979,6 +5988,8 @@ void test("authorization with real PostgreSQL, scoped HTTP APIs and concurrent a
           schoolId: optionsSchool.id,
           ingredientId: id,
           handlingType: "DRY_STOCK",
+          // Xuất hiện trong danh sách chọn gia vị chung của bữa → đồ lưu kho loại Gia vị.
+          dryStockKind: "SEASONING",
           status: "ACTIVE",
         },
       });

@@ -126,10 +126,21 @@ function recipeDTO(row: RecipeRows[number], lockedUntil?: Date): DishRecipeDTO {
     lines,
   };
 }
+/** Gia vị của trường = đồ lưu kho loại Gia vị (TASK-13). */
+export const isSeasoningEntry = (row: {
+  handlingType: string;
+  dryStockKind: string | null;
+}) => row.handlingType === "DRY_STOCK" && row.dryStockKind === "SEASONING";
+
+/**
+ * `strictKind`: chỉ bật khi tạo/sửa món — gia vị chỉ lấy từ đồ lưu kho loại Gia vị, nguyên liệu chính
+ * không được là gia vị. Món đã lưu trước đây vẫn dùng được (không kiểm tra lại khi đọc/xem trước).
+ */
 function assertRecipeEntry(
   row: Awaited<ReturnType<typeof recipes.entries>>[number],
   role: string,
   schoolId: string,
+  strictKind = false,
 ) {
   if (
     row.schoolId !== schoolId ||
@@ -142,6 +153,10 @@ function assertRecipeEntry(
     );
   if (role === "SEASONING" && row.handlingType !== "DRY_STOCK")
     throw new HttpError(422, "Gia vị phải được chọn từ đồ lưu kho của trường");
+  if (strictKind && role === "SEASONING" && !isSeasoningEntry(row))
+    throw new HttpError(422, "Gia vị phải được chọn từ đồ lưu kho loại Gia vị");
+  if (strictKind && role === "MAIN" && isSeasoningEntry(row))
+    throw new HttpError(422, "Gia vị không được chọn làm nguyên liệu chính");
   if (
     role === "MAIN" &&
     (row.Ingredient.Supplier.status !== "ACTIVE" ||
@@ -455,10 +470,12 @@ export function createDishRecipeService(
               supplierId: e.Ingredient.supplierId,
               supplierName: e.Ingredient.Supplier.name,
               handlingType: e.handlingType,
+              dryStockKind: e.dryStockKind,
               mainAllowed:
+                !isSeasoningEntry(e) &&
                 e.Ingredient.Supplier.status === "ACTIVE" &&
                 e.Ingredient.Supplier.schoolSupplierRelationships.length > 0,
-              seasoningAllowed: e.handlingType === "DRY_STOCK",
+              seasoningAllowed: isSeasoningEntry(e),
             })),
           };
         },
@@ -559,7 +576,7 @@ export function createDishRecipeService(
           }
           for (const line of allLines) {
             const entry = entries.find((e) => e.id === line.ingredientEntryId)!;
-            assertRecipeEntry(entry, line.ingredientRole, schoolId);
+            assertRecipeEntry(entry, line.ingredientRole, schoolId, true);
             convertQuantity(
               new RecipePrisma.Decimal(line.requiredQuantity),
               line.unit,

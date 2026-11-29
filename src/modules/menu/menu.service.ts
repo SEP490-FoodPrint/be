@@ -345,7 +345,7 @@ async function validateIngredientSources(
     const names = await repository.ingredientEntryNames(tx, invalid, schoolId);
     throw new HttpError(
       422,
-      `Gia vị không có trong đồ lưu kho${names.length ? `: ${shortList(names)}` : ""}`,
+      `Gia vị không thuộc đồ lưu kho loại Gia vị${names.length ? `: ${shortList(names)}` : ""}`,
     );
   }
 

@@ -450,6 +450,98 @@ void test("new menu title comes from the school academic week, not the request",
   );
 });
 
+// TASK-13: lọc gia vị chung của bữa chạy bằng điều kiện truy vấn thật của repository trên kho giả lập.
+const realActiveSeasoningEntries =
+  repository.activeSeasoningEntries.bind(repository);
+const realSeasoningOptions = repository.seasoningOptions.bind(repository);
+type EntryWhere = {
+  id?: { in: string[] };
+  schoolId: string;
+  status?: string;
+  handlingType?: string;
+  dryStockKind?: string;
+};
+function withDryStockEntries(f: ReturnType<typeof fixture>) {
+  const rows = [
+    { id: id(8), name: "Nước mắm", dryStockKind: "SEASONING" },
+    { id: id(20), name: "Gạo", dryStockKind: "DRY_GOODS" },
+  ].map((row) => ({
+    ...row,
+    schoolId: id(3),
+    status: "ACTIVE",
+    handlingType: "DRY_STOCK",
+  }));
+  const filter = (where: EntryWhere) =>
+    rows.filter(
+      (row) =>
+        row.schoolId === where.schoolId &&
+        (!where.id || where.id.in.includes(row.id)) &&
+        (!where.status || row.status === where.status) &&
+        (!where.handlingType || row.handlingType === where.handlingType) &&
+        (!where.dryStockKind || row.dryStockKind === where.dryStockKind),
+    );
+  Object.assign(f.tx, {
+    ingredientEntry: {
+      findMany: ({ where }: { where: EntryWhere }) =>
+        Promise.resolve(
+          filter(where).map((row) => ({
+            id: row.id,
+            ingredientId: id(21),
+            handlingType: row.handlingType,
+            dryStockKind: row.dryStockKind,
+            Ingredient: {
+              name: row.name,
+              defaultUnit: "g",
+              ingredientCategory: null,
+            },
+          })),
+        ),
+      count: ({ where }: { where: EntryWhere }) =>
+        Promise.resolve(filter(where).length),
+    },
+  });
+}
+
+void test("TC9 | gia vị chung của bữa là Đồ khô bị từ chối; Gia vị thì lưu được", async (t) => {
+  const f = fixture(t);
+  withDryStockEntries(f);
+  t.mock.method(
+    repository,
+    "activeSeasoningEntries",
+    realActiveSeasoningEntries,
+  );
+  const insertSeasonings = t.mock.method(
+    repository,
+    "insertDaySeasonings",
+    () => Promise.resolve({}),
+  );
+  const dryGoods = structuredClone(f.input);
+  dryGoods.days[0].meals[0].seasonings[0].ingredientEntryId = id(20);
+  await assert.rejects(f.service.create(dryGoods, f.principal), {
+    statusCode: 422,
+    message: "Gia vị không thuộc đồ lưu kho loại Gia vị: Gạo",
+  });
+  assert.equal(insertSeasonings.mock.callCount(), 0);
+  await f.service.create(f.input, f.principal);
+  assert.equal(insertSeasonings.mock.callCount(), 1);
+});
+
+void test("TC9 | danh sách chọn gia vị của bữa chỉ gồm đồ lưu kho loại Gia vị", async (t) => {
+  const f = fixture(t);
+  withDryStockEntries(f);
+  t.mock.method(repository, "seasoningOptions", realSeasoningOptions);
+  const result = await f.service.getIngredientOptions(
+    "seasoning",
+    { page: 1, limit: 20 },
+    f.principal,
+  );
+  assert.deepEqual(
+    result.items.map((item) => [item.id, item.name]),
+    [[id(8), "Nước mắm"]],
+  );
+  assert.equal(result.pagination.totalItems, 1);
+});
+
 void test("creating outside a configured academic year does not write", async (t) => {
   const f = fixture(t, false, true, false);
   await assert.rejects(f.service.create(f.input, f.principal), {
@@ -552,6 +644,7 @@ void test("dish category and meal classification persist through create/read/upd
     schoolId: id(3),
     status: "ACTIVE",
     handlingType: "DRY_STOCK",
+    dryStockKind: "DRY_GOODS",
     ingredientId: id(7),
     Ingredient: {
       name: "Rice",
@@ -1001,12 +1094,18 @@ function gradeFixture(
     { id: id(91), name: "Khối 4–5" },
   ];
   let activeGrade = grades[0].id;
-  const entry = (entryId: string, ingredientId: string, name: string) => ({
+  const entry = (
+    entryId: string,
+    ingredientId: string,
+    name: string,
+    dryStockKind: "SEASONING" | "DRY_GOODS",
+  ) => ({
     id: entryId,
     ingredientId,
     schoolId: id(3),
     status: "ACTIVE",
     handlingType: "DRY_STOCK",
+    dryStockKind,
     Ingredient: {
       name,
       status: "ACTIVE",
@@ -1017,8 +1116,8 @@ function gradeFixture(
       },
     },
   });
-  const meat = entry(id(10), id(7), "Chicken"),
-    soySauce = entry(id(8), id(9), "Soy sauce");
+  const meat = entry(id(10), id(7), "Chicken", "DRY_GOODS"),
+    soySauce = entry(id(8), id(9), "Soy sauce", "SEASONING");
   f.menu.menuDays[0].menuDayDishes[0].ingredients[0].ingredient.name =
     meat.Ingredient.name;
   // Mốc chuẩn 100 g: thịt 80 g, muối 2 g. Khối 1 dùng 100 g (thịt 80), khối 2 dùng 125 g (thịt 100).
