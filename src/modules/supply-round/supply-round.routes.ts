@@ -14,6 +14,12 @@ export function createSupplyRoundRouter(
     supplyRoundController.get,
   );
   router.post(
+    "/sync",
+    authHandler,
+    requirePermission("cooking_plan.approve"),
+    supplyRoundController.sync,
+  );
+  router.post(
     "/:id/dishes/:dishId/plan",
     authHandler,
     requirePermission("cooking_plan.approve"),

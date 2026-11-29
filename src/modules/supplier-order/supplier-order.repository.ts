@@ -8,6 +8,11 @@ import {
   type PrismaClient,
 } from "../../generated/prisma/client";
 import { getPrisma } from "../../utils/database";
+import {
+  TOP_UP_APPROVED_STATUSES,
+  TOP_UP_PREVIEW_STATUSES,
+  topUpLineWhere,
+} from "../supply-round/top-up";
 import type { SupplierOrderScope } from "../../utils/resource-access";
 
 export type SupplierOrderDb = PrismaClient | Prisma.TransactionClient;
@@ -95,18 +100,10 @@ export const supplierTopUpRepository = {
           },
         },
         cookingBatchLots: {
-          where: {
-            sampleQuantity: { gt: 0 },
-            CookingBatch: {
-              // Lấy thêm chỉ áp cho mẻ TOP_UP (mẻ cắt mẫu không làm lô tăng).
-              sampleStrategy: { not: "CUT" },
-              status: {
-                in: preview
-                  ? ["PENDING_APPROVAL", "ROUND1_APPROVED", "ROUND2_APPROVED"]
-                  : ["ROUND1_APPROVED", "ROUND2_APPROVED"],
-              },
-            },
-          },
+          // Cùng định nghĩa "lấy thêm" với bước chuyển chuyến và tự duyệt món (supply-round/top-up).
+          where: topUpLineWhere(
+            preview ? TOP_UP_PREVIEW_STATUSES : TOP_UP_APPROVED_STATUSES,
+          ),
           select: { unit: true, sampleQuantity: true },
         },
       },

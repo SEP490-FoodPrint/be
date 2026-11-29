@@ -30,14 +30,32 @@ export interface SupplyRoundResponseDTO {
   date: string;
   batchNo: number;
   status: SupplyRoundStatus | null;
+  /** Ngày giao là hôm nay: kho được duyệt/lập lại kế hoạch. Ngày khác chỉ xem. */
+  actionable: boolean;
   dishes: {
     id: string;
     name: string;
     status: DishPlanStatus;
     planVersion: string | null;
     failureMessage: string | null;
+    /**
+     * Món còn `WAITING_SUPPLIERS`: đang chờ NCC khai báo lô (`DECLARE`), NCC giao hàng (`DELIVER`),
+     * kho nhận đủ hàng (`RECEIVE`) hoặc hệ thống lập mẻ (`PLANNING`). `null` với trạng thái khác.
+     */
+    waitingStage: "DECLARE" | "DELIVER" | "RECEIVE" | "PLANNING" | null;
+    /** NCC đang ở giai đoạn chờ `waitingStage`. */
     waitingSuppliers: string[];
+    /**
+     * Đợt 2 nấu riêng: món có phần NCC phải giao thêm để lưu mẫu (cần kho duyệt).
+     * `false` + `APPROVED` = hệ thống tự duyệt vì không cần bổ sung. `null` ở đợt/chế độ khác.
+     */
+    topUpRequired: boolean | null;
   }[];
+  /**
+   * Đợt 2 nấu riêng: `REQUIRED` khi có món cần bổ sung lưu mẫu, `NOT_REQUIRED` khi mọi món
+   * đã duyệt mà không món nào cần, `PENDING` khi còn món chưa lập xong. `null` ở đợt/chế độ khác.
+   */
+  sampleTopUp: "REQUIRED" | "NOT_REQUIRED" | "PENDING" | null;
   deliveries: {
     id: string;
     supplierName: string;

@@ -3,7 +3,7 @@ import { Prisma, type CookingMode } from "../../generated/prisma/client";
 import { reserveFpCodes } from "../../utils/fp-code";
 import { HttpError } from "../../utils/http-error";
 import { convertQuantity } from "../../utils/quantity-conversion";
-import { grossFromNet } from "../../utils/waste-rate";
+import { directUseWasteRate, grossFromNet } from "../../utils/waste-rate";
 import { kitchenRepository } from "../kitchen/kitchen.repository";
 import {
   readPlanningStock,
@@ -126,7 +126,9 @@ function mealPortions(
   }, 0);
 }
 
-function menuLines(dish: PlanMenu["menuDayDishes"][number]): {
+export function roundDishRecipeLines(
+  dish: Pick<PlanMenu["menuDayDishes"][number], "ingredients">,
+): {
   ingredientEntryId: string;
   ingredientName: string;
   unit: string;
@@ -145,7 +147,7 @@ function menuLines(dish: PlanMenu["menuDayDishes"][number]): {
       unit: line.unit,
       quantityPerPortion: grossFromNet(
         line.quantityPerPortion,
-        entry.wasteRate,
+        directUseWasteRate(entry),
       ),
     };
   });
@@ -209,7 +211,7 @@ async function demandContext(
     );
     for (const dish of menu.menuDayDishes) {
       if (!roundDishes.has(dish.dishId)) continue;
-      for (const line of menuLines(dish)) {
+      for (const line of roundDishRecipeLines(dish)) {
         if (shared.has(line.ingredientEntryId)) continue;
         const consumers =
           demands.get(line.ingredientEntryId) ?? new Map<string, D>();
@@ -356,6 +358,7 @@ export async function applyBatchSample(
         ingredientRole: line.ingredientRole,
         requiredQuantity: line.requiredQuantity,
         unit: line.unit,
+        handlingType: line.IngredientEntry.handlingType,
         wasteRate: line.IngredientEntry.wasteRate,
       })),
       dish.sampleRatio,
@@ -495,7 +498,9 @@ export async function applyMealSeasoningSample(
               ingredientRole: true,
               requiredQuantity: true,
               unit: true,
-              IngredientEntry: { select: { wasteRate: true } },
+              IngredientEntry: {
+                select: { handlingType: true, wasteRate: true },
+              },
             },
           },
         },
@@ -512,6 +517,7 @@ export async function applyMealSeasoningSample(
           ingredientRole: line.ingredientRole,
           requiredQuantity: line.requiredQuantity,
           unit: line.unit,
+          handlingType: line.IngredientEntry.handlingType,
           wasteRate: line.IngredientEntry.wasteRate,
         })),
       batch.sampleRatio,
@@ -689,7 +695,7 @@ interface MealPlan {
   dishName: string;
   portions: number;
   menu: PlanMenu;
-  recipe: ReturnType<typeof menuLines>;
+  recipe: ReturnType<typeof roundDishRecipeLines>;
   lines: SampleLine[];
   standard: D;
   unit: string;
@@ -769,7 +775,7 @@ export async function planRoundDish(
     const shared = new Set(
       menu.mealSeasonings.map(({ ingredientEntryId }) => ingredientEntryId),
     );
-    const allLines = menuLines(dish);
+    const allLines = roundDishRecipeLines(dish);
     if (!allLines.length)
       throw new HttpError(
         409,
@@ -801,6 +807,7 @@ export async function planRoundDish(
         ingredientRole: line.ingredientRole,
         requiredQuantity: line.requiredQuantity,
         unit: line.unit,
+        handlingType: line.IngredientEntry.handlingType,
         wasteRate: line.IngredientEntry.wasteRate,
       };
     });
@@ -1303,6 +1310,7 @@ export async function refreshCompensations(
           ingredientRole: line.ingredientRole,
           requiredQuantity: line.requiredQuantity,
           unit: line.unit,
+          handlingType: line.IngredientEntry.handlingType,
           wasteRate: line.IngredientEntry.wasteRate,
         })),
       batch.sampleRatio,
