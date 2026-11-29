@@ -73,10 +73,12 @@ export async function processEmailOutbox(
       subject: row.subject,
       text: row.text,
       html: row.html,
-      // Dòng hồ sơ đăng ký giữ khóa cũ; dòng khiếu nại dùng khóa riêng (specs/complaint-email-notifications).
-      idempotencyKey: row.complaintId
-        ? `complaint-email/${id}`
-        : `registration-review/${id}`,
+      // Retries keep one provider key; preserve both existing source namespaces.
+      idempotencyKey: row.menuEventKey
+        ? `menu-email/${id}`
+        : row.complaintId
+          ? `complaint-email/${id}`
+          : `registration-review/${id}`,
     });
     await db.emailOutbox.updateMany({
       where: { id, status: "PROCESSING", attempts: row.attempts },

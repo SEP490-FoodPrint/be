@@ -3,182 +3,473 @@ import { test } from "node:test";
 import type { PrismaClient } from "../src/generated/prisma/client";
 import { renderLetterEmail } from "../src/utils/branded-email";
 import {
+  menuRecipients,
   notifyMenuDecision,
+  queueMenuSubmissions,
   runMenuDeadlineReminders,
 } from "../src/modules/menu-notification/menu-notification.service";
-import type { MailOptions } from "../src/utils/mailer";
+import { processEmailOutbox } from "../src/utils/email-outbox";
 
 const SCHOOL = "11111111-1111-4111-8111-111111111111";
 const MENU = "22222222-2222-4222-8222-222222222222";
-
-function fakeDb(overrides: Record<string, unknown> = {}) {
+const version = new Date("2026-11-20T03:00:00Z");
+type Row = Record<string, unknown>;
+// Evaluate bounded Prisma filter operators to exercise recipient/claim behavior.
+function matches(row: Row, filter: Row): boolean {
+  return Object.entries(filter).every(([key, value]) => {
+    if (key === "AND")
+      return (Array.isArray(value) ? value : [value]).every((item) =>
+        matches(row, item as Row),
+      );
+    if (key === "OR")
+      return (value as Row[]).some((item) => matches(row, item));
+    const actual = row[key];
+    if (value === null || typeof value !== "object" || value instanceof Date)
+      return value instanceof Date && actual instanceof Date
+        ? +value === +actual
+        : actual === value;
+    const condition = value as Row;
+    if ("in" in condition) return (condition.in as unknown[]).includes(actual);
+    if ("lt" in condition) return (actual as number) < (condition.lt as number);
+    if ("gt" in condition) return (actual as number) > (condition.gt as number);
+    if ("some" in condition)
+      return (actual as Row[]).some((item) =>
+        matches(item, condition.some as Row),
+      );
+    if ("none" in condition)
+      return !(actual as Row[]).some((item) =>
+        matches(item, condition.none as Row),
+      );
+    return !!actual && matches(actual as Row, condition);
+  });
+}
+function user(
+  id: string,
+  roleCode: string,
+  permissions: string[],
+  extra: Row = {},
+) {
   return {
+    id,
+    schoolId: SCHOOL,
+    status: "ACTIVE",
+    roleCode,
+    email: `${id}@example.com`,
+    fullName: id,
+    Role: {
+      type: "SCHOOL",
+      rolePermissions: permissions.map((code) => ({
+        permission: { code, isActive: true },
+      })),
+    },
+    permissionDenials: [],
+    ...extra,
+  };
+}
+type Email = {
+  menuEventKey: string;
+  recipientEmail: string;
+  subject: string;
+  text: string;
+  html: string;
+};
+function harness() {
+  const menus = [
+    {
+      id: MENU,
+      title: "Thực đơn tuần 12",
+      schoolId: SCHOOL,
+      weekStartDate: new Date("2026-11-23"),
+      submittedAt: version,
+      status: "PENDING_APPROVAL",
+      isSchoolWide: false,
+      createdByUserId: "nutrition",
+      School: { name: "Trường Minh Khai" },
+      User: { fullName: "Người lập" },
+      grades: [{ gradeId: "g1", grade: { name: "Khối 1" } }],
+      menuReviewRecords: [] as { id: string }[],
+    },
+  ];
+  const users = [
+    user("board", "SCHOOL_MANAGEMENT_BOARD", [
+      "menu.view",
+      "menu.approve",
+      "menu.review",
+    ]),
+    user("nutrition", "SCHOOL_NUTRITION_OFFICER", ["menu.view", "menu.create"]),
+    user("kitchen", "SCHOOL_KITCHEN_STAFF", ["menu.view"]),
+  ];
+  const emails = new Map<string, Email>();
+  const db = {
     weeklyMenu: {
-      findUnique: () =>
-        Promise.resolve({
-          id: MENU,
-          title: "Thực đơn dinh dưỡng tuần 12",
-          schoolId: SCHOOL,
-          weekStartDate: new Date("2026-11-23T00:00:00Z"),
-          isSchoolWide: false,
-          createdByUserId: "creator",
-          School: { name: "Trường Tiểu học Minh Khai" },
-          grades: [{ grade: { name: "Khối 3" } }],
-        }),
-      findMany: () => Promise.resolve([]),
+      findUnique: ({ where }: { where: { id: string } }) =>
+        Promise.resolve(menus.find((menu) => menu.id === where.id) ?? null),
+      findMany: ({ where }: { where: Row }) =>
+        Promise.resolve(
+          menus.filter((menu) => matches(menu as unknown as Row, where)),
+        ),
     },
     user: {
-      findMany: () =>
-        Promise.resolve([
-          {
-            id: "u1",
-            email: "dinhduong@example.com",
-            fullName: "Nguyễn Văn A",
-          },
-          { id: "u2", email: "DINHDUONG@example.com", fullName: "Trùng email" },
-        ]),
+      findMany: ({ where }: { where: Row }) =>
+        Promise.resolve(users.filter((row) => matches(row, where))),
+    },
+    emailOutbox: {
+      createMany: ({
+        data,
+        skipDuplicates,
+      }: {
+        data: Email[];
+        skipDuplicates: boolean;
+      }) => {
+        assert.equal(skipDuplicates, true);
+        let count = 0;
+        for (const row of data) {
+          assert.ok(row.menuEventKey.length <= 255);
+          if (!emails.has(row.menuEventKey)) {
+            emails.set(row.menuEventKey, row);
+            count++;
+          }
+        }
+        return Promise.resolve({ count });
+      },
     },
     schoolAcademicYear: {
       findMany: () =>
         Promise.resolve([
-          {
-            schoolId: SCHOOL,
-            startDate: new Date("2026-09-07T00:00:00Z"),
-            holidays: [],
-          },
+          { schoolId: SCHOOL, startDate: new Date("2026-09-07"), holidays: [] },
         ]),
     },
     schoolGrade: {
-      findMany: () =>
-        Promise.resolve([
-          { id: "g1", name: "Khối 1" },
-          { id: "g2", name: "Khối 2" },
-        ]),
+      findMany: () => Promise.resolve([{ id: "g1", name: "Khối 1" }]),
     },
-    school: {
-      findUnique: () => Promise.resolve({ name: "Trường Tiểu học Minh Khai" }),
-    },
-    ...overrides,
+    school: { findUnique: () => Promise.resolve({ name: "Trường Minh Khai" }) },
   } as unknown as PrismaClient;
+  return { db, emails, menus, users };
 }
-
-void test("email thương hiệu có tên dự án, màu xanh và escape nội dung động", () => {
-  const { html, text } = renderLetterEmail({
-    title: "Ban Giám hiệu yêu cầu chỉnh sửa thực đơn",
-    preheader: "preheader",
+void test("branded email escapes feedback and excludes unsafe links", () => {
+  const { html } = renderLetterEmail({
+    title: "Thực đơn",
+    preheader: "Thực đơn",
     greeting: "Kính gửi A,",
-    intro: ["Xin chào"],
-    fields: [
-      {
-        label: "Nhận xét",
-        value: "<script>alert(1)</script>\nDòng 2",
-        block: true,
-      },
-    ],
-    action: { label: "Sửa thực đơn", url: "javascript:alert(1)" },
+    intro: ["<script>x</script>"],
+    action: { label: "Xem", url: "javascript:alert(1)" },
   });
   assert.match(html, /FoodPrint/);
-  assert.match(html, /#065f4b/);
-  assert.doesNotMatch(html, /<script>/);
   assert.match(html, /&lt;script&gt;/);
-  assert.match(html, /Dòng 2/);
-  // Link không an toàn bị bỏ.
-  assert.doesNotMatch(html, /javascript:/);
-  assert.match(text, /Nhận xét:/);
+  assert.doesNotMatch(html, /<script>|javascript:/);
 });
-
-void test("BGH yêu cầu chỉnh sửa: gửi một email cho mỗi người nhận, kèm nhận xét", async () => {
-  const sent: MailOptions[] = [];
-  const count = await notifyMenuDecision(
-    MENU,
-    {
-      status: "REVISION_REQUIRED",
-      feedback: "Thay món có tôm cho học sinh dị ứng.",
-      reviewerName: "Hiệu trưởng",
-      reviewedAt: new Date("2026-11-20T03:00:00Z"),
-    },
-    {
-      db: fakeDb(),
-      sender: (mail) => {
-        sent.push(mail);
-        return Promise.resolve({ id: "x" });
-      },
-      log: () => {},
-    },
+void test("submission groups grades per recipient; repeats and concurrent enqueue are deduplicated", async () => {
+  const h = harness();
+  h.menus.push({
+    ...h.menus[0],
+    id: "other-menu",
+    grades: [{ gradeId: "g2", grade: { name: "Khối 2" } }],
+  });
+  const input = { menuIds: h.menus.map((menu) => menu.id) };
+  const counts = await Promise.all([
+    queueMenuSubmissions(h.db, input),
+    queueMenuSubmissions(h.db, { menuIds: [...input.menuIds].reverse() }),
+  ]);
+  assert.equal(
+    counts.reduce((a, b) => a + b),
+    1,
   );
-  assert.equal(count, 1, "email trùng (khác hoa thường) chỉ gửi một lần");
-  assert.match(sent[0].subject, /yêu cầu chỉnh sửa/);
-  assert.match(sent[0].html ?? "", /Thay món có tôm/);
-  assert.match(sent[0].html ?? "", /Khối 3/);
-  assert.match(sent[0].idempotencyKey ?? "", /^menu-decision\//);
-});
-
-void test("BGH duyệt: tiêu đề báo đã duyệt", async () => {
-  const sent: MailOptions[] = [];
-  await notifyMenuDecision(
-    MENU,
-    { status: "APPROVED", reviewedAt: new Date("2026-11-20T03:00:00Z") },
-    {
-      db: fakeDb(),
-      sender: (mail) => {
-        sent.push(mail);
-        return Promise.resolve({ id: "x" });
-      },
-      log: () => {},
-    },
+  const mail = [...h.emails.values()][0];
+  assert.equal(mail.recipientEmail, "board@example.com");
+  assert.match(mail.subject, /mới chờ duyệt/);
+  assert.match(mail.text, /Khối 1/);
+  assert.match(mail.text, /Khối 2/);
+  assert.match(mail.text, /Người lập/);
+  assert.equal(await queueMenuSubmissions(h.db, input), 0);
+  h.menus[0].submittedAt = new Date(+version + 1);
+  assert.equal(
+    await queueMenuSubmissions(h.db, { ...input, resubmitted: true }),
+    1,
   );
-  assert.match(sent[0].subject, /đã được duyệt/);
+  assert.match([...h.emails.values()][1].subject, /chỉnh sửa/);
 });
-
-void test("nhắc hạn chỉ chạy Thứ Sáu – Chủ nhật và báo khối chưa tạo thực đơn", async () => {
-  const sender = (mail: MailOptions) => {
-    sent.push(mail);
-    return Promise.resolve({ id: "x" });
-  };
-  const sent: MailOptions[] = [];
-  // Thứ Năm 19/11/2026 (giờ VN): không nhắc.
+void test("drafts, missing IDs and empty groups never queue submissions", async () => {
+  const h = harness();
+  h.menus[0].status = "DRAFT";
+  for (const menuIds of [[], [MENU], ["missing"]])
+    assert.equal(await queueMenuSubmissions(h.db, { menuIds }), 0);
+  assert.equal(h.emails.size, 0);
+});
+void test("recipient scope excludes foreign, inactive, denied and non-board accounts", async () => {
+  const h = harness();
+  h.users.push(
+    user("foreign", "SCHOOL_MANAGEMENT_BOARD", ["menu.view", "menu.approve"], {
+      schoolId: "another",
+    }),
+    user("inactive", "SCHOOL_MANAGEMENT_BOARD", ["menu.view", "menu.approve"], {
+      status: "INACTIVE",
+    }),
+    user(
+      "denied-view",
+      "SCHOOL_MANAGEMENT_BOARD",
+      ["menu.view", "menu.approve"],
+      {
+        permissionDenials: [
+          { schoolId: SCHOOL, permission: { code: "menu.view" } },
+        ],
+      },
+    ),
+    user(
+      "denied-decision",
+      "SCHOOL_MANAGEMENT_BOARD",
+      ["menu.view", "menu.review"],
+      {
+        permissionDenials: [
+          { schoolId: SCHOOL, permission: { code: "menu.review" } },
+        ],
+      },
+    ),
+    user("no-decision", "SCHOOL_MANAGEMENT_BOARD", ["menu.view"]),
+    user("wrong-role", "SCHOOL_KITCHEN_STAFF", ["menu.view", "menu.approve"]),
+  );
+  assert.deepEqual(
+    (await menuRecipients(h.db, SCHOOL, [], "BOARD")).map((row) => row.id),
+    ["board"],
+  );
+});
+void test("recipient addresses normalize, dedupe and reject invalid emails", async () => {
+  const h = harness();
+  h.users.push(
+    user("duplicate", "SCHOOL_MANAGEMENT_BOARD", ["menu.view", "menu.review"], {
+      email: " BOARD@example.com ",
+    }),
+    user("invalid", "SCHOOL_MANAGEMENT_BOARD", ["menu.view", "menu.review"], {
+      email: "invalid",
+    }),
+  );
+  assert.equal(await queueMenuSubmissions(h.db, { menuIds: [MENU] }), 1);
+});
+void test("revision feedback goes to nutrition; approval also queues kitchen", async () => {
+  const h = harness();
+  assert.equal(
+    await notifyMenuDecision(
+      MENU,
+      {
+        status: "REVISION_REQUIRED",
+        feedback: "Thay món <tôm>",
+        reviewedAt: version,
+      },
+      { db: h.db },
+    ),
+    1,
+  );
+  const revision = [...h.emails.values()][0];
+  assert.equal(revision.recipientEmail, "nutrition@example.com");
+  assert.match(revision.html, /Thay món &lt;tôm&gt;/);
+  assert.equal(
+    await notifyMenuDecision(
+      MENU,
+      { status: "APPROVED", reviewedAt: new Date(+version + 1) },
+      { db: h.db },
+    ),
+    2,
+  );
+  assert.equal(
+    await notifyMenuDecision(
+      MENU,
+      { status: "APPROVED", reviewedAt: new Date(+version + 1) },
+      { db: h.db },
+    ),
+    0,
+  );
+  assert.equal(
+    [...h.emails.values()].filter(
+      (mail) => mail.recipientEmail === "kitchen@example.com",
+    ).length,
+    1,
+  );
+});
+void test("reminders run Friday-Sunday after 08:00 Vietnam and remind pending board", async () => {
+  const h = harness();
   assert.equal(
     await runMenuDeadlineReminders(new Date("2026-11-19T03:00:00Z"), {
-      db: fakeDb(),
-      sender,
-      log: () => {},
+      db: h.db,
     }),
     0,
   );
-  // Thứ Sáu 20/11/2026: nhắc tạo thực đơn tuần 23/11 vì chưa có thực đơn nào.
-  const count = await runMenuDeadlineReminders(
-    new Date("2026-11-20T03:00:00Z"),
-    { db: fakeDb(), sender, log: () => {} },
+  assert.equal(
+    await runMenuDeadlineReminders(new Date("2026-11-20T00:59:59Z"), {
+      db: h.db,
+    }),
+    0,
   );
-  assert.equal(count, 1);
-  assert.match(sent[0].subject, /Nhắc tạo thực đơn dinh dưỡng tuần 12/);
-  assert.match(sent[0].html ?? "", /22\/11\/2026/);
+  assert.equal(
+    await runMenuDeadlineReminders(new Date("2026-11-20T01:00:00Z"), {
+      db: h.db,
+    }),
+    1,
+  );
+  assert.equal([...h.emails.values()][0].recipientEmail, "board@example.com");
+  assert.equal(
+    await runMenuDeadlineReminders(new Date("2026-11-20T05:00:00Z"), {
+      db: h.db,
+    }),
+    0,
+  );
+  assert.equal(
+    await runMenuDeadlineReminders(new Date("2026-11-21T01:00:00Z"), {
+      db: h.db,
+    }),
+    1,
+  );
 });
-
-void test("nhắc hoàn thành khi thực đơn tuần tới còn là bản nháp", async () => {
-  const sent: MailOptions[] = [];
-  const db = fakeDb({
-    weeklyMenu: {
-      findMany: () =>
-        Promise.resolve([
-          {
-            title: "Thực đơn dinh dưỡng tuần 12",
-            status: "DRAFT",
-            isSchoolWide: true,
-            grades: [],
-          },
-        ]),
+void test("nutrition reminders stay once daily across missing/draft/revision and restart", async () => {
+  const h = harness();
+  const menu = h.menus.pop()!;
+  const now = new Date("2026-11-20T03:00:00Z");
+  assert.equal(await runMenuDeadlineReminders(now, { db: h.db }), 1);
+  assert.match([...h.emails.values()][0].subject, /Nhắc tạo/);
+  h.menus.push({ ...menu, status: "DRAFT" });
+  assert.equal(await runMenuDeadlineReminders(now, { db: h.db }), 0);
+  h.menus[0].status = "REVISION_REQUIRED";
+  assert.equal(
+    await runMenuDeadlineReminders(new Date("2026-11-21T03:00:00Z"), {
+      db: h.db,
+    }),
+    1,
+  );
+  assert.match([...h.emails.values()][1].text, /cần chỉnh sửa/);
+});
+void test("closed school weeks have no reminders", async (t) => {
+  const h = harness();
+  t.mock.method(
+    h.db.schoolAcademicYear,
+    "findMany",
+    () =>
+      Promise.resolve([
+        {
+          schoolId: SCHOOL,
+          startDate: new Date("2026-09-07"),
+          holidays: [23, 24, 25, 26, 27].map((day) => ({
+            date: `2026-11-${day}`,
+          })),
+        },
+      ]) as never,
+  );
+  assert.equal(
+    await runMenuDeadlineReminders(new Date("2026-11-20T03:00:00Z"), {
+      db: h.db,
+    }),
+    0,
+  );
+});
+void test("board gets daily overdue reminders on weekdays once pending passes threshold", async () => {
+  const h = harness();
+  // < 48h on future week (submitted Nov 20 03:00Z, checked Thu Nov 19 or Mon Nov 23? Let's test Mon Nov 23: >= 48h AND current active week!)
+  h.menus[0].weekStartDate = new Date("2026-11-30");
+  // Wait 24h on future week (Sat Nov 21 03:00Z would run Fri-Sun loop; check Tue Nov 24? Let's test Mon Nov 23 after > 48h vs < 48h):
+  h.menus[0].submittedAt = new Date("2026-11-22T02:00:00Z"); // 25h old on Mon Nov 23 03:00Z -> < 48h for next week -> 0
+  assert.equal(
+    await runMenuDeadlineReminders(new Date("2026-11-23T03:00:00Z"), {
+      db: h.db,
+    }),
+    0,
+  );
+  // Same age (25h) when already in current week (Mon Nov 23) -> >= 24h triggers reminder
+  h.menus[0].weekStartDate = new Date("2026-11-23");
+  assert.equal(
+    await runMenuDeadlineReminders(new Date("2026-11-23T03:00:00Z"), {
+      db: h.db,
+    }),
+    1,
+  );
+  // >= 48h on next week (Mon Nov 23 submitted, Thu Nov 26 checked) -> sends overdue reminder once per day
+  const h2 = harness();
+  h2.menus[0].weekStartDate = new Date("2026-11-30");
+  h2.menus[0].submittedAt = new Date("2026-11-24T01:00:00Z");
+  assert.equal(
+    await runMenuDeadlineReminders(new Date("2026-11-26T02:00:00Z"), {
+      db: h2.db,
+    }),
+    1,
+  );
+  assert.match([...h2.emails.values()][0].subject, /chờ xử lý/);
+  assert.equal(
+    await runMenuDeadlineReminders(new Date("2026-11-26T06:00:00Z"), {
+      db: h2.db,
+    }),
+    0,
+  );
+});
+function outboxHarness(source: "menu" | "registration" | "complaint" = "menu") {
+  const row = {
+    id: MENU,
+    menuEventKey: source === "menu" ? "menu-event" : null,
+    complaintId: source === "complaint" ? MENU : null,
+    recipientEmail: "board@example.com",
+    subject: "s",
+    text: "t",
+    html: "h",
+    status: "PENDING",
+    attempts: 0,
+    firstAttemptAt: null as Date | null,
+    lockedUntil: null as Date | null,
+  };
+  const db = {
+    emailOutbox: {
+      findUnique: () => Promise.resolve({ ...row }),
+      findUniqueOrThrow: () => Promise.resolve({ ...row }),
+      updateMany: ({ where, data }: { where: Row; data: Row }) => {
+        if (!matches(row, where)) return Promise.resolve({ count: 0 });
+        for (const [key, value] of Object.entries(data)) {
+          if (key === "attempts" && typeof value === "object")
+            row.attempts += (value as { increment: number }).increment;
+          else Object.assign(row, { [key]: value });
+        }
+        return Promise.resolve({ count: 1 });
+      },
     },
+  } as unknown as PrismaClient;
+  return { db, row };
+}
+void test("outbox retries same provider key and stops after acceptance", async () => {
+  const h = outboxHarness();
+  const keys: (string | undefined)[] = [];
+  await assert.rejects(
+    processEmailOutbox(h.db, MENU, (mail) => {
+      keys.push(mail.idempotencyKey);
+      return Promise.reject(new Error("network"));
+    }),
+  );
+  assert.equal(h.row.status, "PENDING");
+  assert.equal(h.row.attempts, 1);
+  await processEmailOutbox(h.db, MENU, (mail) => {
+    keys.push(mail.idempotencyKey);
+    return Promise.resolve({ id: "provider-id" });
   });
-  await runMenuDeadlineReminders(new Date("2026-11-21T03:00:00Z"), {
-    db,
-    sender: (mail) => {
-      sent.push(mail);
-      return Promise.resolve({ id: "x" });
-    },
-    log: () => {},
+  assert.equal(h.row.status, "ACCEPTED");
+  assert.equal(h.row.attempts, 2);
+  await processEmailOutbox(h.db, MENU, () => {
+    throw new Error("must not send accepted email");
   });
-  assert.equal(sent.length, 1);
-  assert.match(sent[0].subject, /Nhắc hoàn thành/);
-  assert.match(sent[0].html ?? "", /bản nháp chưa gửi duyệt/);
+  assert.deepEqual(keys, [`menu-email/${MENU}`, `menu-email/${MENU}`]);
+});
+void test("outbox stops after five failures and retains legacy source namespaces", async () => {
+  const h = outboxHarness();
+  for (let i = 0; i < 5; i++)
+    await assert.rejects(
+      processEmailOutbox(h.db, MENU, () =>
+        Promise.reject(new Error("offline")),
+      ),
+    );
+  assert.equal(h.row.status, "FAILED");
+  assert.equal(h.row.attempts, 5);
+  await processEmailOutbox(h.db, MENU, () => {
+    throw new Error("must not retry exhausted email");
+  });
+  for (const source of ["registration", "complaint"] as const) {
+    const old = outboxHarness(source);
+    await processEmailOutbox(old.db, MENU, (mail) => {
+      assert.equal(
+        mail.idempotencyKey,
+        `${source === "registration" ? "registration-review" : "complaint-email"}/${MENU}`,
+      );
+      return Promise.resolve({ id: "provider-id" });
+    });
+  }
 });

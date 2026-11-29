@@ -340,6 +340,17 @@ export function createMenuApprovalService(
               status,
               status === "APPROVED" ? review.reviewedAt : null,
             );
+            if (notifier)
+              await notifier(
+                id,
+                {
+                  status,
+                  feedback: input.feedback,
+                  reviewerName: review.User.fullName,
+                  reviewedAt: review.reviewedAt,
+                },
+                { db: tx },
+              );
             return {
               weeklyMenuId: id,
               weeklyStatus: status,
@@ -350,16 +361,6 @@ export function createMenuApprovalService(
               },
             };
           },
-        );
-      // Email báo cho nhân viên dinh dưỡng sau khi quyết định đã lưu; không chờ, không làm hỏng phản hồi.
-      if (notifier)
-        void notifier(id, {
-          status: result.weeklyStatus,
-          feedback: input.feedback,
-          reviewerName: result.reviewer.fullName,
-          reviewedAt: new Date(result.reviewedAt),
-        }).catch(() =>
-          console.warn("Chưa gửi được email thông báo duyệt thực đơn."),
         );
       return result;
     },
