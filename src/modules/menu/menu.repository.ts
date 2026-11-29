@@ -237,6 +237,10 @@ function mainIngredientWhere(schoolId: string): Prisma.IngredientWhereInput {
   return {
     status: "ACTIVE",
 
+    ingredientEntries: {
+      some: { schoolId },
+    },
+
     Supplier: {
       status: "ACTIVE",
 

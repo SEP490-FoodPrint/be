@@ -159,19 +159,27 @@ export const listScopes = {
   ingredient: (p: AuthPrincipal): Prisma.IngredientWhereInput => {
     assertPermission(p, ...RESOURCE_PERMISSIONS["ingredient"]);
     if (p.orgType === "SYSTEM") return {};
-    if (p.orgType === "SCHOOL")
+    if (p.orgType === "SCHOOL") {
+      const schoolId = school(p);
       return {
         status: "ACTIVE",
+        ingredientEntries: {
+          some: {
+            schoolId,
+            status: "ACTIVE",
+          },
+        },
         Supplier: {
           status: "ACTIVE",
           schoolSupplierRelationships: {
             some: {
-              schoolId: school(p),
+              schoolId,
               status: "ACTIVE",
             },
           },
         },
       };
+    }
     if (p.orgType === "SUPPLIER") return { supplierId: supplier(p) };
     throw new HttpError(403, "Bạn không có quyền xem nội dung này.");
   },
