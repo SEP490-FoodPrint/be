@@ -11,7 +11,7 @@ import {
   withSchoolTransaction,
 } from "../../utils/authorization";
 import { HttpError } from "../../utils/http-error";
-import { netFromGross } from "../../utils/waste-rate";
+import { directUseWasteRate, netFromGross } from "../../utils/waste-rate";
 import { solveInWorker } from "./material-allocation-solver";
 import {
   projectAllocationDay,
@@ -281,11 +281,11 @@ export function buildMaterialPlan(
             "Nguồn nguyên liệu chưa xác định được danh mục",
           );
         // Lô trừ kho theo lượng sống; phân bổ cho lớp theo thành phẩm = sống × (1 − tỷ lệ hao hụt hiện tại).
-        const wasteRate =
-          lot.IngredientLot.DeliveryItem.IngredientEntry?.wasteRate ??
-          lot.IngredientLot.DeliveryItem.SupplyRequestItem?.IngredientEntry
-            ?.wasteRate ??
-          0;
+        const deliveryItem = lot.IngredientLot.DeliveryItem;
+        const wasteRate = directUseWasteRate(
+          deliveryItem.IngredientEntry ??
+            deliveryItem.SupplyRequestItem?.IngredientEntry,
+        );
         const normalized = canonicalAmount(
           netFromGross(lot.quantityUsed, wasteRate).toString(),
           lot.unit,
@@ -675,22 +675,25 @@ export function createMaterialAllocationService(
     ): Promise<import("./meal-allocation.response.dto").AllocationDayResponse> {
       const day = await service.getToday(principal, query);
       if (!query.mealType) {
-        if (!day.distribution.canConfirmDistribution) return day;
+        if (!day.mealDistribution.some((meal) => meal.status === "READY"))
+          return day;
         const schoolId = scope(principal);
-        return withReadTransaction(
-          async (tx) => ({
+        return withReadTransaction(async (tx) => {
+          const drafts = await tx.mealAllocationDraft.findMany({
+            where: { schoolId, mealDate: new Date(day.date), state: "DRAFT" },
+            select: { mealType: true },
+          });
+          return {
             ...day,
-            hasUnappliedDrafts:
-              (await tx.mealAllocationDraft.count({
-                where: {
-                  schoolId,
-                  mealDate: new Date(day.date),
-                  state: "DRAFT",
-                },
-              })) > 0,
-          }),
-          connect,
-        );
+            hasUnappliedDrafts: drafts.length > 0,
+            mealDistribution: day.mealDistribution.map((meal) => ({
+              ...meal,
+              hasUnappliedDrafts: drafts.some(
+                (draft) => draft.mealType === meal.mealType,
+              ),
+            })),
+          };
+        }, connect);
       }
       if (day.status !== "READY") return day;
       const mealType = query.mealType;

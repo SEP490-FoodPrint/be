@@ -47,6 +47,7 @@ export function projectMaterialHistory(
     action: null,
     totals: { finalized: 0, planned: 0, cooked: 0, sampled: 0 },
     meals: [],
+    mealDistribution: [],
     missingSampleBatches: 0,
     revision: createHash("sha256")
       .update(JSON.stringify({ date, mealType: mealType ?? null, data }))

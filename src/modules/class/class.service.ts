@@ -12,6 +12,12 @@ import { listScopes } from "../../utils/resource-access";
 import { schoolGradeRepository } from "../school-grade/school-grade.repository";
 import { readListPage } from "../../utils/list-query";
 import { currentAcademicYear, isAssignableAcademicYear } from "./academic-year";
+import { vietnamToday, isoDateOnly } from "../../utils/date-time";
+import {
+  mealPortionLockMessage,
+  readRunningMealDay,
+  type MealDayLockReader,
+} from "./class-meal-lock";
 import {
   classRepository,
   type AssignableClassRow,
@@ -34,6 +40,7 @@ import type {
 import type {
   AcademicYearsResponseDTO,
   ClassListItemResponseDTO,
+  MealPortionLockResponseDTO,
   ClassListResponseDTO,
   ClassSchoolResponseDTO,
   CopyClassesResponseDTO,
@@ -325,8 +332,43 @@ export function createClassService(
   run = withReadTransaction,
   connect: () => Promise<PrismaClient> = getPrisma,
   clock: () => Date = () => new Date(),
+  mealDayLock: MealDayLockReader = readRunningMealDay,
 ) {
+  /** Ngày đang chạy quy trình suất ăn khóa số suất, khối và trạng thái lớp của năm học đó. */
+  async function assertPortionsUnlocked(
+    tx: ClassTx,
+    schoolId: string,
+    academicYear: string | null,
+    now: Date,
+  ) {
+    if (!academicYear) return;
+    const day = await mealDayLock(
+      tx,
+      schoolId,
+      academicYear,
+      vietnamToday(now),
+    );
+    if (day) throw new HttpError(409, mealPortionLockMessage(day));
+  }
+
   return {
+    async getMealPortionLock(
+      academicYear: string,
+      principal: AuthPrincipal,
+    ): Promise<MealPortionLockResponseDTO> {
+      assertPermission(principal, MANAGE_PERMISSION);
+      const schoolId = schoolOf(principal);
+      const day = await run((tx) =>
+        mealDayLock(tx, schoolId, academicYear, vietnamToday(clock())),
+      );
+      return {
+        academicYear,
+        locked: Boolean(day),
+        mealDate: day ? isoDateOnly(day) : null,
+        message: day ? mealPortionLockMessage(day) : null,
+      };
+    },
+
     async getAll(
       query: ClassListRequestDTO,
       principal: AuthPrincipal,
@@ -537,6 +579,8 @@ export function createClassService(
             academicYear,
             body.name,
           );
+          if (body.registeredMealPortions > 0)
+            await assertPortionsUnlocked(tx, schoolId, academicYear, now);
           if (
             body.gradeId &&
             !(await schoolGradeRepository.find(tx, schoolId, body.gradeId))
@@ -606,6 +650,17 @@ export function createClassService(
           )
             throw new HttpError(404, "Không tìm thấy khối học");
           if (
+            (body.registeredMealPortions !== undefined &&
+              body.registeredMealPortions !== target.registeredMealPortions) ||
+            (body.gradeId !== undefined && body.gradeId !== target.gradeId)
+          )
+            await assertPortionsUnlocked(
+              tx,
+              schoolId,
+              target.academicYear,
+              now,
+            );
+          if (
             body.name !== undefined ||
             body.registeredMealPortions !== undefined
           ) {
@@ -666,6 +721,13 @@ export function createClassService(
             target.academicYear,
             now,
           );
+          if (body.status !== target.status)
+            await assertPortionsUnlocked(
+              tx,
+              schoolId,
+              target.academicYear,
+              now,
+            );
           if (body.status === "INACTIVE") {
             const current = await repository.findCurrentAssignment(
               tx,
@@ -716,6 +778,8 @@ export function createClassService(
               `Niên khóa ${body.fromAcademicYear} không có lớp đang hoạt động`,
             );
           }
+          if (source.some((item) => item.registeredMealPortions > 0))
+            await assertPortionsUnlocked(tx, schoolId, toAcademicYear, now);
           const existing = await repository.findNameConflicts(
             tx,
             schoolId,
@@ -821,6 +885,15 @@ export function createClassService(
             error: rows.filter((row) => row.status === "ERROR").length,
           };
           const result = { academicYear, dryRun: body.dryRun, summary, rows };
+          // Lớp mới có suất cộng thêm vào năm học đang nhập hàng: từ chối cả file (cả bước xem trước).
+          if (
+            rows.some(
+              (row) =>
+                row.status === "CREATE" &&
+                (row.registeredMealPortions ?? 0) > 0,
+            )
+          )
+            await assertPortionsUnlocked(tx, schoolId, academicYear, now);
           if (body.dryRun) return { ...result, created: [] };
           if (summary.error) {
             throw new HttpError(

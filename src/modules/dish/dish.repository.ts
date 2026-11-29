@@ -115,6 +115,31 @@ export const dishRecipeRepository = {
       },
     });
   },
+  /**
+   * Ngày ăn cuối cùng còn khóa của từng món: món nằm trong ngày thực đơn đã gửi duyệt
+   * hoặc đã duyệt có ngày ăn từ `today` trở đi. Món không có trong map là sửa được.
+   */
+  async editLocks(tx: Tx, schoolId: string, dishIds: string[], today: Date) {
+    const locks = new Map<string, Date>();
+    if (!dishIds.length) return locks;
+    const rows = await tx.menuDayDish.findMany({
+      where: {
+        dishId: { in: dishIds },
+        MenuDay: {
+          approvalStatus: { in: ["PENDING_APPROVAL", "APPROVED"] },
+          menuDate: { gte: today },
+          WeeklyMenu: { schoolId },
+        },
+      },
+      select: { dishId: true, MenuDay: { select: { menuDate: true } } },
+    });
+    for (const row of rows) {
+      const current = locks.get(row.dishId);
+      if (!current || row.MenuDay.menuDate > current)
+        locks.set(row.dishId, row.MenuDay.menuDate);
+    }
+    return locks;
+  },
   remove(tx: Tx, id: string) {
     return tx.dish.delete({ where: { id }, select: { id: true } });
   },

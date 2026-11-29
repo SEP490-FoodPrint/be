@@ -21,6 +21,12 @@ export function createClassRouter(
     controller.getAcademicYears,
   );
   router.get(
+    "/meal-portion-lock",
+    authHandler,
+    requirePermission("class.manage"),
+    controller.getMealPortionLock,
+  );
+  router.get(
     "/eligible-teachers",
     authHandler,
     requirePermission("class_assignment.manage"),

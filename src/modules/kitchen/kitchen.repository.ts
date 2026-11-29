@@ -53,6 +53,7 @@ export const kitchenDetailSelect = {
               },
               IngredientEntry: {
                 select: {
+                  handlingType: true,
                   wasteRate: true,
                   Ingredient: {
                     select: {
@@ -66,6 +67,7 @@ export const kitchenDetailSelect = {
                 select: {
                   IngredientEntry: {
                     select: {
+                      handlingType: true,
                       wasteRate: true,
                       Ingredient: {
                         select: {
@@ -440,7 +442,7 @@ export const kitchenRepository = {
                     name: true,
                     ingredientEntries: {
                       where: { schoolId },
-                      select: { id: true, wasteRate: true },
+                      select: { id: true, handlingType: true, wasteRate: true },
                     },
                   },
                 },

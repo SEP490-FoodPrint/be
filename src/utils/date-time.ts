@@ -23,6 +23,19 @@ export function getDayOfWeekName(d: Date): string {
   return days[d.getUTCDay()];
 }
 
+/** Ngày hôm nay theo giờ Việt Nam (UTC+7), dạng 00:00 UTC để so với cột `@db.Date`. */
+export function vietnamToday(now: Date = new Date()): Date {
+  const local = new Date(now.getTime() + 7 * 60 * 60 * 1000);
+  return new Date(
+    Date.UTC(local.getUTCFullYear(), local.getUTCMonth(), local.getUTCDate()),
+  );
+}
+
+/** Chuỗi YYYY-MM-DD của một cột `@db.Date`. */
+export function isoDateOnly(d: Date): string {
+  return d.toISOString().slice(0, 10);
+}
+
 export function formatDateDMY(d: Date): string {
   const dd = String(d.getUTCDate()).padStart(2, "0");
   const mm = String(d.getUTCMonth() + 1).padStart(2, "0");

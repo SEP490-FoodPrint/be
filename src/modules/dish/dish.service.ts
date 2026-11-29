@@ -6,6 +6,11 @@ import { HttpError } from "../../utils/http-error";
 import { convertQuantity } from "../kitchen/kitchen.service";
 import { scaleDishLines } from "../../utils/dish-portion";
 import {
+  formatDateDMY,
+  isoDateOnly,
+  vietnamToday,
+} from "../../utils/date-time";
+import {
   DUPLICATE_DISH_NAME,
   dishRecipeRepository as recipes,
 } from "./dish.repository";
@@ -76,7 +81,7 @@ export const dishCategoryOptions: DishCategoryOptionDTO[] = [
   { key: "SOUP", label: "Món canh" },
   { key: "DESSERT", label: "Món phụ / Tráng miệng" },
 ];
-function recipeDTO(row: RecipeRows[number]): DishRecipeDTO {
+function recipeDTO(row: RecipeRows[number], lockedUntil?: Date): DishRecipeDTO {
   const lines = row.dishIngredientEntries.map((r) => ({
     ingredientEntryId: r.ingredientEntryId,
     ingredientId: r.IngredientEntry.ingredientId,
@@ -97,6 +102,10 @@ function recipeDTO(row: RecipeRows[number]): DishRecipeDTO {
     category: row.categoryId,
     categoryLabel: row.schoolCategory?.name ?? null,
     description: row.description,
+    editLock: {
+      locked: Boolean(lockedUntil),
+      lockedUntil: lockedUntil ? isoDateOnly(lockedUntil) : null,
+    },
     standardQuantity: row.standardQuantity.toString(),
     standardUnit: row.standardUnit,
     gradeRecipes: (row.gradeRecipes ?? []).map((profile) => ({
@@ -298,6 +307,19 @@ export async function readDatabaseMealRecipe(
     }
   return aggregateDishRecipes(ids.map((id) => rows.find((d) => d.id === id)!));
 }
+/**
+ * Món nằm trong thực đơn đã gửi duyệt/đã duyệt chưa qua ngày ăn thì không sửa được gì;
+ * `lockedUntil` là ngày ăn cuối cùng còn khóa.
+ */
+export function assertDishEditable(lockedUntil: Date | undefined) {
+  if (!lockedUntil) return;
+  const next = new Date(lockedUntil.getTime() + 24 * 60 * 60 * 1000);
+  throw new HttpError(
+    409,
+    `Món đang có trong thực đơn đã gửi duyệt hoặc đã duyệt. Có thể sửa từ ngày ${formatDateDMY(next)}.`,
+  );
+}
+
 /** Tên món không phân biệt hoa thường phải chưa có trong trường (trừ chính món đang sửa). */
 export function assertDishNameFree(
   found: { id: string; status: string } | null,
@@ -389,20 +411,29 @@ export function createDishRecipeService(
         db,
         principal,
         "menu.view",
-        async (tx, _actor, schoolId) => ({
-          categories: (await recipes.categories(tx, schoolId)).map((item) => ({
-            key: item.id,
-            label: item.name,
-          })),
-          items: (
-            await recipes.catalog(
-              tx,
-              schoolId,
-              (query.page - 1) * query.limit,
-              query.limit,
-            )
-          ).map(recipeDTO),
-        }),
+        async (tx, _actor, schoolId) => {
+          const rows = await recipes.catalog(
+            tx,
+            schoolId,
+            (query.page - 1) * query.limit,
+            query.limit,
+          );
+          const locks = await recipes.editLocks(
+            tx,
+            schoolId,
+            rows.map((row) => row.id),
+            vietnamToday(),
+          );
+          return {
+            categories: (await recipes.categories(tx, schoolId)).map(
+              (item) => ({
+                key: item.id,
+                label: item.name,
+              }),
+            ),
+            items: rows.map((row) => recipeDTO(row, locks.get(row.id))),
+          };
+        },
       );
     },
     async options(principal: AuthPrincipal) {
@@ -458,6 +489,12 @@ export function createDishRecipeService(
         principal,
         id ? "menu.update" : "menu.create",
         async (tx, _actor, schoolId) => {
+          if (id)
+            assertDishEditable(
+              (await recipes.editLocks(tx, schoolId, [id], vietnamToday())).get(
+                id,
+              ),
+            );
           assertDishNameFree(
             await recipes.dishByName(tx, schoolId, input.name),
             id,

@@ -288,6 +288,7 @@ export interface OrganizationRepository {
   ): Promise<SchoolDirectoryRow | null>;
   findCookingMode(
     schoolId: string,
+    tx?: Prisma.TransactionClient,
   ): Promise<{ cookingMode: CookingMode | null }>;
   updateCookingMode(
     tx: Prisma.TransactionClient,
@@ -443,8 +444,8 @@ export function createOrganizationRepository(
         select: directorySelect,
       });
     },
-    async findCookingMode(schoolId) {
-      const prisma = await getClient();
+    async findCookingMode(schoolId, tx) {
+      const prisma = tx ?? (await getClient());
       return prisma.school.findUniqueOrThrow({
         where: { id: schoolId },
         select: { cookingMode: true },

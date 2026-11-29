@@ -94,6 +94,51 @@ export function resolveSchoolTiers(
 /**
  * Phân giải snapshot tier của đợt giao: nếu snapshot rỗng trả về null.
  */
+/** Xe chỉ chở đồ lưu kho: Ban quản lý nguyên liệu duyệt chính, các bộ phận khác tùy chọn. */
+export const DRY_STOCK_INSPECTION_TIERS: Record<
+  DeliveryInspectionRoleCode,
+  DeliveryInspectionTierCode
+> = {
+  [ROLES.SCHOOL_KITCHEN_STAFF]: "OPTIONAL",
+  [ROLES.INGREDIENT_MANAGEMENT]: "PRIMARY",
+  [ROLES.SCHOOL_NUTRITION_OFFICER]: "OPTIONAL",
+  [ROLES.PARENTS_COMMITTEE]: "OPTIONAL",
+} as const;
+
+/** Trạng thái xe chưa đến trường hoặc đã hủy trước khi kiểm tra: chưa có snapshot là bình thường. */
+const NOT_INSPECTED_STATUSES = new Set([
+  "CREATED",
+  "PREPARING",
+  "IN_TRANSIT",
+  "CANCELLED",
+]);
+
+/**
+ * Nhóm duyệt hiệu lực của một xe: snapshot lúc xe đến nếu có; chưa có snapshot thì xe đồ khô
+ * theo nhóm đồ khô, xe chưa đến trường (hoặc đã hủy) theo cấu hình hiện tại của trường.
+ * LEGACY (cả 4 bộ phận bắt buộc) chỉ còn cho dữ liệu cũ đã qua kiểm tra mà không có snapshot.
+ */
+export function resolveInspectionTiers(
+  row: {
+    status: string;
+    inspectionRoles?: Parameters<typeof resolveDeliveryTiers>[0];
+  },
+  isDryOnly: boolean,
+  schoolTiers?: Record<
+    DeliveryInspectionRoleCode,
+    DeliveryInspectionTierCode
+  > | null,
+): Record<DeliveryInspectionRoleCode, DeliveryInspectionTierCode> {
+  return (
+    resolveDeliveryTiers(row.inspectionRoles) ??
+    (isDryOnly
+      ? DRY_STOCK_INSPECTION_TIERS
+      : NOT_INSPECTED_STATUSES.has(row.status)
+        ? (schoolTiers ?? DEFAULT_INSPECTION_TIERS)
+        : LEGACY_INSPECTION_TIERS)
+  );
+}
+
 export function resolveDeliveryTiers(
   snapshotRows?: Array<{
     tier: DeliveryInspectionTierCode;

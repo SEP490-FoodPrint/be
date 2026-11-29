@@ -1,10 +1,42 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { ROLES } from "../src/constants/roles";
-import { Prisma } from "../src/generated/prisma/client";
-import { reserveMealSeasonings } from "../src/modules/kitchen/kitchen.service";
-import { supplyRoundService } from "../src/modules/supply-round/supply-round.service";
-import { round1Deficit } from "../src/modules/supply-round/round-dish-planning";
+import { Prisma, type PrismaClient } from "../src/generated/prisma/client";
+import { currentAcademicYear } from "../src/modules/class/academic-year";
+import { readRunningMealDay } from "../src/modules/class/class-meal-lock";
+import { createIngredientEntryService } from "../src/modules/ingredient-entry/ingredient-entry.service";
+import { createIngredientService } from "../src/modules/ingredient/ingredient.service";
+import { createMealAttendanceService } from "../src/modules/meal-attendance/meal-attendance.service";
+import { createOrganizationService } from "../src/modules/organization/organization.service";
+import { createSchoolAcademicYearService } from "../src/modules/school-academic-year/school-academic-year.service";
+import {
+  planCookingBatches,
+  reserveMealSeasonings,
+} from "../src/modules/kitchen/kitchen.service";
+import { computeFreshDemand } from "../src/modules/supply-order/fresh-demand.service";
+import {
+  dishWaiting,
+  isRoundActionable,
+  nextPreparationStage,
+  requestWaitingStage,
+  supplyRoundService,
+} from "../src/modules/supply-round/supply-round.service";
+import {
+  createRoundNotifier,
+  recipientsWithPermission,
+  supplierStageNotices,
+} from "../src/modules/supply-round/supply-round-notification";
+import { newRoundEvents } from "../src/modules/supply-round/round-events";
+import {
+  TOP_UP_APPROVED_STATUSES,
+  TOP_UP_PREVIEW_STATUSES,
+  incomingLotWhere,
+  topUpLineWhere,
+} from "../src/modules/supply-round/top-up";
+import {
+  round1Deficit,
+  roundDishRecipeLines,
+} from "../src/modules/supply-round/round-dish-planning";
 import { splitLotByDemand } from "../src/modules/kitchen/lot-batch-planner";
 import {
   roundApprovalSchema,
@@ -13,6 +45,12 @@ import {
 } from "../src/modules/supply-round/supply-round.validation";
 import type { AuthPrincipal } from "../src/types/auth";
 import { HttpError } from "../src/utils/http-error";
+import {
+  formatDateDMY,
+  isoDateOnly,
+  vietnamToday,
+} from "../src/utils/date-time";
+import { measurementUnitMock } from "./helpers/measurement-unit-mock";
 
 const board: AuthPrincipal = {
   id: "00000000-0000-4000-8000-0000000000b1",
@@ -28,6 +66,530 @@ const board: AuthPrincipal = {
 };
 const hasStatus = (status: number) => (error: unknown) =>
   error instanceof HttpError && error.statusCode === status;
+
+type PipelineStage =
+  | "empty"
+  | "open"
+  | "served"
+  | "dry"
+  | "dry-round"
+  | "lunch-only"
+  | "two-served"
+  | "past"
+  | "pending-menu"
+  | "two-schools";
+
+function pipelineFixture(stage: PipelineStage) {
+  const today = vietnamToday();
+  const day = new Date(
+    today.getTime() + (stage === "past" ? -1 : 1) * 86400000,
+  );
+  const dry = stage === "dry" || stage === "dry-round";
+  const dayKey = isoDateOnly(day);
+  const schoolId = board.schoolId!;
+  const otherSchoolId = "10000000-0000-4000-8000-000000000003";
+  const supplierId = "10000000-0000-4000-8000-000000000002";
+  const admin = {
+    ...board,
+    permissions: [
+      "school_cooking_mode.manage",
+      "school_sample_policy.manage",
+      "ingredient_waste_rate.manage",
+      "school_academic_year.manage",
+    ],
+  };
+  const teacher = {
+    ...board,
+    role: ROLES.HOMEROOM_TEACHER,
+    permissions: ["daily_meal_portion.update"],
+  };
+  const supplier = {
+    ...board,
+    role: ROLES.INGREDIENT_SUPPLIER_ADMIN,
+    schoolId: null,
+    supplierId,
+    orgType: "SUPPLIER",
+    permissions: ["ingredient.manage"],
+  } satisfies AuthPrincipal;
+  const mealTypes =
+    stage === "lunch-only" || stage === "two-served"
+      ? ["LUNCH", "AFTERNOON"]
+      : ["LUNCH"];
+  const portions = mealTypes.map((mealType) => ({
+    mealType,
+    status: "FINALIZED",
+    totalPortions: 30,
+    MealAllocation: {
+      status:
+        stage === "served" ||
+        stage === "two-served" ||
+        (stage === "lunch-only" && mealType === "LUNCH")
+          ? mealType === "LUNCH"
+            ? "DISTRIBUTED"
+            : "FINALIZED"
+          : "PLANNED",
+    },
+  }));
+  const entry = {
+    id: "entry",
+    ingredientId: "ingredient",
+    handlingType: dry ? "DRY_STOCK" : "DIRECT_USE",
+    wasteRate: new Prisma.Decimal("0.1"),
+    Ingredient: { name: "Gạo", defaultUnit: "kg" },
+  };
+  const ingredient = {
+    id: entry.ingredientId,
+    supplierId,
+    name: entry.Ingredient.name,
+    defaultUnit: "kg",
+    status: "ACTIVE",
+    imageDescription: [],
+    createdAt: today,
+    updatedAt: today,
+  };
+  const calendar = {
+    id: "calendar",
+    schoolId,
+    academicYear: currentAcademicYear(day),
+    startDate: new Date(day.getTime() - 86400000),
+    endDate: new Date(day.getTime() + 86400000),
+    createdAt: today,
+    updatedAt: today,
+    holidays: [],
+  };
+  let writes = 0;
+  const save = <T>(row: T) => {
+    writes++;
+    return Promise.resolve(row);
+  };
+  const noRows = () => Promise.resolve([]);
+  const zero = () => Promise.resolve(0);
+  const group = {
+    id: "regular",
+    isDefault: true,
+    avoidances: [],
+    dishes: [
+      { dishId: "dish", menuDayDish: { ingredients: [], Dish: { schoolId } } },
+    ],
+  };
+  const tx = {
+    $queryRaw: noRows,
+    school: {
+      findUnique: () => Promise.resolve({ status: "ACTIVE" }),
+      findUniqueOrThrow: () => Promise.resolve({ cookingMode: "COMBINE_LOTS" }),
+      update: ({ data }: Prisma.SchoolUpdateArgs) => save(data),
+    },
+    schoolSamplePolicy: {
+      findUnique: () => Promise.resolve(null),
+      upsert: ({ create }: Prisma.SchoolSamplePolicyUpsertArgs) =>
+        save({
+          ...create,
+          updatedAt: today,
+          updatedByUser: { fullName: board.fullName },
+        }),
+    },
+    ingredientEntry: {
+      findFirst: () => Promise.resolve(entry),
+      update: ({ data }: { data: { wasteRate: string } }) =>
+        save({ ...entry, wasteRate: new Prisma.Decimal(data.wasteRate) }),
+    },
+    ingredient: {
+      findFirst: () => Promise.resolve(ingredient),
+      updateMany: ({ data }: Prisma.IngredientUpdateManyArgs) => {
+        Object.assign(ingredient, data);
+        return save({ count: 1 });
+      },
+    },
+    supplier: { findUnique: () => Promise.resolve({ status: "ACTIVE" }) },
+    measurementUnitAlias: measurementUnitMock,
+    schoolAcademicYear: {
+      findFirst: () => Promise.resolve(calendar),
+      update: ({ data }: Prisma.SchoolAcademicYearUpdateArgs) =>
+        save({ ...calendar, ...data }),
+    },
+    supplyRequest: {
+      findMany: ({ where }: Prisma.SupplyRequestFindManyArgs) => {
+        assert.deepEqual(where?.status, { notIn: ["DRAFT", "CANCELLED"] });
+        assert.deepEqual(where?.requestedDeliveryDate, { gte: today });
+        if (stage === "two-schools") {
+          assert.equal(where?.schoolId, undefined);
+          return Promise.resolve([
+            { schoolId: otherSchoolId, requestedDeliveryDate: day },
+            { schoolId, requestedDeliveryDate: day },
+          ]);
+        }
+        return Promise.resolve(
+          dry ||
+            stage === "empty" ||
+            stage === "past" ||
+            stage === "pending-menu"
+            ? []
+            : [{ schoolId, requestedDeliveryDate: day }],
+        );
+      },
+      findFirst: ({ where }: Prisma.SupplyRequestFindFirstArgs) => {
+        assert.deepEqual(where, {
+          schoolId,
+          orderType: "DIRECT_USE",
+          batchNo: 2,
+          status: { notIn: ["DRAFT", "CANCELLED"] },
+          requestedDeliveryDate: day,
+        });
+        return Promise.resolve(
+          stage === "empty" ? null : { id: "round-2-order" },
+        );
+      },
+    },
+    delivery: { findMany: noRows },
+    supplyRound: {
+      findMany: ({ where }: Prisma.SupplyRoundFindManyArgs) => {
+        assert.deepEqual(where?.status, { notIn: ["CLOSED", "NOT_NEEDED"] });
+        return Promise.resolve(
+          stage === "dry-round" ? [{ deliveryDate: day }] : [],
+        );
+      },
+    },
+    menuDay: {
+      findFirst: ({ where }: Prisma.MenuDayFindFirstArgs) => {
+        if (where?.id) return Promise.resolve({ approvalStatus: "APPROVED" });
+        assert.deepEqual(where?.approvalStatus, {
+          in: ["PENDING_APPROVAL", "APPROVED"],
+        });
+        return Promise.resolve(
+          stage === "pending-menu" ? { menuDate: day } : null,
+        );
+      },
+      findMany: ({ where }: Prisma.MenuDayFindManyArgs) => {
+        if (stage !== "two-schools")
+          assert.deepEqual(where?.WeeklyMenu, { schoolId });
+        if (where?.cookingBatches) {
+          assert.deepEqual(where.cookingBatches.some?.status, {
+            notIn: ["COMPLETED", "CONFIRMED", "CANCELLED"],
+          });
+          return Promise.resolve(stage === "dry" ? [{ menuDate: day }] : []);
+        }
+        assert.deepEqual(where?.menuDate, day);
+        return Promise.resolve([
+          {
+            WeeklyMenu: { isSchoolWide: true, grades: [] },
+            menuDayDishes: mealTypes.map((mealType) => ({ mealType })),
+          },
+        ]);
+      },
+    },
+    class: {
+      findMany: ({ where }: Prisma.ClassFindManyArgs) => {
+        if (stage === "two-schools" && where?.schoolId === otherSchoolId)
+          return Promise.resolve([
+            {
+              gradeId: null,
+              dailyMealPortions: portions.map((portion) => ({
+                ...portion,
+                MealAllocation: { status: "DISTRIBUTED" },
+              })),
+            },
+          ]);
+        assert.equal(where?.schoolId, schoolId);
+        return Promise.resolve([
+          { gradeId: null, dailyMealPortions: portions },
+        ]);
+      },
+    },
+    dailyMealPortion: {
+      findFirst: () =>
+        Promise.resolve({
+          classId: "class",
+          mealType: "LUNCH",
+          mealDate: day,
+          status: "FINALIZED",
+          totalPortions: 30,
+          portionGroups: [],
+          dailyAllergyPortions: [],
+        }),
+    },
+    classHomeroomAssignment: {
+      findFirst: () => Promise.resolve({ id: "assignment" }),
+    },
+    menuMealPortionGroup: { findMany: () => Promise.resolve([group]) },
+    menuDayDish: { findMany: () => Promise.resolve([{ dishId: "dish" }]) },
+    menuMealSeasoning: { findMany: noRows },
+    classAllergy: { findMany: noRows },
+    cookingBatch: { count: zero },
+    menuMealSeasoningLot: { count: zero },
+    mealAllocation: { count: zero },
+    dailyMealPortionGroup: { upsert: () => save({}), findMany: noRows },
+  };
+  const connect = (actor: AuthPrincipal) => () =>
+    Promise.resolve({
+      $transaction: (run: (tx: Prisma.TransactionClient) => Promise<unknown>) =>
+        run({
+          ...tx,
+          user: {
+            findUnique: () =>
+              Promise.resolve({
+                ...actor,
+                status: "ACTIVE",
+                Role: {
+                  code: actor.role,
+                  type: actor.orgType,
+                  rolePermissions: actor.permissions.map((code) => ({
+                    permission: { code, isActive: true },
+                  })),
+                },
+                permissionDenials: [],
+              }),
+          },
+        } as unknown as Prisma.TransactionClient),
+    } as unknown as PrismaClient);
+  const organization = createOrganizationService(undefined, connect(admin));
+  const ingredients = createIngredientService(undefined, connect(supplier));
+  const calendarService = createSchoolAcademicYearService(
+    undefined,
+    connect(admin),
+  );
+  return {
+    day,
+    entry,
+    classLock: () =>
+      readRunningMealDay(
+        tx as unknown as Prisma.TransactionClient,
+        schoolId,
+        calendar.academicYear,
+        today,
+      ),
+    writes: () => writes,
+    locked: (error: unknown) =>
+      error instanceof HttpError &&
+      error.statusCode === 409 &&
+      error.message.includes(formatDateDMY(day)),
+    A1: () =>
+      organization.updateCookingMode({ cookingMode: "SEPARATE_BY_LOT" }, admin),
+    A2: () =>
+      organization.updateSamplePolicy(
+        { sampleGrams: "120", sampleMilliliters: "150" },
+        admin,
+      ),
+    A3: () =>
+      createIngredientEntryService(undefined, connect(admin)).updateWasteRate(
+        { ingredientEntryId: entry.id },
+        { wasteRate: "0.2000" },
+        admin,
+      ),
+    A5: () =>
+      ingredients.changeStatus(
+        { ingredientId: ingredient.id },
+        { status: "INACTIVE" },
+        supplier,
+      ),
+    A5Unit: () =>
+      ingredients.update(
+        { ingredientId: ingredient.id },
+        { defaultUnit: "g" },
+        supplier,
+      ),
+    A6: () =>
+      createMealAttendanceService(
+        undefined,
+        connect(teacher),
+      ).savePortionGroups(
+        "daily",
+        {
+          menuDayId: "menu",
+          groups: [{ portionGroupId: group.id, portionCount: 30 }],
+        },
+        teacher,
+      ),
+    B2: () =>
+      calendarService.update(
+        calendar.id,
+        {
+          startDate: isoDateOnly(calendar.startDate),
+          endDate: isoDateOnly(calendar.endDate),
+          holidays: [
+            { startDate: dayKey, endDate: dayKey, reason: "Ngày nghỉ" },
+          ],
+        },
+        admin,
+      ),
+    B2Range: () =>
+      calendarService.update(
+        calendar.id,
+        {
+          startDate: isoDateOnly(calendar.endDate),
+          endDate: isoDateOnly(calendar.endDate),
+          holidays: [],
+        },
+        admin,
+      ),
+  };
+}
+
+const pipelinePoints = [
+  "A1",
+  "A2",
+  "A3",
+  "A5",
+  "A5Unit",
+  "A6",
+  "B2",
+  "B2Range",
+] as const;
+
+void test("TCB-5: the active order locks the rate used to plan the cooking batch", async () => {
+  const fixture = pipelineFixture("open");
+  const { entry } = fixture;
+  const quantityPerPortion = new Prisma.Decimal(90);
+  const [ordered] = computeFreshDemand({
+    batchNo: 1,
+    grades: [{ id: "grade", name: "Grade" }],
+    planned: new Map([["grade", 80]]),
+    savedBatch1: null,
+    actual: null,
+    menus: [
+      {
+        id: "menu",
+        title: null,
+        isSchoolWide: true,
+        gradeIds: [],
+        dishes: [{ dishId: "dish", dishName: "Dish", mealType: "LUNCH" }],
+      },
+    ],
+    recipes: new Map([
+      [
+        "dish:grade",
+        [
+          {
+            ingredientEntryId: entry.id,
+            ingredientId: entry.ingredientId,
+            name: entry.Ingredient.name,
+            handlingType: entry.handlingType,
+            active: true,
+            requiredQuantity: quantityPerPortion.toNumber(),
+            wasteRate: entry.wasteRate.toNumber(),
+            unit: "g",
+            orderUnit: "kg",
+            supplierId: "supplier",
+            supplierName: "Supplier",
+          },
+        ],
+      ],
+    ]),
+  }).items;
+  assert.equal(ordered.orderQuantity, 4);
+  await assert.rejects(fixture.A3(), fixture.locked);
+  assert.equal(fixture.writes(), 0);
+
+  const [recipe] = roundDishRecipeLines({
+    ingredients: [
+      {
+        menuDayId: "menu",
+        dishId: "dish",
+        mealType: "LUNCH",
+        ingredientId: entry.ingredientId,
+        ingredient: {
+          name: entry.Ingredient.name,
+          ingredientEntries: [
+            {
+              ...entry,
+              handlingType: "DIRECT_USE",
+            },
+          ],
+        },
+        quantityPerPortion,
+        unit: "g",
+      },
+    ],
+  });
+  assert.equal(recipe.quantityPerPortion.toString(), "100");
+  const [batch] = planCookingBatches(
+    40,
+    "COMBINE_LOTS",
+    [
+      {
+        ...recipe,
+        quantityPerPortion: recipe.quantityPerPortion.toString(),
+      },
+    ],
+    [
+      {
+        id: "lot",
+        ingredientEntryId: entry.id,
+        availableQuantity: String(ordered.orderQuantity),
+        reservedQuantity: "0",
+        unit: "kg",
+      },
+    ],
+  );
+  assert.equal(batch.lots[0].quantityUsed, "4.000");
+});
+
+for (const point of pipelinePoints) {
+  for (const stage of [
+    "empty",
+    "open",
+    point === "A6" ? "past" : "served",
+  ] as const) {
+    void test(`T01 ${point}: ${stage}`, async () => {
+      const fixture = pipelineFixture(stage);
+      if (stage === "open") {
+        await assert.rejects(fixture[point], fixture.locked);
+        assert.equal(fixture.writes(), 0);
+      } else {
+        await fixture[point]();
+        assert.equal(fixture.writes(), 1);
+      }
+    });
+  }
+}
+
+for (const point of ["A1", "A2", "A3"] as const) {
+  void test(`T01 ${point}: đã lập mẻ cho ngày chỉ có đồ khô`, async () => {
+    const fixture = pipelineFixture("dry");
+    await assert.rejects(fixture[point], fixture.locked);
+    assert.equal(fixture.writes(), 0);
+    assert.deepEqual(await fixture.classLock(), fixture.day);
+  });
+}
+
+void test("T01: chỉ có đồ khô và Đợt 1 đang mở", async () => {
+  const fixture = pipelineFixture("dry-round");
+  await assert.rejects(fixture.A1, fixture.locked);
+  await assert.rejects(fixture.A2, fixture.locked);
+  assert.deepEqual(await fixture.classLock(), fixture.day);
+});
+
+void test("TCA-1: hai bữa, chỉ bữa trưa đã bàn giao", async () => {
+  const fixture = pipelineFixture("lunch-only");
+  for (const point of pipelinePoints)
+    await assert.rejects(fixture[point], fixture.locked);
+  assert.equal(fixture.writes(), 0);
+});
+
+void test("TCA-2: hai bữa đã bàn giao", async () => {
+  const fixture = pipelineFixture("two-served");
+  const points = ["A1", "A2", "A3", "A5", "B2", "B2Range"] as const;
+  for (const point of points) await fixture[point]();
+  assert.equal(await fixture.classLock(), null);
+  assert.equal(fixture.writes(), points.length);
+});
+
+void test("T01 A5: thực đơn chờ duyệt giữ nguyên đơn vị chuẩn", async () => {
+  const fixture = pipelineFixture("pending-menu");
+  await assert.rejects(fixture.A5Unit, fixture.locked);
+  assert.equal(fixture.writes(), 0);
+});
+
+void test("T01 A5: kiểm tra từng trường kể cả khi trùng ngày giao", async () => {
+  const fixture = pipelineFixture("two-schools");
+  await assert.rejects(
+    fixture.A5,
+    (error: unknown) =>
+      fixture.locked(error) &&
+      error instanceof HttpError &&
+      !error.message.includes("10000000"),
+  );
+  assert.equal(fixture.writes(), 0);
+});
 
 void test("round two extends shared seasoning once and preserves the retained sample", async () => {
   const decimal = (value: number) => new Prisma.Decimal(value);
@@ -301,4 +863,299 @@ void test("không có lô Đợt 1 hoặc đã nhận đủ thì không cộng p
     round1Deficit(D(5), [{ quantity: D(3), unit: "hộp" }], "hộp").toString(),
     "2",
   );
+});
+
+void test("BUG-2: chuyến Đợt 2 nấu riêng chỉ dừng ở bước 3 khi có lượng lấy thêm", () => {
+  // Mọi món của chuyến đã duyệt: có lấy thêm → bước 3, không có → bước 4.
+  assert.equal(
+    nextPreparationStage(["APPROVED", "APPROVED"], ["APPROVED"], true),
+    "TOP_UP_PENDING",
+  );
+  assert.equal(
+    nextPreparationStage(["APPROVED"], ["APPROVED"], false),
+    "READY_TO_DISPATCH",
+  );
+  // Còn món chờ kho duyệt.
+  assert.equal(
+    nextPreparationStage(["APPROVED", "PENDING_WAREHOUSE"], [], true),
+    "PENDING_WAREHOUSE",
+  );
+  // Chưa có món nào lập xong: giữ nguyên.
+  assert.equal(nextPreparationStage(["WAITING_SUPPLIERS"], [], false), null);
+  // Chuyến không gắn món nào không tự nhảy bước khi đợt còn món chưa duyệt.
+  assert.equal(
+    nextPreparationStage([], ["APPROVED", "PENDING_WAREHOUSE"], false),
+    null,
+  );
+  assert.equal(
+    nextPreparationStage([], ["APPROVED", "APPROVED"], false),
+    "READY_TO_DISPATCH",
+  );
+  assert.equal(nextPreparationStage([], [], false), null);
+});
+
+void test("BUG-2: một định nghĩa lấy thêm dùng chung cho NCC, bước chuyển chuyến và tự duyệt món", () => {
+  assert.deepEqual(topUpLineWhere(TOP_UP_APPROVED_STATUSES), {
+    sampleQuantity: { gt: 0 },
+    CookingBatch: {
+      sampleStrategy: { not: "CUT" },
+      status: { in: ["ROUND1_APPROVED", "ROUND2_APPROVED"] },
+    },
+  });
+  assert.deepEqual(
+    topUpLineWhere(TOP_UP_PREVIEW_STATUSES, {
+      BatchGroup: { supplyRoundId: "round-2" },
+    }).CookingBatch,
+    {
+      BatchGroup: { supplyRoundId: "round-2" },
+      sampleStrategy: { not: "CUT" },
+      status: {
+        in: ["PENDING_APPROVAL", "ROUND1_APPROVED", "ROUND2_APPROVED"],
+      },
+    },
+  );
+  const day = new Date("2026-12-30T00:00:00Z");
+  assert.deepEqual(
+    incomingLotWhere({ schoolId: "s", deliveryDate: day, batchNo: 2 }),
+    {
+      DeliveryItem: {
+        Delivery: {
+          creationMode: "REQUEST",
+          status: { notIn: ["REJECTED", "CANCELLED"] },
+          SupplyRequest: {
+            schoolId: "s",
+            requestedDeliveryDate: day,
+            batchNo: 2,
+            orderType: "DIRECT_USE",
+          },
+        },
+      },
+    },
+  );
+});
+
+void test("BUG-2 mail: chỉ báo NCC khi chuyến sang bước 3, hoặc sang bước 4 mà không qua bước 3", () => {
+  const events = newRoundEvents();
+  events.stageChanges.push(
+    { deliveryId: "d1", from: "LOTS_DECLARED", to: "PENDING_WAREHOUSE" },
+    { deliveryId: "d1", from: "PENDING_WAREHOUSE", to: "TOP_UP_PENDING" },
+    { deliveryId: "d2", from: "PENDING_WAREHOUSE", to: "READY_TO_DISPATCH" },
+    { deliveryId: "d3", from: "LOTS_DECLARED", to: "PENDING_WAREHOUSE" },
+    { deliveryId: "d4", from: "TOP_UP_PENDING", to: "READY_TO_DISPATCH" },
+  );
+  assert.deepEqual(supplierStageNotices(events), [
+    { deliveryId: "d1", kind: "TOP_UP" },
+    { deliveryId: "d2", kind: "NO_TOP_UP" },
+  ]);
+});
+
+void test("BUG-2 mail: người nhận theo quyền, loại trùng email và tài khoản thiếu email", async () => {
+  let where: Record<string, unknown> | undefined;
+  const db = {
+    user: {
+      findMany: (args: { where: Record<string, unknown> }) => {
+        where = args.where;
+        return Promise.resolve([
+          { email: "kho@truong.vn", fullName: "Kho A" },
+          { email: "KHO@truong.vn", fullName: "Kho A trùng" },
+          { email: null, fullName: "Không email" },
+        ]);
+      },
+    },
+  };
+  const recipients = await recipientsWithPermission(
+    db as never,
+    { schoolId: "s1" },
+    "cooking_plan.approve",
+  );
+  assert.deepEqual(recipients, [{ email: "kho@truong.vn", fullName: "Kho A" }]);
+  assert.deepEqual(where, {
+    schoolId: "s1",
+    status: "ACTIVE",
+    Role: {
+      rolePermissions: {
+        some: { permission: { code: "cooking_plan.approve", isActive: true } },
+      },
+    },
+  });
+});
+
+void test("BUG-2 mail: gửi E1 cho kho, E3 cho NCC; tắt cấu hình email thì không gửi; lỗi gửi không lộ email", async () => {
+  const key = {
+    schoolId: "s1",
+    deliveryDate: new Date("2026-12-30T00:00:00Z"),
+    batchNo: 2,
+  };
+  const events = newRoundEvents();
+  events.pendingDishes.push({
+    roundId: "r2",
+    dishId: "dish-1",
+    planVersion: "v1",
+  });
+  events.stageChanges.push({
+    deliveryId: "del-1",
+    from: "PENDING_WAREHOUSE",
+    to: "READY_TO_DISPATCH",
+  });
+  const db = {
+    user: {
+      findMany: (args: { where: { schoolId?: string } }) =>
+        Promise.resolve([
+          args.where.schoolId
+            ? { email: "kho@truong.vn", fullName: "Kho" }
+            : { email: "ncc@dongdo.vn", fullName: "NCC" },
+        ]),
+    },
+    school: { findUnique: () => Promise.resolve({ name: "Minh Khai" }) },
+    dish: {
+      findMany: () => Promise.resolve([{ id: "dish-1", name: "Test trưa" }]),
+    },
+    cookingBatchLot: {
+      findMany: () =>
+        Promise.resolve([
+          {
+            sampleQuantity: new Prisma.Decimal("0.075"),
+            unit: "kg",
+            IngredientLot: {
+              DeliveryItem: {
+                ingredientNameSnapshot: "Sườn non heo",
+                Ingredient: { name: "Sườn non heo" },
+                Delivery: { Supplier: { name: "An Nhiên" } },
+              },
+            },
+          },
+        ]),
+    },
+    delivery: {
+      findUnique: () =>
+        Promise.resolve({
+          deliveryNo: "FP-DE-1",
+          supplierId: "sup-1",
+          supplyRequestId: "req-1",
+          School: { name: "Minh Khai" },
+          SupplyRequest: { requestedDeliveryDate: key.deliveryDate },
+        }),
+    },
+  };
+  const sent: {
+    to: unknown;
+    subject: string;
+    idempotencyKey?: string;
+    text?: string;
+  }[] = [];
+  const logs: string[] = [];
+  const notify = createRoundNotifier({
+    connect: () => Promise.resolve(db as never),
+    send: (mail) => {
+      sent.push(mail);
+      return Promise.resolve({ id: "m" });
+    },
+    configured: () => true,
+    log: (message) => logs.push(message),
+  });
+  await notify(key, events);
+  assert.equal(sent.length, 2);
+  assert.equal(sent[0].to, "kho@truong.vn");
+  assert.match(
+    sent[0].subject,
+    /Đợt 2 ngày 30\/12\/2026 cần duyệt bổ sung lưu mẫu \(1 món\)/,
+  );
+  assert.match(sent[0].text ?? "", /Sườn non heo · An Nhiên: 0,075 kg/);
+  assert.match(sent[0].idempotencyKey ?? "", /^bug2-e1:/);
+  assert.equal(sent[1].to, "ncc@dongdo.vn");
+  assert.match(sent[1].subject, /không cần bổ sung lưu mẫu/);
+  assert.match(sent[1].idempotencyKey ?? "", /^bug2-e3:del-1:/);
+
+  sent.length = 0;
+  await createRoundNotifier({
+    connect: () => Promise.resolve(db as never),
+    send: () => Promise.reject(new Error("down")),
+    configured: () => true,
+    log: (message) => logs.push(message),
+  })(key, events);
+  assert.ok(logs.length >= 2);
+  assert.ok(logs.every((message) => !message.includes("@")));
+
+  let connected = false;
+  await createRoundNotifier({
+    connect: () => {
+      connected = true;
+      return Promise.resolve(db as never);
+    },
+    configured: () => false,
+  })(key, events);
+  assert.equal(connected, false);
+});
+
+void test("BUG-2: nhãn chờ của món theo tiến độ NCC và kho", () => {
+  const request = (
+    status: string,
+    deliveries: { status: string; preparationStage: string | null }[],
+  ) =>
+    ({
+      status,
+      deliveries: deliveries.map((delivery, index) => ({
+        id: `d${index}`,
+        createdByUserId: "u",
+        ...delivery,
+      })),
+    }) as never;
+  // Đợt 1 / Đợt 2 nấu chung.
+  assert.equal(requestWaitingStage(request("SENT", []), false), "DECLARE");
+  assert.equal(requestWaitingStage(request("ACCEPTED", []), false), "DECLARE");
+  assert.equal(
+    requestWaitingStage(
+      request("IN_PROGRESS", [{ status: "PREPARING", preparationStage: null }]),
+      false,
+    ),
+    "DELIVER",
+  );
+  assert.equal(
+    requestWaitingStage(
+      request("IN_PROGRESS", [
+        { status: "PENDING_APPROVAL", preparationStage: null },
+      ]),
+      false,
+    ),
+    "RECEIVE",
+  );
+  assert.equal(
+    requestWaitingStage(
+      request("COMPLETED", [{ status: "RECEIVED", preparationStage: null }]),
+      false,
+    ),
+    null,
+  );
+  // Đợt 2 nấu riêng chỉ chờ khai báo lô.
+  assert.equal(
+    requestWaitingStage(
+      request("IN_PROGRESS", [
+        { status: "PREPARING", preparationStage: "LOTS_DECLARED" },
+      ]),
+      true,
+    ),
+    null,
+  );
+  assert.equal(requestWaitingStage(request("ACCEPTED", []), true), "DECLARE");
+
+  assert.deepEqual(
+    dishWaiting([
+      { supplierName: "An Nhiên", stage: "RECEIVE" },
+      { supplierName: "Đông Đô", stage: "DELIVER" },
+      { supplierName: "Ba Vì", stage: "DELIVER" },
+    ]),
+    { waitingStage: "DELIVER", waitingSuppliers: ["Đông Đô", "Ba Vì"] },
+  );
+  assert.deepEqual(dishWaiting([{ supplierName: "An Nhiên", stage: null }]), {
+    waitingStage: "PLANNING",
+    waitingSuppliers: [],
+  });
+});
+
+void test("BUG-2: kho chỉ xử lý đợt có ngày giao là hôm nay theo giờ Việt Nam", () => {
+  const day = new Date("2026-12-30T00:00:00Z");
+  assert.equal(isRoundActionable(day, new Date("2026-12-29T17:00:00Z")), true);
+  assert.equal(isRoundActionable(day, new Date("2026-12-30T16:59:00Z")), true);
+  assert.equal(isRoundActionable(day, new Date("2026-12-29T16:59:00Z")), false);
+  assert.equal(isRoundActionable(day, new Date("2026-12-30T17:00:00Z")), false);
 });

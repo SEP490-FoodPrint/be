@@ -577,11 +577,11 @@ void test("material allocation migration and lifecycle in an explicitly owned di
     },
   );
   await context.test(
-    "whole-day confirmation persists a version-2 material proof",
+    "lunch confirmation persists a version-2 material proof",
     async () => {
       const view = await manual.getToday(actor);
       const confirmed = await manual.confirmDistribution(
-        { revision: view.revision },
+        { revision: view.revision, mealType: "LUNCH" },
         actor,
       );
       assert.equal(confirmed.distribution.status, "DISTRIBUTED");

@@ -1747,7 +1747,10 @@ void test("authorization with real PostgreSQL, scoped HTTP APIs and concurrent a
         restored.batches.flatMap((batch) => batch.entries).length,
         4,
       );
-      const confirmation = { revision: restored.revision };
+      const confirmation = {
+        revision: restored.revision,
+        mealType: "LUNCH" as const,
+      };
       await assert.rejects(
         () => allocationService.confirmDistribution(confirmation, otherChef),
         { statusCode: 409 },
@@ -1785,7 +1788,7 @@ void test("authorization with real PostgreSQL, scoped HTTP APIs and concurrent a
         await assert.rejects(
           () =>
             allocationService.confirmDistribution(
-              { revision: current.revision },
+              { ...confirmation, revision: current.revision },
               chef,
             ),
           { statusCode: 409 },
@@ -1795,7 +1798,7 @@ void test("authorization with real PostgreSQL, scoped HTTP APIs and concurrent a
           chef,
         );
         await allocationService.confirmDistribution(
-          { revision: complete.revision },
+          { ...confirmation, revision: complete.revision },
           chef,
         );
       }

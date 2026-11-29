@@ -159,6 +159,9 @@ function fixture() {
   let mutationCount = 0;
   const tx = {
     measurementUnitAlias: measurementUnitMock,
+    supplyRequest: { findMany: () => Promise.resolve([]) },
+    delivery: { findMany: () => Promise.resolve([]) },
+    menuDay: { findFirst: () => Promise.resolve(null) },
     $queryRaw: () => Promise.resolve([]),
   } as unknown as Prisma.TransactionClient;
   const seen: unknown[] = [];

@@ -6,7 +6,17 @@ import {
   type CalcInput,
 } from "../src/modules/supply-order/fresh-demand.service";
 import { planCookingBatches } from "../src/modules/kitchen/kitchen.service";
-import { ingredientWasteRateBodySchema } from "../src/modules/ingredient-entry/ingredient-entry.validation";
+import {
+  ingredientWasteRateBodySchema,
+  validateIngredientWasteRateBody,
+} from "../src/modules/ingredient-entry/ingredient-entry.validation";
+import { Prisma } from "../src/generated/prisma/client";
+import { sampleLines } from "../src/modules/kitchen/sample-planner";
+import { roundDishRecipeLines } from "../src/modules/supply-round/round-dish-planning";
+import {
+  buildStockAlertSource,
+  computeStockAlerts,
+} from "../src/modules/warehouse/warehouse.stock-alerts";
 
 void test("TASK-09: quy đổi thành phẩm ↔ lượng sống theo tỷ lệ hao hụt", () => {
   assert.equal(grossFromNet("100", "0.2").toString(), "125");
@@ -55,6 +65,126 @@ const line = (
   orderUnit: "kg",
   supplierId: "s1",
   supplierName: "NCC",
+});
+
+function freshDemandCase(
+  batchNo: 1 | 2,
+  portions: number,
+  orderUnit: string,
+  wasteRate: number,
+) {
+  return computeFreshDemand({
+    batchNo,
+    grades: [{ id: "grade", name: "Grade" }],
+    planned: new Map([["grade", 80]]),
+    savedBatch1: new Map([["grade", batchNo === 1 ? portions : 40]]),
+    actual: new Map([["grade", 40 + portions]]),
+    menus: [
+      {
+        id: "menu",
+        title: null,
+        isSchoolWide: true,
+        gradeIds: [],
+        dishes: [{ dishId: "dish", dishName: "Chicken", mealType: "LUNCH" }],
+      },
+    ],
+    recipes: new Map([
+      ["dish:grade", [{ ...line("chicken", 100, wasteRate), orderUnit }]],
+    ]),
+  }).items[0];
+}
+
+for (const [id, orderUnit, wasteRate, perPortion, total] of [
+  ["TCB-1", "g", 0.2, 125, 5000],
+  ["TCB-2", "kg", 0.2, 0.125, 5],
+  ["TCB-3", "g", 0, 100, 4000],
+] as const) {
+  void test(`${id}: fresh demand in ${orderUnit} at rate ${wasteRate}`, () => {
+    for (const batchNo of [1, 2] as const) {
+      assert.equal(
+        freshDemandCase(batchNo, 1, orderUnit, wasteRate).quantity,
+        perPortion,
+      );
+      const item = freshDemandCase(batchNo, 40, orderUnit, wasteRate);
+      assert.equal(item.unit, orderUnit);
+      assert.equal(item.quantity, total);
+      assert.equal(item.orderQuantity, total);
+    }
+  });
+}
+
+void test("TCB-4: dry stock at 20% uses 10 g per portion for replenishment, cooking and sampling", () => {
+  const date = "2026-11-29";
+  const entry = {
+    id: "rice",
+    ingredientId: "rice",
+    handlingType: "DRY_STOCK" as const,
+    wasteRate: new Prisma.Decimal("0.2"),
+    Ingredient: { name: "Rice", defaultUnit: "g" },
+  };
+  const quantityPerPortion = new Prisma.Decimal(10);
+  const dishLine = {
+    menuDayId: "menu",
+    dishId: "dish",
+    mealType: "LUNCH" as const,
+    ingredientId: entry.ingredientId,
+    quantityPerPortion,
+    unit: "g",
+  };
+  const source = buildStockAlertSource(
+    {
+      entries: [entry],
+      menuDays: [{ id: "menu", menuDate: new Date(date) }],
+      dishLines: [dishLine],
+      classes: [
+        {
+          menuDayId: "menu",
+          rows: [{ registeredMealPortions: 40, dailyMealPortions: [] }],
+        },
+      ],
+      seasonings: [],
+      groups: [],
+      batchLots: [],
+      seasoningLots: [],
+      lots: [],
+      reservations: [],
+      pendingItems: [],
+    },
+    date,
+  );
+  assert.equal(source.demand[0].quantityPerPortion, "10");
+  assert.equal(computeStockAlerts(source, date).items[0].required, "400");
+  const [recipe] = roundDishRecipeLines({
+    ingredients: [
+      {
+        ...dishLine,
+        ingredient: { name: entry.Ingredient.name, ingredientEntries: [entry] },
+      },
+    ],
+  });
+  assert.equal(recipe.quantityPerPortion.toString(), "10");
+  const [sample] = sampleLines(
+    [
+      {
+        ingredientEntryId: entry.id,
+        ingredientRole: "MAIN",
+        handlingType: entry.handlingType,
+        requiredQuantity: quantityPerPortion,
+        unit: "g",
+        wasteRate: entry.wasteRate,
+      },
+    ],
+    "1",
+  );
+  assert.equal(sample.net.toString(), "10");
+  assert.equal(sample.gross.toString(), "10");
+});
+
+void test("TCB-6: the request validator rejects rates at or above 100% and below 0%", () => {
+  for (const wasteRate of [1, 1.01, -0.01])
+    assert.throws(() => validateIngredientWasteRateBody({ wasteRate }), {
+      statusCode: 400,
+    });
 });
 
 void test("TASK-09: đặt hàng theo lượng sống, tỷ lệ 0 giữ nguyên kết quả cũ", () => {

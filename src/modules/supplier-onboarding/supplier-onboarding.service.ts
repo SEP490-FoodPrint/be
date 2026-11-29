@@ -13,6 +13,7 @@ import {
   saveBatch1Snapshot,
 } from "../supply-order/fresh-demand.service";
 import { HttpError } from "../../utils/http-error";
+import { assertIngredientHandlingUnlocked } from "../supply-round/pipeline-lock";
 import { uuid } from "../../utils/auth-validation";
 import { listScopes } from "../../utils/resource-access";
 import {
@@ -238,6 +239,14 @@ export async function syncIngredientEntries(
   const byIngredient = new Map(
     existing.map((entry) => [entry.ingredientId, entry]),
   );
+  const changedIds = items
+    .filter(
+      (item) =>
+        byIngredient.get(item.ingredientId)?.handlingType !== item.handlingType,
+    )
+    .map((item) => item.ingredientId);
+  if (changedIds.length)
+    await assertIngredientHandlingUnlocked(tx, schoolId, changedIds);
   const missing = items.filter((item) => !byIngredient.has(item.ingredientId));
   if (missing.length)
     await repository.createEntries(tx, schoolId, actorId, missing);
@@ -1359,16 +1368,6 @@ export function createIngredientHandlingService(
           (item) => current.get(item.ingredientId) !== item.handlingType,
         );
         if (!changed.length) return { changes: [] };
-        const blocked = await repository.pendingDeliveries(
-          tx,
-          schoolId,
-          changed.map((item) => item.ingredientId),
-        );
-        if (blocked.length)
-          throw new HttpError(
-            409,
-            `Chưa đổi được: còn xe chờ duyệt ${shortList(blocked.map((delivery) => delivery.deliveryNo))}.`,
-          );
         const changes = await syncIngredientEntries(
           tx,
           schoolId,

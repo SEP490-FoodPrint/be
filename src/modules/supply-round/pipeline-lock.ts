@@ -1,0 +1,147 @@
+import type { Prisma } from "../../generated/prisma/client";
+import { formatDateDMY, vietnamToday } from "../../utils/date-time";
+import { HttpError } from "../../utils/http-error";
+import { hasRunningMealDay, readMealDayDone } from "../class/class-meal-lock";
+import {
+  readIngredientMenuDay,
+  readIngredientOrderDays,
+  readOpenDeliveryDay,
+  readRoundTwoOrder,
+  readWasteRateBatchDays,
+} from "./pipeline-lock.repository";
+
+type Tx = Prisma.TransactionClient;
+
+export async function assertSchoolMealSettingsUnlocked(
+  tx: Tx,
+  schoolId: string,
+  setting: string,
+) {
+  const day =
+    (await hasRunningMealDay(tx, schoolId, vietnamToday())) ??
+    (await readOpenDeliveryDay(tx, { schoolId }))?.day;
+  if (day)
+    throw new HttpError(
+      409,
+      `Không thể đổi ${setting} khi quy trình suất ăn hoặc chuyến giao ngày ${formatDateDMY(day)} chưa hoàn tất.`,
+    );
+}
+
+async function firstUnservedDay(
+  tx: Tx,
+  rows: { schoolId: string; requestedDeliveryDate: Date | null }[],
+) {
+  const checked = new Set<string>();
+  for (const { schoolId, requestedDeliveryDate: day } of rows) {
+    if (!day) continue;
+    const key = `${schoolId}:${day.getTime()}`;
+    if (checked.has(key)) continue;
+    checked.add(key);
+    if (!(await readMealDayDone(tx, schoolId, day))) return day;
+  }
+  return null;
+}
+
+export async function assertWasteRateUnlocked(
+  tx: Tx,
+  schoolId: string,
+  entryId: string,
+  ingredientName: string,
+) {
+  const today = vietnamToday();
+  const [orders, batches] = await Promise.all([
+    readIngredientOrderDays(tx, today, { entryId, schoolId }),
+    readWasteRateBatchDays(tx, schoolId, entryId, today),
+  ]);
+  const day = await firstUnservedDay(
+    tx,
+    orders.concat(
+      batches.map(({ menuDate }) => ({
+        schoolId,
+        requestedDeliveryDate: menuDate,
+      })),
+    ),
+  );
+  if (day)
+    throw new HttpError(
+      409,
+      `Không thể đổi tỷ lệ hao hụt vì nguyên liệu ${ingredientName} đang được dùng trong quy trình suất ăn ngày ${formatDateDMY(day)}.`,
+    );
+}
+
+export async function assertIngredientHandlingUnlocked(
+  tx: Tx,
+  schoolId: string,
+  ingredientIds: string[],
+) {
+  const delivery = await readOpenDeliveryDay(tx, {
+    schoolId,
+    ingredientIds,
+  });
+  if (delivery)
+    throw new HttpError(
+      409,
+      `Không thể đổi loại xử lý nguyên liệu khi chuyến giao ${delivery.deliveryNo} ngày ${formatDateDMY(delivery.day)} chưa hoàn tất.`,
+    );
+  const day = await firstUnservedDay(
+    tx,
+    await readIngredientOrderDays(tx, vietnamToday(), {
+      schoolId,
+      ingredientIds,
+    }),
+  );
+  if (day)
+    throw new HttpError(
+      409,
+      `Không thể đổi loại xử lý nguyên liệu khi quy trình suất ăn hoặc chuyến giao ngày ${formatDateDMY(day)} chưa hoàn tất.`,
+    );
+}
+
+export async function assertSupplierIngredientUnlocked(
+  tx: Tx,
+  ingredientId: string,
+  change: "defaultUnit" | "status",
+) {
+  const today = vietnamToday();
+  const unitChange = change === "defaultUnit";
+  const day =
+    (unitChange
+      ? await readIngredientMenuDay(tx, ingredientId, today)
+      : null) ??
+    (
+      await readOpenDeliveryDay(tx, {
+        ingredientIds: [ingredientId],
+        today: unitChange ? today : undefined,
+      })
+    )?.day ??
+    (await firstUnservedDay(
+      tx,
+      await readIngredientOrderDays(tx, today, {
+        ingredientIds: [ingredientId],
+      }),
+    ));
+  if (day) {
+    const action = unitChange ? "đổi đơn vị chuẩn" : "ngừng hoạt động";
+    throw new HttpError(
+      409,
+      `Không thể ${action} vì nguyên liệu đang được dùng trong thực đơn, đơn hàng hoặc chuyến giao ngày ${formatDateDMY(day)}.`,
+    );
+  }
+}
+
+export async function assertRoundTwoPortionGroupsUnlocked(
+  tx: Tx,
+  schoolId: string,
+  day: Date,
+  now: Date,
+) {
+  if (
+    day >= vietnamToday(now) &&
+    (await readRoundTwoOrder(tx, schoolId, day)) &&
+    !(await readMealDayDone(tx, schoolId, day))
+  )
+    throw new HttpError(
+      409,
+      `Không thể sửa nhóm suất vì đã đặt đơn Đợt 2 cho ngày ${formatDateDMY(day)}.`,
+    );
+}

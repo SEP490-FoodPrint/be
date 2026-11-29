@@ -46,8 +46,8 @@ export type EligibleTeacherRow = Prisma.UserGetPayload<{
 }>;
 export type AssignableClassRow = Pick<
   ClassListRow,
-  "id" | "name" | "academicYear" | "status"
->;
+  "id" | "name" | "academicYear" | "status" | "registeredMealPortions"
+> & { gradeId: string | null };
 export type TeacherRow = Prisma.UserGetPayload<{
   select: typeof teacherSelect;
 }>;
@@ -250,7 +250,14 @@ export function createClassRepository(
     findAssignableClass(tx, classId, schoolId) {
       return tx.class.findFirst({
         where: { id: classId, schoolId },
-        select: { id: true, name: true, academicYear: true, status: true },
+        select: {
+          id: true,
+          name: true,
+          academicYear: true,
+          status: true,
+          registeredMealPortions: true,
+          gradeId: true,
+        },
       });
     },
 

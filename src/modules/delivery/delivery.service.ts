@@ -17,10 +17,10 @@ import { ROLE_LABELS, ROLES } from "../../constants/roles";
 import {
   DELIVERY_INSPECTION_ROLES,
   DEFAULT_INSPECTION_TIERS,
-  LEGACY_INSPECTION_TIERS,
+  DRY_STOCK_INSPECTION_TIERS,
   INSPECTION_TIER_LABELS,
   resolveSchoolTiers,
-  resolveDeliveryTiers,
+  resolveInspectionTiers,
   isInspectionComplete,
   type DeliveryInspectionRoleCode,
   type DeliveryInspectionTierCode,
@@ -280,11 +280,7 @@ function inspectionDTO(
   const rejectedCount = source?._count?.deliveries ?? 0;
   const isDryOnly = isDryDelivery(row);
 
-  const activeTiers =
-    resolveDeliveryTiers(row.inspectionRoles) ??
-    (row.status === "IN_TRANSIT"
-      ? (schoolTiers ?? DEFAULT_INSPECTION_TIERS)
-      : LEGACY_INSPECTION_TIERS);
+  const activeTiers = resolveInspectionTiers(row, isDryOnly, schoolTiers);
 
   const currentTier =
     isDryOnly && principal.role === "INGREDIENT_MANAGEMENT_DEPARTMENT"
@@ -820,15 +816,6 @@ export function createDeliveryInspectionService(
             )
           ) {
             const isDryOnly = isDryDelivery(row);
-            const defaultDryTiers: Record<
-              DeliveryInspectionRoleCode,
-              DeliveryInspectionTierCode
-            > = {
-              SCHOOL_KITCHEN_STAFF: "OPTIONAL",
-              INGREDIENT_MANAGEMENT_DEPARTMENT: "PRIMARY",
-              SCHOOL_NUTRITION_OFFICER: "OPTIONAL",
-              PARENTS_COMMITTEE: "OPTIONAL",
-            };
             const schoolTiersRows = await inspections.findSchoolInspectionTiers(
               tx,
               schoolId,
@@ -837,7 +824,9 @@ export function createDeliveryInspectionService(
               row,
               actor,
               await receiptIssue(tx, row, schoolId, now()),
-              isDryOnly ? defaultDryTiers : resolveSchoolTiers(schoolTiersRows),
+              isDryOnly
+                ? DRY_STOCK_INSPECTION_TIERS
+                : resolveSchoolTiers(schoolTiersRows),
             );
           }
           if (row.status !== "IN_TRANSIT" || row.arrivedAt !== null) {
@@ -955,22 +944,7 @@ export function createDeliveryInspectionService(
           );
           const schoolTiers = resolveSchoolTiers(schoolTiersRows);
           const isDryOnly = isDryDelivery(row);
-          const defaultDryTiers: Record<
-            DeliveryInspectionRoleCode,
-            DeliveryInspectionTierCode
-          > = {
-            SCHOOL_KITCHEN_STAFF: "OPTIONAL",
-            INGREDIENT_MANAGEMENT_DEPARTMENT: "PRIMARY",
-            SCHOOL_NUTRITION_OFFICER: "OPTIONAL",
-            PARENTS_COMMITTEE: "OPTIONAL",
-          };
-          const tiers =
-            resolveDeliveryTiers(row.inspectionRoles) ??
-            (isDryOnly
-              ? defaultDryTiers
-              : row.status === "IN_TRANSIT"
-                ? schoolTiers
-                : LEGACY_INSPECTION_TIERS);
+          const tiers = resolveInspectionTiers(row, isDryOnly, schoolTiers);
           const actorTier = tiers[actor.role as DeliveryInspectionRoleCode];
 
           if (existing) {

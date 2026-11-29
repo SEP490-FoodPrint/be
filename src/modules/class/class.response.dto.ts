@@ -13,6 +13,14 @@ export type ClassItemDTO = {
   canAssign: boolean;
 };
 export type ClassListItemResponseDTO = ClassItemDTO;
+/** Năm học đang có ngày chạy quy trình suất ăn: khóa số suất, khối, trạng thái lớp. */
+export interface MealPortionLockResponseDTO {
+  academicYear: string;
+  locked: boolean;
+  /** Ngày D đang chạy (YYYY-MM-DD) hoặc null. */
+  mealDate: string | null;
+  message: string | null;
+}
 export interface HomeroomTeacherResponseDTO {
   id: string;
   fullName: string;

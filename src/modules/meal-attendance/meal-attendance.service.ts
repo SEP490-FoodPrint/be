@@ -7,6 +7,8 @@ import {
   withSchoolTransaction,
 } from "../../utils/authorization";
 import { HttpError } from "../../utils/http-error";
+import { formatDateDMY } from "../../utils/date-time";
+import { assertRoundTwoPortionGroupsUnlocked } from "../supply-round/pipeline-lock";
 import type {
   MealSummaryQuery,
   ClassAllergyProfileInput,
@@ -713,6 +715,12 @@ export function createMealAttendanceService(
               groups: demand.portionGroups,
               unchanged: true,
             };
+          await assertRoundTwoPortionGroupsUnlocked(
+            tx,
+            schoolId,
+            demand.mealDate,
+            clock(),
+          );
           if (
             (await tx.cookingBatch.count({ where: meal })) ||
             (await tx.menuMealSeasoningLot.count({ where: meal })) ||
@@ -722,7 +730,7 @@ export function createMealAttendanceService(
           )
             throw new HttpError(
               409,
-              "Bữa đã lấy mẫu hoặc phát, không sửa được.",
+              `Bữa ngày ${formatDateDMY(demand.mealDate)} đã chuẩn bị hoặc phát, không sửa được nhóm suất.`,
             );
           const now = new Date();
           for (const group of input.groups)

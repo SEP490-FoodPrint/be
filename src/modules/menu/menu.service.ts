@@ -32,7 +32,7 @@ import {
 import { getPrisma } from "../../utils/database";
 
 import { HttpError } from "../../utils/http-error";
-import { grossFromNet } from "../../utils/waste-rate";
+import { directUseWasteRate, grossFromNet } from "../../utils/waste-rate";
 import {
   assertCompleteMenuWeek,
   assertMenuDaysEditable,
@@ -872,7 +872,7 @@ function createIngredientOperations(
           );
 
           const wasteRates = new Map(
-            entries.map((e) => [e.ingredientId, e.wasteRate]),
+            entries.map((e) => [e.ingredientId, directUseWasteRate(e)]),
           );
 
           const lines = [

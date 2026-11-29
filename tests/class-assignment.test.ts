@@ -22,6 +22,10 @@ import {
   type ClassRepository,
 } from "../src/modules/class/class.repository";
 import { createClassService } from "../src/modules/class/class.service";
+import {
+  isMealDayDone,
+  type MealDayLockReader,
+} from "../src/modules/class/class-meal-lock";
 
 const isHttp = (status: number) => (error: unknown) =>
   error instanceof HttpError && error.statusCode === status;
@@ -379,6 +383,9 @@ function identityOf(principal: AuthPrincipal) {
 
 function transactionDatabase(principal: AuthPrincipal) {
   const tx = {
+    supplyRequest: { findMany: () => Promise.resolve([]) },
+    supplyRound: { findMany: () => Promise.resolve([]) },
+    menuDay: { findMany: () => Promise.resolve([]) },
     $queryRaw: () => Promise.resolve([]),
     school: { findUnique: () => Promise.resolve({ status: "ACTIVE" }) },
     user: { findUnique: () => Promise.resolve(identityOf(principal)) },
@@ -1203,4 +1210,174 @@ void test("teacher lookup for import is scoped to active homeroom teachers of th
     status: "ACTIVE",
     OR: [{ username: { equals: "GVCN_Lan", mode: "insensitive" } }],
   });
+});
+
+const RUNNING_DAY = new Date("2026-11-03T00:00:00Z");
+
+function lockedService(
+  repository: ClassRepository,
+  day: Date | null = RUNNING_DAY,
+) {
+  const seen: unknown[][] = [];
+  const reader: MealDayLockReader = (_tx, schoolId, year, today) => {
+    seen.push([schoolId, year, today.toISOString().slice(0, 10)]);
+    return Promise.resolve(day);
+  };
+  const db = transactionDatabase(manager);
+  const service = createClassService(
+    undefined,
+    repository,
+    (operation) => operation({} as Prisma.TransactionClient),
+    () => Promise.resolve(db),
+    () => NOV_2026,
+    reader,
+  );
+  return { service, seen };
+}
+
+void test("running meal day blocks portion, grade and status changes of that academic year", async () => {
+  const lockedTarget = {
+    id: CLASS_ID,
+    name: "1A",
+    academicYear: "2026-2027",
+    status: "ACTIVE",
+    registeredMealPortions: 30,
+    gradeId: null,
+  };
+  const { repository, called } = fakeRepository({ target: lockedTarget });
+  const { service, seen } = lockedService(repository);
+  const locked = (error: unknown) =>
+    error instanceof HttpError &&
+    error.statusCode === 409 &&
+    error.message.includes("03/11/2026");
+  await assert.rejects(
+    service.updateClass(
+      { classId: CLASS_ID },
+      { registeredMealPortions: 31 },
+      manager,
+    ),
+    locked,
+  );
+  await assert.rejects(
+    service.updateClass(
+      { classId: CLASS_ID },
+      { gradeId: "00000000-0000-4000-8000-0000000000f1" },
+      manager,
+    ),
+    (error: unknown) => error instanceof HttpError,
+  );
+  await assert.rejects(
+    service.changeStatus(
+      { classId: CLASS_ID },
+      { status: "INACTIVE" },
+      manager,
+    ),
+    locked,
+  );
+  await assert.rejects(
+    service.createClass(
+      { name: "1Z", academicYear: "2026-2027", registeredMealPortions: 5 },
+      manager,
+    ),
+    locked,
+  );
+  await assert.rejects(
+    service.importClasses(
+      importBody([{ rowNumber: 2, name: "1Z", registeredMealPortions: 5 }]),
+      manager,
+    ),
+    locked,
+  );
+  assert.deepEqual(seen[0], [SCHOOL_ID, "2026-2027", "2026-11-01"]);
+  assert.equal(called("updateClass").length, 0);
+  assert.equal(called("createClass").length, 0);
+  // Đổi tên, giữ nguyên số suất, tạo lớp 0 suất vẫn được phép.
+  await service.updateClass(
+    { classId: CLASS_ID },
+    { name: "1B", registeredMealPortions: 30 },
+    manager,
+  );
+  await service.createClass(
+    { name: "1Y", academicYear: "2026-2027", registeredMealPortions: 0 },
+    manager,
+  );
+  assert.equal(called("updateClass").length, 1);
+  assert.equal(called("createClass").length, 1);
+});
+
+void test("meal portion lock endpoint reports the running day, and no day means unlocked", async () => {
+  const { repository } = fakeRepository();
+  const locked = await lockedService(repository).service.getMealPortionLock(
+    "2026-2027",
+    manager,
+  );
+  assert.equal(locked.locked, true);
+  assert.equal(locked.mealDate, "2026-11-03");
+  const free = await lockedService(repository, null).service.getMealPortionLock(
+    "2026-2027",
+    manager,
+  );
+  assert.deepEqual(free, {
+    academicYear: "2026-2027",
+    locked: false,
+    mealDate: null,
+    message: null,
+  });
+});
+
+void test("meal day is done only when every required meal of every class is finalized and served", () => {
+  const menus = [
+    { isSchoolWide: true, gradeIds: [], mealTypes: ["LUNCH" as const] },
+    {
+      isSchoolWide: false,
+      gradeIds: ["g1"],
+      mealTypes: ["AFTERNOON" as const],
+    },
+  ];
+  const served = (
+    mealType: "LUNCH" | "AFTERNOON",
+    allocationStatus = "DISTRIBUTED",
+  ) => ({
+    mealType,
+    status: "FINALIZED",
+    totalPortions: 30,
+    allocationStatus,
+  });
+  assert.equal(
+    isMealDayDone(menus, [
+      { gradeId: "g1", portions: [served("LUNCH"), served("AFTERNOON")] },
+      { gradeId: "g2", portions: [served("LUNCH", "FINALIZED")] },
+    ]),
+    true,
+  );
+  // Khối g1 còn thiếu bữa xế.
+  assert.equal(
+    isMealDayDone(menus, [{ gradeId: "g1", portions: [served("LUNCH")] }]),
+    false,
+  );
+  // Đã chốt nhưng chưa bàn giao.
+  assert.equal(
+    isMealDayDone(menus, [
+      { gradeId: "g2", portions: [served("LUNCH", "ALLOCATED")] },
+    ]),
+    false,
+  );
+  // Chốt 0 suất không cần bàn giao.
+  assert.equal(
+    isMealDayDone(menus, [
+      {
+        gradeId: "g2",
+        portions: [
+          {
+            mealType: "LUNCH",
+            status: "FINALIZED",
+            totalPortions: 0,
+            allocationStatus: null,
+          },
+        ],
+      },
+    ]),
+    true,
+  );
+  assert.equal(isMealDayDone([], [{ gradeId: "g1", portions: [] }]), true);
 });

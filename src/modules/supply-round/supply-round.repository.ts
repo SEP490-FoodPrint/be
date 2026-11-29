@@ -4,6 +4,11 @@ import { convertQuantity } from "../../utils/quantity-conversion";
 import { HttpError } from "../../utils/http-error";
 import { summarizeAttendance } from "../../utils/meal-attendance-day";
 import { kitchenDetailSelect } from "../kitchen/kitchen.repository";
+import {
+  TOP_UP_PREVIEW_STATUSES,
+  incomingLotWhere,
+  topUpLineWhere,
+} from "./top-up";
 
 type Tx = Prisma.TransactionClient;
 export type RoundKey = {
@@ -238,6 +243,7 @@ export const supplyRoundRepository = {
                 IngredientEntry: {
                   select: {
                     schoolId: true,
+                    handlingType: true,
                     wasteRate: true,
                     Ingredient: { select: { name: true } },
                   },
@@ -418,6 +424,24 @@ export const supplyRoundRepository = {
         preparationStage: { in: ["LOTS_DECLARED", "PENDING_WAREHOUSE"] },
       },
       data: { preparationStage },
+    });
+  },
+  /** Dòng lấy thêm của đợt (mẻ chưa hủy, chưa cắt mẫu) trên lô đang về của chính đợt. */
+  topUpLines(tx: Tx, round: RoundKey & { id: string }, dishId?: string) {
+    return tx.cookingBatchLot.findMany({
+      where: {
+        ...topUpLineWhere(TOP_UP_PREVIEW_STATUSES, {
+          BatchGroup: { supplyRoundId: round.id },
+        }),
+        ...(dishId ? { dishId } : {}),
+        IngredientLot: incomingLotWhere(round),
+      },
+      select: {
+        dishId: true,
+        IngredientLot: {
+          select: { DeliveryItem: { select: { deliveryId: true } } },
+        },
+      },
     });
   },
   batchSamples(tx: Tx, supplyRoundId: string) {

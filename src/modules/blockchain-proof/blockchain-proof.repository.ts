@@ -744,16 +744,17 @@ export function createBlockchainProofRepository() {
         .count({ where: { entityType: "COOKING_BATCH", cookingBatchId } })
         .then((count) => count > 0);
     },
-    hasDistributionVersion(db: Db, schoolId: string, date: string) {
-      return db.blockchainProof
-        .count({
-          where: {
-            entityType: "MEAL_DISTRIBUTION",
-            schoolId,
-            subjectDate: new Date(`${date}T00:00:00.000Z`),
-          },
-        })
-        .then((count) => count > 0);
+    /** Newest proof of a school-day; each confirmed meal adds one version. */
+    latestDistributionVersion(db: Db, schoolId: string, date: string) {
+      return db.blockchainProof.findFirst({
+        where: {
+          entityType: "MEAL_DISTRIBUTION",
+          schoolId,
+          subjectDate: new Date(`${date}T00:00:00.000Z`),
+        },
+        select: { id: true, version: true, snapshot: true },
+        orderBy: { version: "desc" },
+      });
     },
     findSampleVersion(
       db: Db,

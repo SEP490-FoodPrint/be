@@ -72,6 +72,11 @@ export const copyClassesSchema = z
     message: "Niên khóa đích phải khác niên khóa nguồn",
     path: ["toAcademicYear"],
   });
+export const mealPortionLockQuerySchema = z.strictObject({
+  academicYear: academicYearSchema,
+});
+export const validateMealPortionLockQuery = (value: unknown) =>
+  parse(mealPortionLockQuerySchema, value);
 export function validateClassListQuery(value: unknown) {
   return parse(classListQuerySchema, value);
 }

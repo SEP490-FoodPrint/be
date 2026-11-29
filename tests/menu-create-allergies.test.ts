@@ -534,6 +534,8 @@ void test("dish category and meal classification persist through create/read/upd
       },
     },
     dishIngredientEntry: { deleteMany: () => Promise.resolve({ count: 1 }) },
+    // Món chưa nằm trong thực đơn đã gửi duyệt/đã duyệt nên không bị khóa sửa (BUG-2 mục 1).
+    menuDayDish: { findMany: () => Promise.resolve([]) },
     dish: {
       create: save,
       update: save,
