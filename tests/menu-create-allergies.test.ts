@@ -31,6 +31,85 @@ import {
 const id = (n: number) =>
   `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
 
+void test("batch save-and-submit enqueues once inside the school transaction; draft does not", async (t) => {
+  const f = gradeFixture(t);
+  completeGradeWeek(t, f);
+  const notices: string[][] = [];
+  const service = createMenuService(
+    undefined,
+    () => Promise.resolve(f.db),
+    () => "2026-11-02",
+    (tx, input) => {
+      assert.equal(tx, f.tx);
+      notices.push(input.menuIds);
+      return Promise.resolve(input.menuIds.length);
+    },
+  );
+  await service.saveGradeBatch(f.batch, f.principal);
+  assert.equal(notices.length, 0);
+  await service.saveGradeBatch({ ...f.batch, submit: true }, f.principal);
+  assert.deepEqual(notices, [[id(40), id(41)]]);
+});
+
+void test("single/group submits notify changed versions only and resubmit uses the same transaction", async (t) => {
+  const f = pendingRevision(t);
+  f.menu.grades = [];
+  f.menu.menuDays[0].menuDayDishes.push({
+    ...f.menu.menuDays[0].menuDayDishes[0],
+    mealType: "AFTERNOON",
+  });
+  for (let index = 1; index < 5; index++)
+    f.menu.menuDays.push({
+      ...structuredClone(f.menu.menuDays[0]),
+      id: id(80 + index),
+      menuDate: new Date(Date.UTC(2026, 10, 9 + index)),
+    });
+  f.input.days = f.menu.menuDays.map((day) => ({
+    ...structuredClone(f.input.days[0]),
+    menuDate: day.menuDate,
+  }));
+  const notices: { menuIds: string[]; resubmitted?: boolean }[] = [];
+  const service = createMenuService(
+    undefined,
+    () => Promise.resolve(f.db),
+    () => "2026-11-02",
+    (tx, input) => {
+      assert.equal(tx, f.tx);
+      if (input.menuIds.length) notices.push(input);
+      return Promise.resolve(input.menuIds.length);
+    },
+  );
+  await service.submit(f.menu.id, f.principal);
+  assert.equal(notices.length, 0);
+  f.menu.status = "DRAFT";
+  await service.submit(f.menu.id, f.principal);
+  assert.deepEqual(notices, [{ menuIds: [f.menu.id] }]);
+  await service.submitGroup({ menuIds: [f.menu.id] }, f.principal);
+  assert.equal(notices.length, 1);
+  f.menu.status = "REVISION_REQUIRED";
+  await service.submitGroup({ menuIds: [f.menu.id] }, f.principal);
+  assert.equal(notices.length, 2);
+  await service.reviseAndSubmit(f.menu.id, f.input, f.principal);
+  assert.deepEqual(notices.at(-1), { menuIds: [f.menu.id], resubmitted: true });
+});
+
+void test("outbox persistence failure rolls back the menu instead of leaving an unnotified submitted version", async (t) => {
+  const f = gradeFixture(t);
+  completeGradeWeek(t, f);
+  const service = createMenuService(
+    undefined,
+    () => Promise.resolve(f.db),
+    () => "2026-11-02",
+    () => Promise.reject(new Error("outbox unavailable")),
+  );
+  await assert.rejects(
+    service.saveGradeBatch({ ...f.batch, submit: true }, f.principal),
+    { statusCode: 503 },
+  );
+  assert.equal(f.counts().committedWrites, 0);
+  assert.equal(f.menu.status, "DRAFT");
+});
+
 void test("category operations are school-scoped and refuse deleting a referenced group", async (t) => {
   const f = fixture(t);
   let removed = 0;
