@@ -297,6 +297,47 @@ void test("SampleStorageService.delete guards against deleting storage unit cont
   });
 });
 
+void test("SampleStorageService.update is blocked until every sample in the unit is disposed", async () => {
+  let stored = 2;
+  let updated = 0;
+  const mockRepo: Partial<SampleStorageRepository> = {
+    findById: (id, schoolId) =>
+      Promise.resolve({
+        ...storedUnit({ id, schoolId, code: "TU-BUSY" }),
+        retainedSamples: [],
+      }),
+    findByCode: () => Promise.resolve(null),
+    countActiveStoredSamples: () => Promise.resolve(stored),
+    update: (id, data) => {
+      updated++;
+      return Promise.resolve(writeUnit(kitchenStaff.schoolId!, { ...data }));
+    },
+  };
+  const service = new SampleStorageService(mockRepo as SampleStorageRepository);
+  const input = {
+    code: undefined,
+    name: "Tủ đã sửa",
+    location: "Bếp",
+    temperatureRange: "2°C - 8°C",
+    capacity: 40,
+    compartmentCount: 3,
+    status: "ACTIVE" as const,
+  };
+
+  await assert.rejects(
+    () => service.update(kitchenStaff, "unit-busy-id", input),
+    {
+      statusCode: 409,
+      message: "Tủ còn 2 mẫu chưa hủy. Hủy hết mẫu rồi mới sửa tủ.",
+    },
+  );
+  assert.equal(updated, 0);
+
+  stored = 0;
+  await service.update(kitchenStaff, "unit-busy-id", input);
+  assert.equal(updated, 1);
+});
+
 void test("SampleStorage router handles HTTP CRUD endpoints with authentications", async () => {
   const dummyUnit = {
     id: "00000000-0000-4000-8000-000000000010",

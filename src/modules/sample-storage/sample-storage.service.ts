@@ -69,6 +69,7 @@ export class SampleStorageService {
           : null,
         capacity: u.capacity,
         currentUsage: effectiveUsage,
+        storedSamples: activeSamples,
         occupancyRate,
         compartmentCount: u.compartmentCount,
         status: u.status,
@@ -117,6 +118,7 @@ export class SampleStorageService {
         : null,
       capacity: unit.capacity,
       currentUsage: effectiveUsage,
+      storedSamples: activeSamples,
       occupancyRate,
       compartmentCount: unit.compartmentCount,
       status: unit.status,
@@ -160,6 +162,15 @@ export class SampleStorageService {
     const current = await this.repository.findById(id, schoolId);
     if (!current) {
       throw new HttpError(404, "Không tìm thấy tủ lưu mẫu cần cập nhật");
+    }
+
+    // Chỉ sửa tủ khi mọi mẫu trong tủ đã hủy (đủ 24 giờ).
+    const storedSamples = await this.repository.countActiveStoredSamples(id);
+    if (storedSamples > 0) {
+      throw new HttpError(
+        409,
+        `Tủ còn ${storedSamples} mẫu chưa hủy. Hủy hết mẫu rồi mới sửa tủ.`,
+      );
     }
 
     const code = input.code || current.code;
