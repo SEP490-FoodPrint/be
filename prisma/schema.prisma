@@ -1410,6 +1410,7 @@ model EmailOutbox {
   registrationId    String?             @map("registration_id") @db.Uuid
   complaintId       String?             @map("complaint_id") @db.Uuid
   complaintEvent    ComplaintEmailEvent? @map("complaint_event")
+  menuEventKey      String?             @unique(map: "uq_email_outbox_menu_event") @map("menu_event_key") @db.VarChar(255)
   recipientEmail    String              @map("recipient_email") @db.VarChar(254)
   subject           String              @db.VarChar(255)
   text              String              @db.Text

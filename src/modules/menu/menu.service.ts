@@ -30,6 +30,7 @@ import {
 } from "../../utils/authorization";
 
 import { getPrisma } from "../../utils/database";
+import { queueMenuSubmissions } from "../menu-notification/menu-notification.service";
 
 import { HttpError } from "../../utils/http-error";
 import { directUseWasteRate, grossFromNet } from "../../utils/waste-rate";
@@ -1262,6 +1263,7 @@ function gradeBatchWrite(
 function createMenuOperations(
   connect: () => Promise<PrismaClient>,
   today: () => string = schoolToday,
+  notifier: typeof queueMenuSubmissions | null = null,
 ) {
   async function owned(tx: Tx, id: string, schoolId: string) {
     const menu = await repository.ownedMenu(tx, id, schoolId);
@@ -1993,7 +1995,12 @@ function createMenuOperations(
     await repository.submitWeeklyMenu(
       tx,
       menu.id,
-      new Date(Math.max(Date.now(), (previousSubmittedAt?.getTime() ?? 0) + 1)),
+      new Date(
+        Math.max(
+          Date.now(),
+          ((previousSubmittedAt ?? menu.submittedAt)?.getTime() ?? 0) + 1,
+        ),
+      ),
     );
     return owned(tx, menu.id, schoolId);
   }
@@ -2005,6 +2012,7 @@ function createMenuOperations(
     input: MenuWrite,
     gradeBatch = false,
     validationCache = menuIngredientValidationCache(),
+    previousSubmittedByMenuId?: Map<string, Date>,
   ) {
     assertPermission(actor, "class_allergy.view");
     const calendarYears = await cachedAcademicYears(
@@ -2206,6 +2214,11 @@ function createMenuOperations(
         validationCache,
       );
 
+      if (existingWeekly.submittedAt)
+        previousSubmittedByMenuId?.set(
+          existingWeekly.id,
+          existingWeekly.submittedAt,
+        );
       await repository.resetForEditing(tx, existingWeekly.id);
       const saved = await owned(tx, existingWeekly.id, schoolId);
       return {
@@ -2284,6 +2297,7 @@ function createMenuOperations(
             validationCache.schoolGrades.set(grade.id, [grade]);
           }
           const savedMenus = [];
+          const previousSubmittedByMenuId = new Map<string, Date>();
           const allergyChecks: MenuGradeBatchResponseDTO["allergyChecks"] = [];
           for (const grade of [...grades].sort((a, b) =>
             a.id.localeCompare(b.id),
@@ -2301,6 +2315,7 @@ function createMenuOperations(
                 },
                 true,
                 validationCache,
+                previousSubmittedByMenuId,
               );
               savedMenus.push({ saved, grade });
               allergyChecks.push(
@@ -2326,7 +2341,13 @@ function createMenuOperations(
           const menus: MenuGradeBatchResponseDTO["menus"] = [];
           for (const { saved, grade } of savedMenus) {
             const menu = submitted
-              ? await submitReady(tx, saved, schoolId, null, validationCache)
+              ? await submitReady(
+                  tx,
+                  saved,
+                  schoolId,
+                  previousSubmittedByMenuId.get(saved.id) ?? null,
+                  validationCache,
+                )
               : saved;
             menus.push({
               id: menu.id,
@@ -2335,6 +2356,11 @@ function createMenuOperations(
               status: menu.status,
             });
           }
+          if (submitted && notifier)
+            await notifier(tx, {
+              menuIds: menus.map((menu) => menu.id),
+              ...(previousSubmittedByMenuId.size ? { resubmitted: true } : {}),
+            });
           return { menus, submitted, hasUnresolvedAllergies, allergyChecks };
         },
       );
@@ -2361,17 +2387,20 @@ function createMenuOperations(
             menus.push(menu);
           }
           const result = [];
+          const changedIds: string[] = [];
           for (const menu of menus) {
             const saved =
               menu.status === "PENDING_APPROVAL"
                 ? menu
                 : await submitReady(tx, menu, schoolId);
+            if (menu.status !== "PENDING_APPROVAL") changedIds.push(saved.id);
             result.push({
               id: saved.id,
               gradeIds: saved.grades.map((row) => row.gradeId),
               status: saved.status,
             });
           }
+          if (notifier) await notifier(tx, { menuIds: changedIds });
           return { menus: result };
         },
       );
@@ -2459,6 +2488,8 @@ function createMenuOperations(
             schoolId,
             previousSubmittedAt,
           );
+          if (notifier)
+            await notifier(tx, { menuIds: [id], resubmitted: true });
           return {
             ...submitted,
             ...(await reviewMenuAllergies(tx, submitted.menuDays, schoolId)),
@@ -2514,7 +2545,9 @@ function createMenuOperations(
               "Thực đơn không thể gửi duyệt ở trạng thái này",
             );
 
-          return submitReady(tx, menu, schoolId);
+          const submitted = await submitReady(tx, menu, schoolId);
+          if (notifier) await notifier(tx, { menuIds: [id] });
+          return submitted;
         },
       );
     },
@@ -2839,12 +2872,15 @@ export function createMenuService(
   connect: () => Promise<PrismaClient> = getPrisma,
   /** Ngày hôm nay (YYYY-MM-DD, giờ Việt Nam); tiêm vào để test cố định ngày. */
   today: () => string = schoolToday,
+  notifier: typeof queueMenuSubmissions | null = connect === getPrisma
+    ? queueMenuSubmissions
+    : null,
 ) {
   const summaryRepository = createMenuSummaryRepository(read);
   return {
     ...createIngredientOperations(connect),
 
-    ...createMenuOperations(connect, today),
+    ...createMenuOperations(connect, today, notifier),
 
     async getAll(
       query: MenuListQuery,

@@ -11,6 +11,7 @@ import { ROLES } from "../src/constants/roles";
 import {
   createMenuApprovalService,
   type MenuApprovalService,
+  type MenuDecisionNotifier,
 } from "../src/modules/menu-approval/menu-approval.service";
 import type {
   ApprovalDecisionRow,
@@ -96,6 +97,7 @@ function decisionHarness(options?: {
   actor?: AuthPrincipal;
   week?: ApprovalDecisionRow;
   years?: Awaited<ReturnType<MenuApprovalRepository["academicYears"]>>;
+  notifier?: MenuDecisionNotifier;
 }) {
   const actor = options?.actor ?? board;
   const writes = {
@@ -133,8 +135,30 @@ function decisionHarness(options?: {
       return Promise.resolve();
     },
   };
-  return { writes, service: createMenuApprovalService(repository) };
+  return {
+    writes,
+    service: createMenuApprovalService(repository, options?.notifier),
+  };
 }
+
+void test("approval persists its email in the decision transaction before returning", async () => {
+  let notifications = 0;
+  const { service, writes } = decisionHarness({
+    notifier: (_id, decision, dependencies) => {
+      assert.ok(dependencies?.db);
+      assert.equal(writes.weeks.length, 1);
+      assert.equal(decision.status, "APPROVED");
+      notifications++;
+      return Promise.resolve(1);
+    },
+  });
+  await service.decide(
+    menuId,
+    validateMenuApprovalDecision({ decision: "APPROVED" }),
+    board,
+  );
+  assert.equal(notifications, 1);
+});
 
 void test("decision validation rejects menuDayId and requires revision feedback", () => {
   assert.throws(
