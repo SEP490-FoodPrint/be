@@ -575,6 +575,12 @@ function editFixture(
     storage,
     proofEvents,
     writes: () => writes,
+    // Service thật (không bọc readSubmission) để gắn vào controller HTTP trong các test UTCID.
+    onboarding: createOnboardingService(
+      () => Promise.resolve(db),
+      storage,
+      proofs,
+    ),
     service: {
       ...createOnboardingService(() => Promise.resolve(db), storage, proofs),
       submit(
@@ -1055,10 +1061,38 @@ void test("submission requires an active ward, stores it in the profile and retu
 });
 
 // ---------------------------------------------------------------------------
-// Unit test cho OnboardingService.submit theo ma trận UTCID (Condition/Confirm/Result).
+// Unit test cho luồng nộp hồ sơ đăng ký theo ma trận UTCID (Condition/Confirm/Result).
+// Mỗi UTC gửi một request HTTP thật tới `createOnboardingController(service).submit`
+// gắn trên app Express tối giản + `globalErrorHandler`, nên lỗi được quan sát dưới dạng
+// response HTTP trả về (không phải exception). Service dùng DB/storage/proof giả của
+// `editFixture`; không gọi mạng ngoài, không cần PostgreSQL/Redis.
 // Precondition chung: tài khoản UNVERIFIED chưa thuộc tổ chức, phường/xã đang hoạt động
 // được chọn mặc định; `editFixture(null)` = chưa có hồ sơ (nộp lần đầu).
 // ---------------------------------------------------------------------------
+import type { TestContext } from "node:test";
+
+type SubmitEnvelope = {
+  success: boolean;
+  statusCode: number;
+  message: string;
+  data?: {
+    id: string;
+    registrationID: string;
+    requestType: string;
+    status: string;
+    accountStatus: string;
+    rejectionReason: string | null;
+    profileData: {
+      name: string;
+      email: string | null;
+      certifications?: unknown[];
+    };
+  };
+  error?: { fields: { field: string; message: string }[] };
+};
+const SUBMITTED = "Đã gửi hồ sơ; tài khoản chờ System Admin duyệt";
+const INVALID_INPUT = "Thông tin chưa đúng. Kiểm tra lại.";
+
 const supplierBody = (extra: Record<string, unknown> = {}) => ({
   name: "Công ty Thực phẩm ABC",
   email: "lienhe@abc.vn",
@@ -1071,212 +1105,344 @@ const certificate = (no: string) => ({
   issuedDate: "2026-01-01",
   expiryDate: "2027-01-01",
 });
-const validationError = (field: string, message?: string) => (error: unknown) =>
-  error instanceof RequestValidationError &&
-  error.fields.some(
-    (issue) =>
-      issue.field === field &&
-      (message === undefined || issue.message === message),
-  );
-const httpError = (statusCode: number, message: string) => (error: unknown) =>
-  error instanceof HttpError &&
-  error.statusCode === statusCode &&
-  error.message === message;
 
-void test("UTCID01 [N] submit: nhà cung cấp nộp lần đầu hợp lệ → PENDING, cấp mã FP-RG, gửi 1 email", async () => {
+/** POST JSON tới controller nộp hồ sơ; mặc định chọn phường/xã đang hoạt động. */
+async function submitHttp(
+  context: TestContext,
+  fixture: ReturnType<typeof editFixture>,
+  body: Record<string, unknown>,
+  actor: SessionUser = fixture.user,
+) {
+  context.mock.method(console, "error", () => undefined);
+  const app = express();
+  app.use(express.json());
+  app.use((req, _res, next) => {
+    req.sessionUser = actor;
+    next();
+  });
+  app.post(
+    "/",
+    onboardingUpload,
+    createOnboardingController(fixture.onboarding).submit,
+  );
+  app.use(globalErrorHandler);
+  const http = await startHttp(app);
+  context.after(() => http.close());
+  const response = await http.request("/", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ locationId: fixture.wardId, ...body }),
+  });
+  return { status: response.status, body: response.body as SubmitEnvelope };
+}
+function expectCreated(response: Awaited<ReturnType<typeof submitHttp>>) {
+  assert.equal(response.status, 201);
+  assert.equal(response.body.success, true);
+  assert.equal(response.body.statusCode, 201);
+  assert.equal(response.body.message, SUBMITTED);
+  assert(response.body.data);
+  return response.body.data;
+}
+function expectFieldError(
+  response: Awaited<ReturnType<typeof submitHttp>>,
+  field: string,
+  message: string,
+) {
+  assert.equal(response.status, 400);
+  assert.equal(response.body.success, false);
+  assert.equal(response.body.statusCode, 400);
+  assert.equal(response.body.message, INVALID_INPUT);
+  assert.equal(response.body.data, undefined);
+  assert.deepEqual(response.body.error?.fields, [{ field, message }]);
+}
+function expectBusinessError(
+  response: Awaited<ReturnType<typeof submitHttp>>,
+  statusCode: number,
+  message: string,
+) {
+  assert.equal(response.status, statusCode);
+  assert.equal(response.body.success, false);
+  assert.equal(response.body.statusCode, statusCode);
+  assert.equal(response.body.message, message);
+  assert.equal(response.body.data, undefined);
+  assert.equal(response.body.error, undefined);
+}
+
+void test("UTCID01 [N] submit: nhà cung cấp nộp lần đầu hợp lệ → 201 PENDING, cấp mã FP-RG, gửi 1 email", async (context) => {
   const fixture = editFixture(null);
-  const result = await fixture.service.submit(fixture.user, supplierBody());
-  assert.equal(result.requestType, "SUPPLIER");
-  assert.equal(result.status, "PENDING");
-  assert.equal(result.accountStatus, "UNVERIFIED");
-  assert.match(result.registrationID, /^FP-RG-[0-9]{5}$/);
-  assert.equal(result.profileData.email, "lienhe@abc.vn");
+  const data = expectCreated(
+    await submitHttp(context, fixture, supplierBody()),
+  );
+  assert.equal(data.requestType, "SUPPLIER");
+  assert.equal(data.status, "PENDING");
+  assert.equal(data.accountStatus, "UNVERIFIED");
+  assert.match(data.registrationID, /^FP-RG-[0-9]{5}$/);
+  assert.equal(data.profileData.email, "lienhe@abc.vn");
   assert.equal(fixture.notifications.length, 1);
   assert.equal(fixture.writes(), 1);
 });
 
-void test("UTCID02 [N] submit: trường học nộp lần đầu hợp lệ → PENDING, requestType SCHOOL", async () => {
+void test("UTCID02 [N] submit: trường học nộp lần đầu hợp lệ → 201 PENDING, requestType SCHOOL", async (context) => {
   const fixture = editFixture(null);
   fixture.user.orgType = "SCHOOL";
   fixture.user.role = "SCHOOL_ADMINISTRATION";
   fixture.row.requestType = "SCHOOL";
-  const result = await fixture.service.submit(fixture.user, {
-    name: "Trường Tiểu học A",
-    code: "TH-A",
-  });
-  assert.equal(result.requestType, "SCHOOL");
-  assert.equal(result.status, "PENDING");
+  const data = expectCreated(
+    await submitHttp(context, fixture, {
+      name: "Trường Tiểu học A",
+      code: "TH-A",
+    }),
+  );
+  assert.equal(data.requestType, "SCHOOL");
+  assert.equal(data.status, "PENDING");
   assert.equal(fixture.notifications.length, 1);
 });
 
-void test("UTCID03 [N] submit: nhà cung cấp kèm 1 chứng nhận hợp lệ → lưu chứng nhận", async () => {
+void test("UTCID03 [N] submit: nhà cung cấp kèm 1 chứng nhận hợp lệ → 201, lưu chứng nhận", async (context) => {
   const fixture = editFixture(null);
-  const result = await fixture.service.submit(
-    fixture.user,
-    supplierBody({ certifications: [certificate("VS-001")] }),
-  );
-  assert.equal(result.status, "PENDING");
-  assert.deepEqual(
-    (result.profileData as { certifications: unknown[] }).certifications,
-    [certificate("VS-001")],
-  );
-});
-
-void test("UTCID04 [B] submit: tên dài đúng 255 ký tự → hợp lệ", async () => {
-  const fixture = editFixture(null);
-  const name = "A".repeat(255);
-  const result = await fixture.service.submit(
-    fixture.user,
-    supplierBody({ name }),
-  );
-  assert.equal(result.profileData.name, name);
-});
-
-void test("UTCID05 [B] submit: tên dài 256 ký tự → lỗi 'Trường chỉ nhận tối đa 255 ký tự'", async () => {
-  const fixture = editFixture(null);
-  await assert.rejects(
-    async () =>
-      fixture.service.submit(
-        fixture.user,
-        supplierBody({ name: "A".repeat(256) }),
-      ),
-    validationError("name", "Trường chỉ nhận tối đa 255 ký tự"),
-  );
-  assert.equal(fixture.writes(), 0);
-});
-
-void test("UTCID06 [A] submit: tên chỉ có khoảng trắng → lỗi 'Trường không được để trống'", async () => {
-  const fixture = editFixture(null);
-  await assert.rejects(
-    async () =>
-      fixture.service.submit(fixture.user, supplierBody({ name: "   " })),
-    validationError("name", "Trường không được để trống"),
-  );
-  assert.equal(fixture.writes(), 0);
-});
-
-void test("UTCID07 [A] submit: không chọn phường/xã → lỗi 'Vui lòng chọn phường/xã'", async () => {
-  const fixture = editFixture(null);
-  await assert.rejects(
-    async () =>
-      fixture.service.submit(fixture.user, supplierBody({ locationId: null })),
-    validationError("locationId", "Vui lòng chọn phường/xã"),
-  );
-  assert.equal(fixture.writes(), 0);
-});
-
-void test("UTCID08 [A] submit: phường/xã đã ngừng hoạt động → lỗi 'Địa bàn phải là phường/xã đang hoạt động'", async () => {
-  const fixture = editFixture(null);
-  await assert.rejects(
-    async () =>
-      fixture.service.submit(
-        fixture.user,
-        supplierBody({ locationId: fixture.inactiveWardId }),
-      ),
-    validationError("locationId", "Địa bàn phải là phường/xã đang hoạt động"),
-  );
-  assert.equal(fixture.writes(), 0);
-});
-
-void test("UTCID09 [A] submit: email sai định dạng → lỗi 'Email liên hệ không hợp lệ'", async () => {
-  const fixture = editFixture(null);
-  await assert.rejects(
-    async () =>
-      fixture.service.submit(fixture.user, supplierBody({ email: "abc" })),
-    validationError("email", "Email liên hệ không hợp lệ"),
-  );
-});
-
-void test("UTCID10 [A] submit: trùng số chứng nhận → lỗi 'Số chứng nhận không được trùng trong hồ sơ'", async () => {
-  const fixture = editFixture(null);
-  await assert.rejects(
-    async () =>
-      fixture.service.submit(
-        fixture.user,
-        supplierBody({
-          certifications: [certificate("VS-001"), certificate("VS-001")],
-        }),
-      ),
-    validationError(
-      "certifications.1.certificateNo",
-      "Số chứng nhận không được trùng trong hồ sơ",
+  const data = expectCreated(
+    await submitHttp(
+      context,
+      fixture,
+      supplierBody({ certifications: [certificate("VS-001")] }),
     ),
   );
+  assert.equal(data.status, "PENDING");
+  assert.deepEqual(data.profileData.certifications, [certificate("VS-001")]);
 });
 
-void test("UTCID11 [B] submit: đúng 20 chứng nhận (tối đa) → hợp lệ", async () => {
+void test("UTCID04 [B] submit: tên dài đúng 255 ký tự → 201 hợp lệ", async (context) => {
+  const fixture = editFixture(null);
+  const name = "A".repeat(255);
+  const data = expectCreated(
+    await submitHttp(context, fixture, supplierBody({ name })),
+  );
+  assert.equal(data.profileData.name, name);
+});
+
+void test("UTCID05 [B] submit: tên dài 256 ký tự → 400 'Trường chỉ nhận tối đa 255 ký tự'", async (context) => {
+  const fixture = editFixture(null);
+  expectFieldError(
+    await submitHttp(context, fixture, supplierBody({ name: "A".repeat(256) })),
+    "name",
+    "Trường chỉ nhận tối đa 255 ký tự",
+  );
+  assert.equal(fixture.writes(), 0);
+});
+
+void test("UTCID06 [A] submit: tên chỉ có khoảng trắng → 400 'Trường không được để trống'", async (context) => {
+  const fixture = editFixture(null);
+  expectFieldError(
+    await submitHttp(context, fixture, supplierBody({ name: "   " })),
+    "name",
+    "Trường không được để trống",
+  );
+  assert.equal(fixture.writes(), 0);
+});
+
+void test("UTCID07 [A] submit: không chọn phường/xã → 400 'Vui lòng chọn phường/xã'", async (context) => {
+  const fixture = editFixture(null);
+  expectFieldError(
+    await submitHttp(context, fixture, supplierBody({ locationId: null })),
+    "locationId",
+    "Vui lòng chọn phường/xã",
+  );
+  assert.equal(fixture.writes(), 0);
+});
+
+void test("UTCID08 [A] submit: phường/xã đã ngừng hoạt động → 400 'Địa bàn phải là phường/xã đang hoạt động'", async (context) => {
+  const fixture = editFixture(null);
+  expectFieldError(
+    await submitHttp(
+      context,
+      fixture,
+      supplierBody({ locationId: fixture.inactiveWardId }),
+    ),
+    "locationId",
+    "Địa bàn phải là phường/xã đang hoạt động",
+  );
+  assert.equal(fixture.writes(), 0);
+});
+
+void test("UTCID09 [A] submit: email sai định dạng → 400 'Email liên hệ không hợp lệ'", async (context) => {
+  const fixture = editFixture(null);
+  expectFieldError(
+    await submitHttp(context, fixture, supplierBody({ email: "abc" })),
+    "email",
+    "Email liên hệ không hợp lệ",
+  );
+  assert.equal(fixture.writes(), 0);
+});
+
+void test("UTCID10 [A] submit: trùng số chứng nhận → 400 'Số chứng nhận không được trùng trong hồ sơ'", async (context) => {
+  const fixture = editFixture(null);
+  expectFieldError(
+    await submitHttp(
+      context,
+      fixture,
+      supplierBody({
+        certifications: [certificate("VS-001"), certificate("VS-001")],
+      }),
+    ),
+    "certifications.1.certificateNo",
+    "Số chứng nhận không được trùng trong hồ sơ",
+  );
+  assert.equal(fixture.writes(), 0);
+});
+
+void test("UTCID11 [B] submit: đúng 20 chứng nhận (tối đa) → 201 hợp lệ", async (context) => {
   const fixture = editFixture(null);
   const certifications = Array.from({ length: 20 }, (_, index) =>
     certificate(`VS-${index}`),
   );
-  const result = await fixture.service.submit(
-    fixture.user,
-    supplierBody({ certifications }),
+  const data = expectCreated(
+    await submitHttp(context, fixture, supplierBody({ certifications })),
   );
-  assert.equal(
-    (result.profileData as { certifications: unknown[] }).certifications.length,
-    20,
-  );
+  assert.equal(data.profileData.certifications?.length, 20);
 });
 
-void test("UTCID12 [B] submit: 21 chứng nhận → lỗi 'Chứng nhận chỉ nhận tối đa 20 mục'", async () => {
+void test("UTCID12 [B] submit: 21 chứng nhận → 400 'Chứng nhận chỉ nhận tối đa 20 mục'", async (context) => {
   const fixture = editFixture(null);
   const certifications = Array.from({ length: 21 }, (_, index) =>
     certificate(`VS-${index}`),
   );
-  await assert.rejects(
-    async () =>
-      fixture.service.submit(fixture.user, supplierBody({ certifications })),
-    validationError("certifications", "Chứng nhận chỉ nhận tối đa 20 mục"),
-  );
-});
-
-void test("UTCID13 [A] submit: tài khoản đã ACTIVE (không phải UNVERIFIED) → 403", async () => {
-  const fixture = editFixture(null);
-  await assert.rejects(
-    async () =>
-      fixture.service.submit(
-        // Ép kiểu có chủ đích: mô phỏng tài khoản đã kích hoạt gọi nhầm luồng nộp hồ sơ.
-        { ...fixture.user, status: "ACTIVE" } as unknown as SessionUser,
-        supplierBody(),
-      ),
-    httpError(403, "Chỉ tài khoản chưa xác minh được nộp hồ sơ."),
+  expectFieldError(
+    await submitHttp(context, fixture, supplierBody({ certifications })),
+    "certifications",
+    "Chứng nhận chỉ nhận tối đa 20 mục",
   );
   assert.equal(fixture.writes(), 0);
 });
 
-void test("UTCID14 [A] submit: tài khoản đã thuộc một tổ chức → 409", async () => {
+void test("UTCID13 [A] submit: tài khoản đã ACTIVE (không phải UNVERIFIED) → 403", async (context) => {
   const fixture = editFixture(null);
-  await assert.rejects(
-    async () =>
-      fixture.service.submit(
-        { ...fixture.user, supplierId: randomUUID() },
-        supplierBody(),
-      ),
-    httpError(409, "Tài khoản đã thuộc một tổ chức."),
+  expectBusinessError(
+    await submitHttp(
+      context,
+      fixture,
+      supplierBody(),
+      // Ép kiểu có chủ đích: mô phỏng tài khoản đã kích hoạt gọi nhầm luồng nộp hồ sơ.
+      { ...fixture.user, status: "ACTIVE" } as unknown as SessionUser,
+    ),
+    403,
+    "Chỉ tài khoản chưa xác minh được nộp hồ sơ.",
   );
   assert.equal(fixture.writes(), 0);
 });
 
-void test("UTCID15 [A] submit: đã có hồ sơ PENDING nhưng không gửi expectedUpdatedAt → 409", async () => {
+void test("UTCID14 [A] submit: tài khoản đã thuộc một tổ chức → 409", async (context) => {
+  const fixture = editFixture(null);
+  expectBusinessError(
+    await submitHttp(context, fixture, supplierBody(), {
+      ...fixture.user,
+      supplierId: randomUUID(),
+    }),
+    409,
+    "Tài khoản đã thuộc một tổ chức.",
+  );
+  assert.equal(fixture.writes(), 0);
+});
+
+void test("UTCID15 [A] submit: đã có hồ sơ PENDING nhưng không gửi expectedUpdatedAt → 409", async (context) => {
   const fixture = editFixture("PENDING");
-  await assert.rejects(
-    async () => fixture.service.submit(fixture.user, supplierBody()),
-    httpError(409, "Hồ sơ đã thay đổi; tải lại trước khi chỉnh sửa"),
+  expectBusinessError(
+    await submitHttp(context, fixture, supplierBody()),
+    409,
+    "Hồ sơ đã thay đổi; tải lại trước khi chỉnh sửa",
   );
   assert.equal(fixture.writes(), 0);
   assert.equal(fixture.notifications.length, 0);
 });
 
-void test("UTCID16 [A] submit: hồ sơ đã APPROVED → 409 không được chỉnh sửa", async () => {
+void test("UTCID16 [A] submit: hồ sơ đã APPROVED → 409 không được chỉnh sửa", async (context) => {
   const fixture = editFixture("APPROVED");
-  await assert.rejects(
-    async () =>
-      fixture.service.submit(fixture.user, {
-        ...supplierBody(),
-        expectedUpdatedAt: fixture.row.updatedAt.toISOString(),
+  expectBusinessError(
+    await submitHttp(
+      context,
+      fixture,
+      supplierBody({ expectedUpdatedAt: fixture.row.updatedAt.toISOString() }),
+    ),
+    409,
+    "Hồ sơ đã được duyệt và không còn được chỉnh sửa",
+  );
+  assert.equal(fixture.writes(), 0);
+});
+
+void test("UTCID17 [N] submit: hồ sơ REJECTED nộp lại hợp lệ → 201 về PENDING, giữ mã hồ sơ, gửi lại 1 email", async (context) => {
+  const fixture = editFixture("REJECTED");
+  const data = expectCreated(
+    await submitHttp(context, fixture, supplierBody()),
+  );
+  assert.equal(data.id, fixture.row.id);
+  assert.equal(data.registrationID, fixture.row.code);
+  assert.equal(data.status, "PENDING");
+  assert.equal(data.rejectionReason, null);
+  assert.equal(fixture.writes(), 1);
+  assert.equal(fixture.notifications.length, 1);
+  assert.equal(fixture.notifications[0]?.registrationId, fixture.row.id);
+});
+
+void test("UTCID18 [N] submit: hồ sơ PENDING sửa với expectedUpdatedAt đúng → 201 vẫn PENDING, không gửi email mới", async (context) => {
+  const fixture = editFixture("PENDING");
+  const data = expectCreated(
+    await submitHttp(
+      context,
+      fixture,
+      supplierBody({ expectedUpdatedAt: fixture.row.updatedAt.toISOString() }),
+    ),
+  );
+  assert.equal(data.id, fixture.row.id);
+  assert.equal(data.registrationID, fixture.row.code);
+  assert.equal(data.status, "PENDING");
+  assert.equal(data.profileData.name, "Công ty Thực phẩm ABC");
+  assert.equal(fixture.writes(), 1);
+  assert.equal(fixture.notifications.length, 0);
+});
+
+void test("UTCID19 [A] submit: hồ sơ PENDING với expectedUpdatedAt cũ hơn bản hiện tại → 409", async (context) => {
+  const fixture = editFixture("PENDING");
+  const stale = new Date(fixture.row.updatedAt.getTime() - 60_000);
+  expectBusinessError(
+    await submitHttp(
+      context,
+      fixture,
+      supplierBody({ expectedUpdatedAt: stale.toISOString() }),
+    ),
+    409,
+    "Hồ sơ đã thay đổi; tải lại trước khi chỉnh sửa",
+  );
+  assert.equal(fixture.writes(), 0);
+  assert.equal(fixture.notifications.length, 0);
+});
+
+void test("UTCID20 [A] submit: chứng nhận có expiryDate trước issuedDate → 400 'Ngày hết hạn phải bằng hoặc sau ngày cấp'", async (context) => {
+  const fixture = editFixture(null);
+  expectFieldError(
+    await submitHttp(
+      context,
+      fixture,
+      supplierBody({
+        certifications: [
+          {
+            ...certificate("VS-001"),
+            issuedDate: "2026-06-01",
+            expiryDate: "2026-05-31",
+          },
+        ],
       }),
-    httpError(409, "Hồ sơ đã được duyệt và không còn được chỉnh sửa"),
+    ),
+    "certifications.0.expiryDate",
+    "Ngày hết hạn phải bằng hoặc sau ngày cấp",
+  );
+  assert.equal(fixture.writes(), 0);
+});
+
+void test("UTCID21 [A] submit: body có trường lạ → 400 'Thông tin không hợp lệ'", async (context) => {
+  const fixture = editFixture(null);
+  expectFieldError(
+    await submitHttp(context, fixture, supplierBody({ website: "abc.vn" })),
+    "website",
+    "Thông tin không hợp lệ",
   );
   assert.equal(fixture.writes(), 0);
 });
