@@ -3,6 +3,7 @@ import { cloudinaryUpload } from "../../utils/cloudinary-upload";
 import type { ImageAsset } from "../../utils/cloudinary-upload.types";
 import type { Prisma } from "../../generated/prisma/client";
 import type { AuthPrincipal } from "../../types/auth";
+import { assertSupplierIngredientUnlocked } from "../supply-round/pipeline-lock";
 import {
   listScopes,
   ingredientManagementScope,
@@ -256,6 +257,12 @@ export function createIngredientService(
           value.trim().normalize("NFC").toLowerCase() ===
             previous.defaultUnit.trim().normalize("NFC").toLowerCase(),
         );
+        if (unit.symbol !== previous.defaultUnit)
+          await assertSupplierIngredientUnlocked(
+            tx,
+            previous.id,
+            "defaultUnit",
+          );
         await checkCategory(input.categoryId, tx);
         return dto(
           found(
@@ -278,6 +285,8 @@ export function createIngredientService(
         await repo.lockTarget(access, params.ingredientId, tx);
         const current = found(await repo.find(access, params.ingredientId, tx));
         if (current.status === input.status) return dto(current);
+        if (input.status === "INACTIVE")
+          await assertSupplierIngredientUnlocked(tx, current.id, "status");
         return dto(
           found(
             await repo.changeStatus(

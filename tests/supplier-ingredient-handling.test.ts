@@ -14,6 +14,7 @@ import {
 } from "../src/modules/supplier-onboarding/supplier-onboarding.validation";
 import type { AuthPrincipal } from "../src/types/auth";
 import { HttpError } from "../src/utils/http-error";
+import { formatDateDMY, vietnamToday } from "../src/utils/date-time";
 import { RequestValidationError } from "../src/utils/request-validation";
 import { testStaff } from "./helpers/authorization";
 
@@ -31,7 +32,6 @@ const supplierId = uuid(100);
 const rice = uuid(201);
 const salt = uuid(202);
 const fish = uuid(203);
-const tx = {} as Prisma.TransactionClient;
 const manager: AuthPrincipal = {
   ...testStaff,
   role: "SCHOOL_MANAGEMENT_BOARD",
@@ -43,6 +43,8 @@ function fakeRepository(options: {
   entries?: Entry[];
   scope?: { ingredientId: string; name: string }[];
   pending?: string[];
+  orderDay?: Date;
+  served?: boolean;
 }) {
   const entries = [...(options.entries ?? [])];
   const events: { action: string; reason: string }[] = [];
@@ -98,12 +100,6 @@ function fakeRepository(options: {
           },
         })),
       ),
-    pendingDeliveries: (_tx: unknown, _school: string, ids: string[]) => {
-      pendingQueries.push(ids);
-      return Promise.resolve(
-        (options.pending ?? []).map((deliveryNo) => ({ deliveryNo })),
-      );
-    },
     createEvent: (
       _tx: unknown,
       data: { action: string; reason: string; relationshipId: string },
@@ -113,10 +109,71 @@ function fakeRepository(options: {
       return Promise.resolve({ id: "event" });
     },
   } as unknown as typeof ingredientHandlingRepository;
-  return { repository, entries, events, created, pendingQueries };
+  const tx = {
+    supplyRequest: {
+      findMany: (args: Prisma.SupplyRequestFindManyArgs) => {
+        assert.deepEqual(args.where?.status, { notIn: ["DRAFT", "CANCELLED"] });
+        assert.equal(args.where?.schoolId, schoolId);
+        if (options.orderDay)
+          assert.deepEqual(
+            args.where?.supplyRequestItems?.some?.IngredientEntry,
+            {
+              ingredientId: { in: [rice] },
+            },
+          );
+        return Promise.resolve(
+          options.orderDay
+            ? [{ schoolId, requestedDeliveryDate: options.orderDay }]
+            : [],
+        );
+      },
+    },
+    menuDay: {
+      findMany: () =>
+        Promise.resolve([
+          {
+            WeeklyMenu: { isSchoolWide: true, grades: [] },
+            menuDayDishes: [{ mealType: "LUNCH" }],
+          },
+        ]),
+    },
+    class: {
+      findMany: () =>
+        Promise.resolve([
+          {
+            gradeId: null,
+            dailyMealPortions: [
+              {
+                mealType: "LUNCH",
+                status: "FINALIZED",
+                totalPortions: 30,
+                MealAllocation: {
+                  status: options.served ? "FINALIZED" : "PLANNED",
+                },
+              },
+            ],
+          },
+        ]),
+    },
+    delivery: {
+      findMany: (args: Prisma.DeliveryFindManyArgs) => {
+        assert.equal(args.where?.schoolId, schoolId);
+        const filter = args.where?.deliveryItems?.some?.ingredientId;
+        assert(typeof filter === "object" && Array.isArray(filter.in));
+        pendingQueries.push(filter.in);
+        return Promise.resolve(
+          (options.pending ?? []).map((deliveryNo) => ({
+            deliveryNo,
+            createdAt: new Date("2026-11-29T01:00:00Z"),
+          })),
+        );
+      },
+    },
+  } as unknown as Prisma.TransactionClient;
+  return { repository, tx, entries, events, created, pendingQueries };
 }
 
-function service(repository: typeof ingredientHandlingRepository) {
+function service({ repository, tx }: ReturnType<typeof fakeRepository>) {
   let writes = 0;
   const handling = createIngredientHandlingService({
     repository,
@@ -193,7 +250,7 @@ void test("activation creates missing entries and updates existing ones without 
     ],
   });
   const changes = await syncIngredientEntries(
-    tx,
+    fake.tx,
     schoolId,
     manager.id,
     [
@@ -218,7 +275,7 @@ void test("activation creates missing entries and updates existing ones without 
   assert.equal(changes.length, 2);
 
   const again = await syncIngredientEntries(
-    tx,
+    fake.tx,
     schoolId,
     manager.id,
     [{ ingredientId: rice, handlingType: "DRY_STOCK" }],
@@ -230,7 +287,7 @@ void test("activation creates missing entries and updates existing ones without 
 
 void test("handling update is limited to contract managers", async () => {
   const fake = fakeRepository({ scope: [{ ingredientId: rice, name: "Gạo" }] });
-  const handling = service(fake.repository);
+  const handling = service(fake);
   for (const actor of [
     { ...manager, permissions: [] },
     { ...manager, role: "SCHOOL_KITCHEN_STAFF" },
@@ -260,7 +317,7 @@ void test("handling update rejects ingredients outside the active contract", asy
     ],
   });
   await assert.rejects(
-    service(fake.repository).updateIngredientHandling(
+    service(fake).updateIngredientHandling(
       manager,
       { supplierId },
       {
@@ -290,7 +347,7 @@ void test("handling update is blocked while an arrived or pending delivery carri
     pending: ["DLV-001"],
   });
   await assert.rejects(
-    service(fake.repository).updateIngredientHandling(
+    service(fake).updateIngredientHandling(
       manager,
       { supplierId },
       { items: [{ ingredientId: rice, handlingType: "DIRECT_USE" }] },
@@ -335,7 +392,7 @@ void test("handling update saves once, writes one event and reclassifies upcomin
   };
   assert.equal(isDryDelivery(upcoming), true);
 
-  const handling = service(fake.repository);
+  const handling = service(fake);
   const result = await handling.updateIngredientHandling(
     manager,
     { supplierId },
@@ -367,3 +424,53 @@ void test("handling update saves once, writes one event and reclassifies upcomin
   assert.deepEqual(unchanged.changes, []);
   assert.equal(fake.events.length, 1);
 });
+
+for (const served of [false, true]) {
+  void test(`T01 A4: đơn đã đặt, bàn giao xong = ${served}`, async () => {
+    const orderDay = vietnamToday();
+    const fake = fakeRepository({
+      orderDay,
+      served,
+      scope: [{ ingredientId: rice, name: "Gạo" }],
+      entries: [
+        {
+          id: "entry-rice",
+          ingredientId: rice,
+          handlingType: "DRY_STOCK",
+          status: "ACTIVE",
+        },
+      ],
+    });
+    const update = () =>
+      service(fake).updateIngredientHandling(
+        manager,
+        { supplierId },
+        {
+          items: [{ ingredientId: rice, handlingType: "DIRECT_USE" }],
+        },
+      );
+    if (served) {
+      assert.equal((await update()).changes[0].to, "DIRECT_USE");
+      assert.equal(fake.events.length, 1);
+    } else {
+      const locked = (error: unknown) =>
+        error instanceof HttpError &&
+        error.statusCode === 409 &&
+        error.message.includes(formatDateDMY(orderDay));
+      await assert.rejects(update, locked);
+      // activateContract calls the same synchronization inside its write transaction.
+      await assert.rejects(
+        syncIngredientEntries(
+          fake.tx,
+          schoolId,
+          manager.id,
+          [{ ingredientId: rice, handlingType: "DIRECT_USE" }],
+          fake.repository,
+        ),
+        locked,
+      );
+      assert.equal(fake.entries[0].handlingType, "DRY_STOCK");
+      assert.deepEqual(fake.events, []);
+    }
+  });
+}
