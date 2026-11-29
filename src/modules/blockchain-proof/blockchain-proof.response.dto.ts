@@ -39,6 +39,18 @@ export interface BlockchainProofVersionResponseDTO {
   documents?: RegistrationDocumentCheckDTO[];
 }
 
+/**
+ * Lock state of a record in detail views (specs/sealed-record-lock). `sealed` follows the
+ * business milestone; the transaction fields are null when anchoring was off or no proof exists.
+ */
+export interface SealViewDTO {
+  sealed: boolean;
+  sealedAt: string | null;
+  transactionStatus: "PREPARED" | "SUBMITTED" | "CONFIRMED" | "FAILED" | null;
+  transactionHash: string | null;
+  explorerUrl: string | null;
+}
+
 export interface RegistrationDocumentCheckDTO {
   id: string;
   field: string;

@@ -15,6 +15,7 @@ import {
   resolveSupplierDeliveryNextAction,
 } from "../../utils/delivery-status";
 import { HttpError } from "../../utils/http-error";
+import { sealedError } from "../blockchain-proof/sealed-record";
 import { convertQuantity } from "../../utils/quantity-conversion";
 import { listWindow, readListPage } from "../../utils/list-query";
 import {
@@ -1385,10 +1386,8 @@ export function createSupplierOrderService(
               continuation.delivery.vehiclePlate,
             )
           ) {
-            throw new HttpError(
-              409,
-              "Đơn giao hàng đã được bắt đầu giao với thông tin vận chuyển khác",
-            );
+            // Khai báo đã niêm phong khi bắt đầu giao (specs/sealed-record-lock).
+            throw sealedError();
           }
           const existing = await repository.findManagementDeliveryById(
             tx,
