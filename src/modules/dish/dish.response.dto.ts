@@ -12,6 +12,11 @@ export interface DishRecipeDTO {
   category: string | null;
   categoryLabel: string | null;
   description: string | null;
+  /**
+   * Món đang nằm trong thực đơn đã gửi duyệt/đã duyệt chưa qua ngày ăn: khóa mọi thay đổi.
+   * `lockedUntil` là ngày ăn cuối cùng (YYYY-MM-DD); sửa được từ ngày hôm sau.
+   */
+  editLock: { locked: boolean; lockedUntil: string | null };
   /** Mốc chuẩn của món. */
   standardQuantity: string;
   standardUnit: string;
