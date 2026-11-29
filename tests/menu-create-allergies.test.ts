@@ -124,10 +124,11 @@ function fixture(
   existing = false,
   healthPermission = true,
   calendar = true,
+  updatePermission = true,
 ) {
   const permissions = [
     "menu.create",
-    "menu.update",
+    ...(updatePermission ? ["menu.update"] : []),
     "menu.view",
     ...(healthPermission ? ["class_allergy.view"] : []),
   ];
@@ -897,8 +898,21 @@ void test("both save actions reject an approved week before any write", async (t
   assert.equal(f.counts().committedWrites, 0);
 });
 
-function gradeFixture(t: TestContext, missingSecond = false) {
-  const f = fixture(t);
+function gradeFixture(
+  t: TestContext,
+  options: {
+    missingSecond?: boolean;
+    healthPermission?: boolean;
+    updatePermission?: boolean;
+  } = {},
+) {
+  const f = fixture(
+    t,
+    false,
+    options.healthPermission,
+    true,
+    options.updatePermission,
+  );
   f.menu.grades = [];
   f.allergyRows.length = 0;
   const grades = [
@@ -922,11 +936,13 @@ function gradeFixture(t: TestContext, missingSecond = false) {
       },
     },
   });
-  const meat = entry(id(10), id(7), "Thịt"),
-    salt = entry(id(8), id(9), "Muối");
+  const meat = entry(id(10), id(7), "Chicken"),
+    soySauce = entry(id(8), id(9), "Soy sauce");
+  f.menu.menuDays[0].menuDayDishes[0].ingredients[0].ingredient.name =
+    meat.Ingredient.name;
   // Mốc chuẩn 100 g: thịt 80 g, muối 2 g. Khối 1 dùng 100 g (thịt 80), khối 2 dùng 125 g (thịt 100).
   const profiles = grades
-    .slice(0, missingSecond ? 1 : 2)
+    .slice(0, options.missingSecond ? 1 : 2)
     .map((grade, index) => ({
       gradeId: grade.id,
       portionQuantity: new Prisma.Decimal(index ? "125" : "100"),
@@ -940,11 +956,11 @@ function gradeFixture(t: TestContext, missingSecond = false) {
       IngredientEntry: meat,
     },
     {
-      ingredientEntryId: salt.id,
+      ingredientEntryId: soySauce.id,
       ingredientRole: "SEASONING",
       requiredQuantity: new Prisma.Decimal("2"),
       unit: "g",
-      IngredientEntry: salt,
+      IngredientEntry: soySauce,
     },
   ];
   t.mock.method(
@@ -973,7 +989,7 @@ function gradeFixture(t: TestContext, missingSecond = false) {
     },
   );
   t.mock.method(dishRecipeRepository, "entries", () =>
-    Promise.resolve([meat, salt] as never),
+    Promise.resolve([meat, soySauce] as never),
   );
   t.mock.method(
     repository,
@@ -1041,66 +1057,6 @@ function gradeFixture(t: TestContext, missingSecond = false) {
   };
 }
 
-void test("grade batch writes separate per-serving snapshots from one menu selection in one transaction", async (t) => {
-  const f = gradeFixture(t);
-  const result = await f.service.saveGradeBatch(f.batch, f.principal);
-  assert.deepEqual(f.writes, [
-    { gradeId: id(90), quantity: "80" },
-    { gradeId: id(91), quantity: "100" },
-  ]);
-  assert.deepEqual(
-    result.menus.map((menu) => menu.gradeIds),
-    [[id(90)], [id(91)]],
-  );
-  assert.deepEqual(
-    result.menus.map((menu) => menu.id),
-    [id(40), id(41)],
-  );
-  assert.deepEqual(
-    result.allergyChecks.map((check) => check.gradeName),
-    ["Khối 1–3", "Khối 4–5"],
-  );
-  assert.equal(result.submitted, false);
-  assert.deepEqual(
-    result.menus.map((menu) => menu.status),
-    ["DRAFT", "DRAFT"],
-  );
-  assert.equal(result.hasUnresolvedAllergies, false);
-  assert.equal(f.counts().committedWrites, 2);
-  assert.equal(
-    f.input.days[0].meals[0].dishes[0].ingredients[0].quantityPerPortion,
-    "80",
-  );
-});
-
-void test("grade batch rolls all prior writes back when a later grade has no recipe", async (t) => {
-  const f = gradeFixture(t, true);
-  const before = structuredClone(f.menu);
-  await assert.rejects(
-    f.service.saveGradeBatch(f.batch, f.principal),
-    /Khối 4–5.*thiếu khẩu phần/,
-  );
-  assert.equal(f.writes.length, 1);
-  assert.equal(f.counts().committedWrites, 0);
-  assert.deepEqual(f.menu, before);
-});
-
-void test("grade batch refuses foreign grades before writes and rolls back incomplete combined submission", async (t) => {
-  const f = gradeFixture(t);
-  await assert.rejects(
-    f.service.saveGradeBatch({ ...f.batch, gradeIds: [id(99)] }, f.principal),
-    { statusCode: 422 },
-  );
-  assert.equal(f.counts().committedWrites, 0);
-  const before = structuredClone(f.menu);
-  await assert.rejects(
-    f.service.saveGradeBatch({ ...f.batch, submit: true }, f.principal),
-    { statusCode: 422 },
-  );
-  assert.equal(f.counts().committedWrites, 0);
-  assert.deepEqual(f.menu, before);
-});
-
 void test("batch request validation rejects duplicate grades, arbitrary tenant data and duplicate submit IDs", () => {
   const body = {
     weekStartDate: "2026-11-09",
@@ -1124,43 +1080,6 @@ void test("batch request validation rejects duplicate grades, arbitrary tenant d
   );
   assert.throws(() => validateMenuGradeBatch({ ...body, schoolId: id(3) }));
   assert.throws(() => validateMenuSubmitGroup({ menuIds: [id(40), id(40)] }));
-});
-
-void test("combined submission keeps every grade in draft when only one grade has an unresolved allergy", async (t) => {
-  const f = gradeFixture(t);
-  t.mock.method(f.tx.classAllergy, "findMany", () =>
-    Promise.resolve(
-      f.menu.grades[0].gradeId === id(90)
-        ? [
-            {
-              ingredientEntryId: id(10),
-              classId: id(11),
-              affectedCount: 2,
-              Class: { name: "1A" },
-              IngredientEntry: {
-                ingredientId: id(7),
-                Ingredient: { name: "Peanut" },
-              },
-            },
-          ]
-        : [],
-    ),
-  );
-  const result = await f.service.saveGradeBatch(
-    { ...f.batch, submit: true },
-    f.principal,
-  );
-  assert.equal(result.hasUnresolvedAllergies, true);
-  assert.equal(result.submitted, false);
-  assert.deepEqual(
-    result.menus.map((menu) => menu.status),
-    ["DRAFT", "DRAFT"],
-  );
-  assert.deepEqual(
-    result.allergyChecks.map((check) => check.hasConflict),
-    [true, false],
-  );
-  assert.equal(f.counts().committedWrites, 2);
 });
 
 void test("group submission checks ownership first and rolls back a successful first submission if a later menu is incomplete", async (t) => {
@@ -1247,10 +1166,7 @@ void test("reopening an unchanged per-grade draft keeps frozen norms rather than
   );
 });
 
-void test("a complete grade batch submits all grade snapshots together", async (t) => {
-  const f = gradeFixture(t);
-  const unitLookup = t.mock.method(measurementUnitMock, "findUnique");
-  const unitNormLookup = t.mock.method(repository, "existingUnitNorms");
+function completeGradeWeek(t: TestContext, f: ReturnType<typeof gradeFixture>) {
   f.menu.menuDays[0].menuDayDishes.push({
     ...f.menu.menuDays[0].menuDayDishes[0],
     mealType: "AFTERNOON",
@@ -1268,6 +1184,10 @@ void test("a complete grade batch submits all grade snapshots together", async (
   f.batch.days = f.menu.menuDays.map((day) => ({
     ...structuredClone(f.input.days[0]),
     menuDate: day.menuDate,
+    meals: (["LUNCH", "AFTERNOON"] as const).map((mealType) => ({
+      ...structuredClone(f.input.days[0].meals[0]),
+      mealType,
+    })),
   }));
   t.mock.method(
     repository,
@@ -1293,6 +1213,284 @@ void test("a complete grade batch submits all grade snapshots together", async (
       return Promise.resolve(stored.get(menuId)!);
     },
   );
+}
+
+function declareGradeAllergy(
+  t: TestContext,
+  f: ReturnType<typeof gradeFixture>,
+  name: "Chicken" | "Soy sauce",
+) {
+  const chicken = name === "Chicken";
+  t.mock.method(f.tx.classAllergy, "findMany", () =>
+    Promise.resolve(
+      f.menu.grades[0].gradeId !== id(90)
+        ? []
+        : [
+            {
+              classId: id(11),
+              groupNo: 1,
+              affectedCount: 2,
+              Class: { name: "1A" },
+              ingredientEntryId: id(chicken ? 10 : 8),
+              IngredientEntry: {
+                ingredientId: id(chicken ? 7 : 9),
+                Ingredient: { name },
+              },
+            },
+          ],
+    ),
+  );
+}
+
+function addSeparatePortionGroups(
+  t: TestContext,
+  f: ReturnType<typeof gradeFixture>,
+  avoidedName: "Chicken" | "Soy sauce",
+) {
+  const alternateDishId = id(21);
+  const riceEntryId = id(22);
+  const riceId = id(23);
+  const avoided =
+    avoidedName === "Chicken"
+      ? { entryId: id(10), ingredientId: id(7) }
+      : { entryId: id(8), ingredientId: id(9) };
+  const readRecipes = dishRecipeRepository.recipes.bind(dishRecipeRepository);
+  const readEntries = dishRecipeRepository.entries.bind(dishRecipeRepository);
+  const rice = (entry: Awaited<ReturnType<typeof readEntries>>[number]) => ({
+    ...entry,
+    id: riceEntryId,
+    ingredientId: riceId,
+    Ingredient: { ...entry.Ingredient, name: "Rice" },
+  });
+  t.mock.method(
+    dishRecipeRepository,
+    "recipes",
+    async (...args: Parameters<typeof readRecipes>) => {
+      const rows = await readRecipes(...args);
+      const base = rows[0];
+      return [
+        ...rows,
+        {
+          ...base,
+          id: alternateDishId,
+          name: "Rice dish",
+          dishIngredientEntries: [
+            {
+              ...base.dishIngredientEntries[0],
+              ingredientEntryId: riceEntryId,
+              IngredientEntry: rice(
+                base.dishIngredientEntries[0].IngredientEntry,
+              ),
+            },
+          ],
+        },
+      ];
+    },
+  );
+  t.mock.method(
+    dishRecipeRepository,
+    "entries",
+    async (...args: Parameters<typeof readEntries>) => {
+      const entries = await readEntries(...args);
+      return [...entries, rice(entries[0])];
+    },
+  );
+  t.mock.method(repository, "linkedIngredients", () =>
+    Promise.resolve([
+      { id: id(7), defaultUnit: "g" },
+      { id: riceId, defaultUnit: "g" },
+    ]),
+  );
+
+  const group = {
+    regular: {
+      id: undefined,
+      name: "Regular",
+      isDefault: true,
+      dishIds: [id(6)],
+    },
+    separate: {
+      id: undefined,
+      name: "Separate",
+      isDefault: false,
+      dishIds: [alternateDishId],
+    },
+  };
+  for (const day of f.batch.days) {
+    for (const meal of day.meals) {
+      meal.dishes.push({ ...meal.dishes[0], dishId: alternateDishId });
+      meal.portionGroups = [
+        { ...group.regular, avoidedIngredientEntryIds: [] },
+        { ...group.separate, avoidedIngredientEntryIds: [avoided.entryId] },
+      ];
+    }
+  }
+
+  for (const day of f.menu.menuDays) {
+    for (const dish of day.menuDayDishes)
+      Object.assign(dish.Dish, { schoolId: id(3) });
+    day.menuDayDishes.push(
+      ...day.menuDayDishes.map((dish) => ({
+        ...dish,
+        dishId: alternateDishId,
+        Dish: { ...dish.Dish, id: alternateDishId, name: "Rice dish" },
+        ingredients: [
+          {
+            ...dish.ingredients[0],
+            ingredientId: riceId,
+            ingredient: {
+              ...dish.ingredients[0].ingredient,
+              id: riceId,
+              name: "Rice",
+            },
+          },
+        ],
+      })),
+    );
+  }
+
+  type PortionGroup =
+    MenuDetailRow["menuDays"][number]["portionGroups"][number];
+  const savedGroups = new Map<string, PortionGroup>();
+  const dayById = (menuDayId: string) =>
+    f.menu.menuDays.find((day) => day.id === menuDayId)!;
+  t.mock.method(repository, "dailyGroupCount", () => Promise.resolve(0));
+  t.mock.method(repository, "portionGroupIds", () => Promise.resolve([]));
+  t.mock.method(
+    repository,
+    "activeAvoidanceCount",
+    (_tx: unknown, ids: string[]) =>
+      Promise.resolve(
+        ids.filter((entryId) => entryId === avoided.entryId).length,
+      ),
+  );
+  for (const method of [
+    "clearDefaultGroups",
+    "removeObsoleteGroups",
+    "clearGroupDishes",
+    "clearGroupAvoidances",
+  ] as const) {
+    t.mock.method(repository, method, () => Promise.resolve(undefined));
+  }
+  t.mock.method(
+    repository,
+    "createGroup",
+    (_tx: unknown, data: Parameters<typeof repository.createGroup>[1]) => {
+      const row = {
+        ...data,
+        id: id(100 + savedGroups.size),
+        dishes: [],
+        avoidances: [],
+      } as unknown as PortionGroup;
+      savedGroups.set(row.id, row);
+      dayById(data.menuDayId).portionGroups.push(row);
+      return Promise.resolve(row);
+    },
+  );
+  t.mock.method(
+    repository,
+    "insertGroupDishes",
+    (
+      _tx: unknown,
+      key: Parameters<typeof repository.insertGroupDishes>[1],
+      groupId: string,
+      dishIds: string[],
+    ) => {
+      const rows = dayById(key.menuDayId).menuDayDishes;
+      savedGroups.get(groupId)!.dishes = dishIds.map((dishId) => ({
+        dishId,
+        menuDayDish: rows.find(
+          (dish) => dish.dishId === dishId && dish.mealType === key.mealType,
+        ),
+      }));
+      return Promise.resolve();
+    },
+  );
+  t.mock.method(
+    repository,
+    "insertGroupAvoidances",
+    (_tx: unknown, groupId: string, ids: string[]) => {
+      savedGroups.get(groupId)!.avoidances = ids.map((ingredientEntryId) => {
+        assert.equal(ingredientEntryId, avoided.entryId);
+        return {
+          ingredientEntryId,
+          ingredientEntry: {
+            schoolId: id(3),
+            ingredientId: avoided.ingredientId,
+            Ingredient: { name: avoidedName },
+          },
+        };
+      });
+      return Promise.resolve();
+    },
+  );
+
+  type MealKey = { where: { menuDayId: string; mealType: string } };
+  t.mock.method(f.tx.menuMealPortionGroup, "findMany", ({ where }: MealKey) =>
+    Promise.resolve(
+      dayById(where.menuDayId).portionGroups.filter(
+        (row) => row.mealType === where.mealType,
+      ),
+    ),
+  );
+  Object.assign(f.tx, {
+    menuDayDish: {
+      findMany: ({ where }: MealKey) =>
+        Promise.resolve(
+          dayById(where.menuDayId).menuDayDishes.filter(
+            (row) => row.mealType === where.mealType,
+          ),
+        ),
+    },
+  });
+  t.mock.method(f.tx.menuMealSeasoning, "findMany", ({ where }: MealKey) =>
+    Promise.resolve(
+      dayById(where.menuDayId)
+        .mealSeasonings.filter((row) => row.mealType === where.mealType)
+        .map((row) => ({
+          ingredientEntry: { ...row.ingredientEntry, schoolId: id(3) },
+        })),
+    ),
+  );
+}
+
+void test("creatMenu UTCID01 saves two grade drafts with separate recipe quantities", async (t) => {
+  const f = gradeFixture(t);
+  const result = await f.service.saveGradeBatch(f.batch, f.principal);
+  assert.deepEqual(f.writes, [
+    { gradeId: id(90), quantity: "80" },
+    { gradeId: id(91), quantity: "100" },
+  ]);
+  assert.deepEqual(
+    result.menus.map((menu) => menu.gradeIds),
+    [[id(90)], [id(91)]],
+  );
+  assert.deepEqual(
+    result.menus.map((menu) => menu.id),
+    [id(40), id(41)],
+  );
+  assert.deepEqual(
+    result.allergyChecks.map((check) => check.gradeName),
+    ["Khối 1–3", "Khối 4–5"],
+  );
+  assert.equal(result.submitted, false);
+  assert.deepEqual(
+    result.menus.map((menu) => menu.status),
+    ["DRAFT", "DRAFT"],
+  );
+  assert.equal(result.hasUnresolvedAllergies, false);
+  assert.equal(f.counts().committedWrites, 2);
+  assert.equal(
+    f.input.days[0].meals[0].dishes[0].ingredients[0].quantityPerPortion,
+    "80",
+  );
+});
+
+void test("creatMenu UTCID02 submits a complete two-grade batch together", async (t) => {
+  const f = gradeFixture(t);
+  const unitLookup = t.mock.method(measurementUnitMock, "findUnique");
+  const unitNormLookup = t.mock.method(repository, "existingUnitNorms");
+  completeGradeWeek(t, f);
   const result = await f.service.saveGradeBatch(
     { ...f.batch, submit: true },
     f.principal,
@@ -1305,10 +1503,258 @@ void test("a complete grade batch submits all grade snapshots together", async (
       { id: id(41), status: "PENDING_APPROVAL" },
     ],
   );
-  assert.equal(f.counts().committedWrites, 10);
+  assert.equal(result.hasUnresolvedAllergies, false);
+  assert.equal(f.counts().committedWrites, 20);
   assert.equal(f.counts().allergyReads, 2);
   assert.equal(unitLookup.mock.callCount(), 1);
   assert.equal(unitNormLookup.mock.callCount(), 0);
+});
+
+void test("creatMenu UTCID03 keeps all drafts when one grade has a dish allergy", async (t) => {
+  const f = gradeFixture(t);
+  completeGradeWeek(t, f);
+  declareGradeAllergy(t, f, "Chicken");
+  const result = await f.service.saveGradeBatch(
+    { ...f.batch, submit: true },
+    f.principal,
+  );
+  assert.equal(result.hasUnresolvedAllergies, true);
+  assert.equal(result.submitted, false);
+  assert.deepEqual(
+    result.menus.map((menu) => menu.status),
+    ["DRAFT", "DRAFT"],
+  );
+  assert.deepEqual(
+    [
+      ...new Set(
+        result.allergyChecks
+          .filter((check) => check.hasConflict)
+          .map((check) => check.gradeId),
+      ),
+    ],
+    [id(90)],
+  );
+  assert.deepEqual(result.allergyChecks[0].conflicts[0].affectedClasses, [
+    { classId: id(11), className: "1A", count: 2 },
+  ]);
+  assert.equal(f.counts().committedWrites, 20);
+});
+
+void test("creatMenu UTCID04 keeps a draft when a shared seasoning causes an allergy", async (t) => {
+  const f = gradeFixture(t);
+  completeGradeWeek(t, f);
+  declareGradeAllergy(t, f, "Soy sauce");
+  const result = await f.service.saveGradeBatch(
+    { ...f.batch, gradeIds: [id(90)], submit: true },
+    f.principal,
+  );
+  assert.equal(result.submitted, false);
+  assert.equal(result.menus[0].status, "DRAFT");
+  assert.equal(result.hasUnresolvedAllergies, true);
+  assert.deepEqual(
+    result.allergyChecks[0].conflicts.map(
+      ({ ingredientName, affectedClasses }) => ({
+        ingredientName,
+        affectedClasses,
+      }),
+    ),
+    [
+      {
+        ingredientName: "Soy sauce",
+        affectedClasses: [{ classId: id(11), className: "1A", count: 2 }],
+      },
+    ],
+  );
+  assert.equal(f.counts().committedWrites, 10);
+});
+
+void test("creatMenu UTCID05 submits after a safe separate portion resolves the dish allergy", async (t) => {
+  const f = gradeFixture(t);
+  completeGradeWeek(t, f);
+  declareGradeAllergy(t, f, "Chicken");
+  addSeparatePortionGroups(t, f, "Chicken");
+  const result = await f.service.saveGradeBatch(
+    { ...f.batch, gradeIds: [id(90)], submit: true },
+    f.principal,
+  );
+  assert.equal(result.submitted, true);
+  assert.equal(result.menus[0].status, "PENDING_APPROVAL");
+  assert.equal(result.hasUnresolvedAllergies, false);
+  assert.equal(result.allergyChecks.length, 10);
+  for (const check of result.allergyChecks) {
+    assert.deepEqual(
+      check.conflicts.map(({ ingredientName, coveredBySeparateGroup }) => ({
+        ingredientName,
+        coveredBySeparateGroup,
+      })),
+      [{ ingredientName: "Chicken", coveredBySeparateGroup: true }],
+    );
+  }
+});
+
+void test("creatMenu UTCID06 rejects a foreign grade before creating a menu", async (t) => {
+  const f = gradeFixture(t);
+  const createMenu = t.mock.method(repository, "createWeeklyMenu");
+  await assert.rejects(
+    f.service.saveGradeBatch({ ...f.batch, gradeIds: [id(99)] }, f.principal),
+    {
+      statusCode: 422,
+      message: "Khối đã chọn không thuộc trường đang đăng nhập",
+    },
+  );
+  assert.equal(createMenu.mock.callCount(), 0);
+  assert.equal(f.counts().committedWrites, 0);
+});
+
+void test("creatMenu UTCID07 rolls back earlier writes when a later grade lacks a recipe", async (t) => {
+  const f = gradeFixture(t, { missingSecond: true });
+  const before = structuredClone(f.menu);
+  await assert.rejects(
+    f.service.saveGradeBatch(f.batch, f.principal),
+    /Khối 4–5.*thiếu khẩu phần/,
+  );
+  assert.equal(f.writes.length, 1);
+  assert.equal(f.counts().committedWrites, 0);
+  assert.deepEqual(f.menu, before);
+});
+
+void test("creatMenu UTCID08 rejects an actor without class allergy viewing permission", async (t) => {
+  const f = gradeFixture(t, { healthPermission: false });
+  const createMenu = t.mock.method(repository, "createWeeklyMenu");
+  await assert.rejects(
+    f.service.saveGradeBatch({ ...f.batch, gradeIds: [id(90)] }, f.principal),
+    { statusCode: 403, message: "Bạn không có quyền thực hiện thao tác này" },
+  );
+  assert.equal(createMenu.mock.callCount(), 0);
+  assert.deepEqual(f.counts(), { committedWrites: 0, allergyReads: 0 });
+});
+
+void test("creatMenu UTCID09 rejects submission without menu update permission", async (t) => {
+  const f = gradeFixture(t, { updatePermission: false });
+  completeGradeWeek(t, f);
+  const createMenu = t.mock.method(repository, "createWeeklyMenu");
+  await assert.rejects(
+    f.service.saveGradeBatch(
+      { ...f.batch, gradeIds: [id(90)], submit: true },
+      f.principal,
+    ),
+    { statusCode: 403, message: "Bạn không có quyền thực hiện thao tác này" },
+  );
+  assert.equal(createMenu.mock.callCount(), 0);
+  assert.deepEqual(f.counts(), { committedWrites: 0, allergyReads: 0 });
+});
+
+void test("creatMenu UTCID10 rolls back submission for an incomplete school week", async (t) => {
+  const f = gradeFixture(t);
+  const before = structuredClone(f.menu);
+  await assert.rejects(
+    f.service.saveGradeBatch({ ...f.batch, submit: true }, f.principal),
+    { statusCode: 422, message: /Thực đơn còn 5 ngày thiếu bữa/ },
+  );
+  assert.equal(f.counts().committedWrites, 0);
+  assert.deepEqual(f.menu, before);
+});
+
+void test("creatMenu UTCID11 saves a draft on the Sunday deadline", async (t) => {
+  const f = gradeFixture(t);
+  const service = createMenuService(
+    undefined,
+    () => Promise.resolve(f.db),
+    () => "2026-11-08",
+  );
+  const result = await service.saveGradeBatch(
+    { ...f.batch, gradeIds: [id(90)] },
+    f.principal,
+  );
+  assert.equal(result.submitted, false);
+  assert.equal(result.hasUnresolvedAllergies, false);
+  assert.deepEqual(
+    result.menus.map((menu) => menu.status),
+    ["DRAFT"],
+  );
+  assert.equal(f.counts().committedWrites, 1);
+});
+
+void test("creatMenu UTCID12 rejects creation on the first locked Monday", async (t) => {
+  const f = gradeFixture(t);
+  const service = createMenuService(
+    undefined,
+    () => Promise.resolve(f.db),
+    () => "2026-11-09",
+  );
+  const createMenu = t.mock.method(repository, "createWeeklyMenu");
+  await assert.rejects(
+    service.saveGradeBatch({ ...f.batch, gradeIds: [id(90)] }, f.principal),
+    { statusCode: 422, message: /Đã quá hạn lập và gửi duyệt thực đơn tuần/ },
+  );
+  assert.equal(createMenu.mock.callCount(), 0);
+  assert.equal(f.counts().committedWrites, 0);
+});
+
+void test("creatMenu UTCID13 rejects a menu day on a school holiday", async (t) => {
+  const f = gradeFixture(t);
+  const createMenu = t.mock.method(repository, "createWeeklyMenu");
+  t.mock.method(repository, "academicYears", () =>
+    Promise.resolve([
+      {
+        startDate: new Date("2026-09-07"),
+        endDate: new Date("2027-05-31"),
+        holidays: [{ date: "2026-11-09" }],
+      },
+    ]),
+  );
+  await assert.rejects(
+    f.service.saveGradeBatch({ ...f.batch, gradeIds: [id(90)] }, f.principal),
+    { statusCode: 422, message: /Không lập thực đơn vào ngày nghỉ/ },
+  );
+  assert.equal(createMenu.mock.callCount(), 0);
+  assert.equal(f.counts().committedWrites, 0);
+});
+
+void test("creatMenu UTCID14 rolls back all grades and returns 503 when an allergy lookup fails", async (t) => {
+  const f = gradeFixture(t);
+  const before = structuredClone(f.menu);
+  t.mock.method(f.tx.classAllergy, "findMany", () => {
+    if (f.menu.grades[0].gradeId === id(91))
+      return Promise.reject(new Error("Allergy lookup failed"));
+    return Promise.resolve([]);
+  });
+  const errorLog = t.mock.method(console, "error", () => undefined);
+  await assert.rejects(f.service.saveGradeBatch(f.batch, f.principal), {
+    statusCode: 503,
+    message: "Không thể xử lý phân quyền. Vui lòng thử lại sau.",
+  });
+  assert.deepEqual(
+    errorLog.mock.calls.map((call) => call.arguments),
+    [["Database operation failed"]],
+  );
+  assert.deepEqual(
+    f.writes.map((write) => write.gradeId),
+    [id(90), id(91)],
+  );
+  assert.equal(f.counts().committedWrites, 0);
+  assert.deepEqual(f.menu, before);
+});
+
+void test("creatMenu UTCID15 rolls back when a separate portion shares an avoided seasoning", async (t) => {
+  const f = gradeFixture(t);
+  completeGradeWeek(t, f);
+  declareGradeAllergy(t, f, "Soy sauce");
+  addSeparatePortionGroups(t, f, "Soy sauce");
+  const before = structuredClone(f.menu);
+  await assert.rejects(
+    f.service.saveGradeBatch(
+      { ...f.batch, gradeIds: [id(90)], submit: true },
+      f.principal,
+    ),
+    {
+      statusCode: 422,
+      message: /Món hoặc gia vị chung có chất gây dị ứng. Liên hệ Y tế/,
+    },
+  );
+  assert.ok(f.writes.length > 0);
+  assert.equal(f.counts().committedWrites, 0);
+  assert.deepEqual(f.menu, before);
 });
 
 const conflict = (message: string) => (error: unknown) =>
