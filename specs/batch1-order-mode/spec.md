@@ -47,10 +47,6 @@ BQL NL tạo đơn Đợt 1 theo ngày như cũ; không tạo được yêu cầ
 - **FR-005**: Nhắc giờ `SUPPLY_REQUEST_BATCH_1` chỉ gửi cho trường `DAILY_MANUAL`.
 - **FR-006**: Email "thực đơn tuần đã duyệt: tạo yêu cầu nhập hàng Đợt 1" chỉ gửi cho trường `WEEKLY_AUTO`.
 - **FR-007**: Yêu cầu tuần đã tạo không bị ảnh hưởng khi đổi chế độ (job chuyển phiếu giao chạy như cũ).
-- **FR-009**: Trường tự động theo tuần không dùng hai mốc Đợt 1 của BGH ("Tạo yêu cầu nhập hàng đợt 1", "Nhận đơn hàng đợt 1"): không nhắc tạo đơn theo mốc (BQL NL được báo qua email khi thực đơn tuần duyệt), giờ giao do BQL NL đặt từng ngày trên yêu cầu tuần (gợi ý 06:30). Màn Khung giờ vận hành khóa hai ô này và ghi rõ lý do; trường xác nhận từng ngày dùng như cũ.
-- **FR-010**: Trường tự động theo tuần không dùng mốc "Nhận đơn hàng đợt 1" của BGH: giờ giao do BQL NL đặt từng ngày trên yêu cầu tuần (gợi ý 06:30) và nhắc nhà cung cấp theo giờ đó (FR-008). Màn Khung giờ vận hành khóa ô này kèm chú thích; trường xác nhận từng ngày dùng như cũ.
-- **FR-011**: NCC tiếp nhận yêu cầu tuần phải nhập tên tài xế (2–100 ký tự, chỉ chữ cái, khoảng trắng, dấu chấm, gạch nối, nháy đơn) và số điện thoại tài xế (di động Việt Nam 10 số, đầu 03/05/07/08/09; chấp nhận +84, khoảng trắng, dấu chấm, gạch nối và lưu dạng 0xxxxxxxxx) cùng biển số xe. Migration `20261225000100_supply_week_driver` thêm `supply_request_weeks.driver_name`, `driver_phone` (NULL cho tuần cũ). BQL NL thấy thông tin này trên yêu cầu tuần.
-- **FR-008**: Nhắc "Nhận đơn hàng đợt 1" cho NCC: đơn thuộc yêu cầu tuần nhắc trước giờ giao riêng của đơn (số phút System Admin cài cho quy trình này); đơn Đợt 1 theo ngày vẫn nhắc theo mốc của BGH. Mốc BGH chỉ để nhắc và làm giờ giao mặc định, không ràng buộc giờ giao.
 
 ## Success Criteria _(mandatory)_
 
