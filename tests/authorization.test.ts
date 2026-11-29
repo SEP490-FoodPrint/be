@@ -319,6 +319,21 @@ void test("organization scope follows trusted membership and nested ownership", 
   };
   assert.deepEqual(listScopes.menu(p), { schoolId: p.schoolId });
   assert.deepEqual(listScopes["supply-order"](p), { schoolId: p.schoolId });
+  assert.deepEqual(
+    listScopes.ingredient({ ...p, permissions: ["ingredient.view"] }),
+    {
+      status: "ACTIVE",
+      ingredientEntries: {
+        some: { schoolId: p.schoolId, status: "ACTIVE" },
+      },
+      Supplier: {
+        status: "ACTIVE",
+        schoolSupplierRelationships: {
+          some: { schoolId: p.schoolId, status: "ACTIVE" },
+        },
+      },
+    },
+  );
   assert.deepEqual(listScopes["ingredient-quality-feedback"](p), {
     kind: "INGREDIENT",
     ingredientQualityFeedback: { is: { Delivery: { schoolId: p.schoolId } } },

@@ -2163,7 +2163,7 @@ void test("versioned migrations on a fresh disposable local PostgreSQL database"
   );
 
   await context.test(
-    "complaint_email_outbox: email_outbox has exactly one source and complaint rows carry an event",
+    "email_outbox: legacy sources remain valid and menu event keys are unique with exactly one source",
     async () => {
       const name = `foodprint_migration_test_complaint_email_${randomUUID().replaceAll("-", "")}`;
       await db.query(`CREATE DATABASE "${name}"`);
@@ -2216,6 +2216,38 @@ void test("versioned migrations on a fresh disposable local PostgreSQL database"
         );
         await assert.rejects(
           insert("complaint_id,complaint_event", [randomUUID(), "RESOLVED"]),
+          (error) => sqlState(error, "23503", "email_outbox_complaint_id_fkey"),
+        );
+        await client.query(
+          await readFile(
+            path.join(
+              root,
+              "prisma/migrations/20261210000100_menu_email_outbox/migration.sql",
+            ),
+            "utf8",
+          ),
+        );
+        await insert("menu_event_key", ["menu-event-test"]);
+        await assert.rejects(
+          insert("menu_event_key", ["menu-event-test"]),
+          (error) => sqlState(error, "23505", "uq_email_outbox_menu_event"),
+        );
+        await assert.rejects(
+          insert("registration_id,menu_event_key", [randomUUID(), "mixed"]),
+          (error) => sqlState(error, "23514", "email_outbox_source_check"),
+        );
+        await assert.rejects(
+          insert("menu_event_key,complaint_event", ["bad-event", "CREATED"]),
+          (error) =>
+            sqlState(error, "23514", "email_outbox_complaint_event_check"),
+        );
+        await assert.rejects(
+          insert("registration_id", [randomUUID()]),
+          (error) =>
+            sqlState(error, "23503", "email_outbox_registration_id_fkey"),
+        );
+        await assert.rejects(
+          insert("complaint_id,complaint_event", [randomUUID(), "CREATED"]),
           (error) => sqlState(error, "23503", "email_outbox_complaint_id_fkey"),
         );
       } finally {

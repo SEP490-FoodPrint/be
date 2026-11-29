@@ -56,7 +56,7 @@ const startServer = async () => {
   emailRuntime = await startEmailRuntime(prisma);
   stopAllocationDrafts = startAllocationDraftRuntime(prisma);
   autoCloseRuntime = startComplaintAutoCloseRuntime(prisma);
-  // Nhắc tạo / hoàn thành thực đơn tuần tới qua email (Thứ Sáu → Chủ nhật, sau 8 giờ sáng)
+  // Nhắc tạo / hoàn thành thực đơn tuần tới (T6-CN) và nhắc thực đơn chờ duyệt lâu (hằng ngày sau 8h sáng)
   stopMenuReminders = startMenuReminderScheduler();
 
   // 2. Khởi chạy HTTP Server
