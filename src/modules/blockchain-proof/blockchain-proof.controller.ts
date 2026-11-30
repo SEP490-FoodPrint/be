@@ -10,6 +10,7 @@ import {
   validateGradeChainQuery,
   validateGradeMealsQuery,
   validateGradeParams,
+  validateLookupQuery,
   validatePublicGradeChainQuery,
   validatePublicGradeMealsQuery,
   validatePublicGradeParams,
@@ -41,6 +42,11 @@ export function createBlockchainProofController(
       const params = validateVersionParams(req.params);
       const result = await service.verify(params, requirePrincipal(req));
       sendSuccess(res, result, "Đã xác minh bằng chứng blockchain");
+    }),
+    lookup: asyncHandler(async (req, res) => {
+      const query = validateLookupQuery(req.query);
+      const result = await service.lookup(query, requirePrincipal(req));
+      sendSuccess(res, result, "Tra cứu mã blockchain thành công");
     }),
     gradeMeals: asyncHandler(async (req, res) => {
       const query = validateGradeMealsQuery(req.query);

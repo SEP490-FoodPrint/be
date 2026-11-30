@@ -1,4 +1,10 @@
 import { portionsOrNull } from "../../utils/portions";
+import {
+  emptyNames,
+  type NameIds,
+  type Names,
+  type RelatedRefs,
+} from "./blockchain-proof.lookup";
 import type {
   BlockchainProofEntityType,
   BlockchainProofEventType,
@@ -474,6 +480,25 @@ function scopeWhere(
 }
 
 const orderBy = { version: "asc" } as const;
+
+/** Kinds a hash lookup may reveal; registration proofs are never among them. */
+const LOOKUP_KINDS: ProofKind[] = [
+  "deliveries",
+  "delivery-declarations",
+  "cooking-batches",
+  "retained-samples",
+  "meal-distributions",
+];
+
+/** Proofs the scope may see, across every lookup kind. */
+function visibleWhere(scope: ProofScope): Prisma.BlockchainProofWhereInput {
+  return {
+    OR: LOOKUP_KINDS.flatMap((kind) => {
+      const where = scopeWhere(kind, scope);
+      return where ? [{ entityType: ENTITY_TYPES[kind], ...where }] : [];
+    }),
+  };
+}
 
 /** Records whose newest proof backs a `seal` view; ids must already be scope-checked. */
 export type SealQuery = {
@@ -1097,6 +1122,148 @@ export function createBlockchainProofRepository() {
         },
         select: proofSelect,
         orderBy: [{ createdAt: "asc" }, { version: "asc" }],
+      });
+      return rows.map(toVersion);
+    },
+    /** Transaction hash first, then the on-chain record id; null when out of scope or unknown. */
+    async findByHash(
+      db: Db,
+      hash: string,
+      scope: ProofScope,
+    ): Promise<{
+      row: VersionRow;
+      matchedBy: "TRANSACTION_HASH" | "RECORD_ID";
+    } | null> {
+      const visible = visibleWhere(scope);
+      const byTransaction = await db.blockchainProof.findFirst({
+        where: { AND: [{ transactionHash: hash }, visible] },
+        select: proofSelect,
+      });
+      if (byTransaction)
+        return { row: toVersion(byTransaction), matchedBy: "TRANSACTION_HASH" };
+      const byRecord = await db.blockchainProof.findFirst({
+        where: { AND: [{ recordId: hash }, visible] },
+        select: proofSelect,
+      });
+      return byRecord
+        ? { row: toVersion(byRecord), matchedBy: "RECORD_ID" }
+        : null;
+    },
+    /** Display names for the ids a snapshot mentions; a missing row just has no name. */
+    async lookupNames(db: Db, ids: NameIds): Promise<Names> {
+      const names = emptyNames();
+      const list = (key: keyof NameIds) => [...ids[key]];
+      const [
+        suppliers,
+        schools,
+        ingredients,
+        dishes,
+        classes,
+        users,
+        lots,
+        batches,
+      ] = await Promise.all([
+        ids.suppliers.size
+          ? db.supplier.findMany({
+              where: { id: { in: list("suppliers") } },
+              select: { id: true, name: true },
+            })
+          : [],
+        ids.schools.size
+          ? db.school.findMany({
+              where: { id: { in: list("schools") } },
+              select: { id: true, name: true },
+            })
+          : [],
+        ids.ingredients.size
+          ? db.ingredient.findMany({
+              where: { id: { in: list("ingredients") } },
+              select: { id: true, name: true },
+            })
+          : [],
+        ids.dishes.size
+          ? db.dish.findMany({
+              where: { id: { in: list("dishes") } },
+              select: { id: true, name: true },
+            })
+          : [],
+        ids.classes.size
+          ? db.class.findMany({
+              where: { id: { in: list("classes") } },
+              select: { id: true, name: true },
+            })
+          : [],
+        ids.users.size
+          ? db.user.findMany({
+              where: { id: { in: list("users") } },
+              select: { id: true, fullName: true },
+            })
+          : [],
+        ids.lots.size
+          ? db.ingredientLot.findMany({
+              where: { id: { in: list("lots") } },
+              select: {
+                id: true,
+                lotCode: true,
+                DeliveryItem: {
+                  select: { Ingredient: { select: { name: true } } },
+                },
+              },
+            })
+          : [],
+        ids.batches.size
+          ? db.cookingBatch.findMany({
+              where: { id: { in: list("batches") } },
+              select: { id: true, batchCode: true },
+            })
+          : [],
+      ]);
+      for (const row of suppliers) names.suppliers.set(row.id, row.name);
+      for (const row of schools) names.schools.set(row.id, row.name);
+      for (const row of ingredients) names.ingredients.set(row.id, row.name);
+      for (const row of dishes) names.dishes.set(row.id, row.name);
+      for (const row of classes) names.classes.set(row.id, row.name);
+      for (const row of users) names.users.set(row.id, row.fullName);
+      for (const row of lots)
+        names.lots.set(
+          row.id,
+          `${row.DeliveryItem.Ingredient.name} (lô ${row.lotCode})`,
+        );
+      for (const row of batches) names.batches.set(row.id, row.batchCode);
+      return names;
+    },
+    /** Neighbours of a proof inside the scope: pointed-at hashes, the same record, batch samples. */
+    async relatedProofs(
+      db: Db,
+      refs: RelatedRefs,
+      selfId: string,
+      scope: ProofScope,
+    ): Promise<VersionRow[]> {
+      const links: Prisma.BlockchainProofWhereInput[] = [];
+      if (refs.hashes.length) links.push({ dataHash: { in: refs.hashes } });
+      if (refs.deliveryId) links.push({ deliveryId: refs.deliveryId });
+      if (refs.cookingBatchId)
+        links.push({ cookingBatchId: refs.cookingBatchId });
+      if (refs.sampleId) links.push({ retainedFoodSampleId: refs.sampleId });
+      if (refs.schoolDay)
+        links.push({
+          entityType: "MEAL_DISTRIBUTION",
+          schoolId: refs.schoolDay.schoolId,
+          subjectDate: new Date(`${refs.schoolDay.date}T00:00:00.000Z`),
+        });
+      if (refs.samplesOfBatchId)
+        links.push({
+          entityType: "RETAINED_SAMPLE",
+          RetainedFoodSample: { cookingBatchId: refs.samplesOfBatchId },
+        });
+      if (!links.length) return [];
+      const rows = await db.blockchainProof.findMany({
+        where: {
+          AND: [{ id: { not: selfId } }, visibleWhere(scope), { OR: links }],
+        },
+        select: proofSelect,
+        orderBy: [{ createdAt: "asc" }, { version: "asc" }],
+        take: 60,
       });
       return rows.map(toVersion);
     },

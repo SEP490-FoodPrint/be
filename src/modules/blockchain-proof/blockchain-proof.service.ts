@@ -25,6 +25,13 @@ import {
   supplierOrderManagementScope,
 } from "../../utils/resource-access";
 import {
+  collectNameIds,
+  relatedRefs,
+  relatedTitle,
+  summarize,
+  verdictOf,
+} from "./blockchain-proof.lookup";
+import {
   buildCookingCompletedPayload,
   buildDeliveryDeclaredPayload,
   buildDeliveryInspectedPayload,
@@ -56,6 +63,7 @@ import type {
   BlockchainProofGradeChainQueryDTO,
   BlockchainProofGradeMealsQueryDTO,
   BlockchainProofGradeParamsDTO,
+  BlockchainProofLookupQueryDTO,
   BlockchainProofPublicGradeChainQueryDTO,
   BlockchainProofPublicGradeMealsQueryDTO,
   BlockchainProofPublicGradeParamsDTO,
@@ -66,6 +74,9 @@ import type {
 import type {
   BlockchainProofGradeMealDTO,
   BlockchainProofChainResponseDTO,
+  BlockchainProofLookupCheckDTO,
+  BlockchainProofLookupRelatedDTO,
+  BlockchainProofLookupResponseDTO,
   BlockchainProofVersionResponseDTO,
   ProofLinkCheckDTO,
   RegistrationDocumentCheckDTO,
@@ -607,6 +618,122 @@ export function createBlockchainProofService(
     return repo.findVersion(db, ref.kind, ref.id, null);
   }
 
+  /**
+   * The three layers of a lookup: stored snapshot against its hash, hash against the
+   * contract, and the transaction against the chain. Chain layers run only for a confirmed
+   * proof of this system; a chain error is "unchecked", never a mismatch.
+   */
+  async function lookupChecks(
+    row: VersionRow,
+  ): Promise<{ checks: BlockchainProofLookupCheckDTO[]; unchecked: boolean }> {
+    const snapshotOk = same(hashPayload(asPayload(row.snapshot)), row.dataHash);
+    const snapshotCheck: BlockchainProofLookupCheckDTO = {
+      key: "snapshot",
+      status: snapshotOk ? "PASS" : "FAIL",
+      message: snapshotOk
+        ? "Dữ liệu lưu trong hệ thống băm ra đúng mã băm đã niêm phong."
+        : "Dữ liệu lưu trong hệ thống đã bị thay đổi so với lúc niêm phong.",
+    };
+    const skipped = (message: string): BlockchainProofLookupCheckDTO[] => [
+      { key: "chain", status: "SKIPPED", message },
+      { key: "transaction", status: "SKIPPED", message },
+    ];
+    if (row.transactionStatus !== "CONFIRMED")
+      return {
+        checks: [snapshotCheck, ...skipped("Chưa ghi lên blockchain.")],
+        unchecked: false,
+      };
+    const configured = chain.contractAddress();
+    if (
+      !enabled() ||
+      row.networkName !== network() ||
+      (row.contractAddress &&
+        configured &&
+        !same(row.contractAddress, configured))
+    )
+      return {
+        checks: [
+          snapshotCheck,
+          ...skipped(
+            "Bằng chứng thuộc mạng hoặc hợp đồng blockchain khác với cấu hình hiện tại.",
+          ),
+        ],
+        unchecked: true,
+      };
+
+    let unchecked = false;
+    const offline = "Không kết nối được blockchain.";
+    let chainCheck: BlockchainProofLookupCheckDTO;
+    try {
+      const { onChainHash } = await chain.read(proofRecordId(row.id));
+      chainCheck =
+        onChainHash === null
+          ? {
+              key: "chain",
+              status: "FAIL",
+              message: "Không tìm thấy bản ghi này trên blockchain.",
+            }
+          : same(onChainHash, row.dataHash)
+            ? {
+                key: "chain",
+                status: "PASS",
+                message: "Mã băm trên blockchain khớp với mã băm đã lưu.",
+              }
+            : {
+                key: "chain",
+                status: "FAIL",
+                message: "Mã băm trên blockchain khác mã băm đã lưu.",
+              };
+    } catch {
+      unchecked = true;
+      chainCheck = { key: "chain", status: "SKIPPED", message: offline };
+    }
+
+    let transactionCheck: BlockchainProofLookupCheckDTO;
+    if (!row.transactionHash)
+      transactionCheck = {
+        key: "transaction",
+        status: "SKIPPED",
+        message: "Bằng chứng chưa có mã giao dịch để đối chiếu.",
+      };
+    else
+      try {
+        const sent = await chain.lookup(row.transactionHash);
+        if (sent.state === "mined") {
+          const sameBlock =
+            row.blockNumber === null ||
+            BigInt(sent.blockNumber) === row.blockNumber;
+          transactionCheck = sameBlock
+            ? {
+                key: "transaction",
+                status: "PASS",
+                message: `Giao dịch đã được xác nhận ở block ${sent.blockNumber}.`,
+              }
+            : {
+                key: "transaction",
+                status: "FAIL",
+                message: "Giao dịch nằm ở block khác với block đã lưu.",
+              };
+        } else
+          transactionCheck = {
+            key: "transaction",
+            status: "FAIL",
+            message:
+              sent.state === "pending"
+                ? "Giao dịch chưa được xác nhận trên blockchain."
+                : "Không tìm thấy giao dịch trên blockchain hoặc giao dịch đã bị hoàn tác.",
+          };
+      } catch {
+        unchecked = true;
+        transactionCheck = {
+          key: "transaction",
+          status: "SKIPPED",
+          message: offline,
+        };
+      }
+    return { checks: [snapshotCheck, chainCheck, transactionCheck], unchecked };
+  }
+
   async function rebuild(db: Tx, row: VersionRow): Promise<ProofPayload> {
     const snapshot = asPayload(row.snapshot);
     if (row.kind === "registrations") {
@@ -1131,6 +1258,78 @@ export function createBlockchainProofService(
       requireEnabled();
       const { db, row } = await scopedVersion(params, principal, "verify");
       return verifyRow(db, row);
+    },
+    /**
+     * Reverse trace: a transaction hash (or on-chain record id) back to the sealed step,
+     * with the stored proof compared to the chain. Read-only; never records a verification.
+     */
+    async lookup(
+      query: BlockchainProofLookupQueryDTO,
+      principal: AuthPrincipal,
+    ): Promise<BlockchainProofLookupResponseDTO> {
+      assertPermission(principal, "traceability.view");
+      const schoolId = blockchainProofScope(principal);
+      const scope: ProofScope = schoolId ? { schoolId } : null;
+      const db = await connect();
+      const found = await repo.findByHash(db, query.hash, scope);
+      if (!found)
+        throw new HttpError(404, "Không tìm thấy mã này trong hệ thống");
+      const { row, matchedBy } = found;
+      const snapshot = asPayload(row.snapshot);
+
+      const { checks, unchecked } = await lookupChecks(row);
+      const refs = relatedRefs(snapshot);
+      const [names, neighbours] = await Promise.all([
+        repo.lookupNames(db, collectNameIds(snapshot)),
+        repo.relatedProofs(db, refs, row.id, scope),
+      ]);
+      const pointedAt = new Set(refs.hashes);
+      const rank = { UPSTREAM: 0, SAME_RECORD: 1, DOWNSTREAM: 2 } as const;
+      const related: BlockchainProofLookupRelatedDTO[] = neighbours
+        .map((item) => ({
+          relation: pointedAt.has(item.dataHash.toLowerCase())
+            ? ("UPSTREAM" as const)
+            : refs.samplesOfBatchId && item.kind === "retained-samples"
+              ? ("DOWNSTREAM" as const)
+              : ("SAME_RECORD" as const),
+          kind: item.kind,
+          eventType: item.eventType,
+          version: item.version,
+          title: relatedTitle(item.eventType, asPayload(item.snapshot)),
+          transactionStatus: item.transactionStatus,
+          transactionHash: item.transactionHash,
+          recordedAt: item.recordedAt?.toISOString() ?? null,
+        }))
+        .sort((a, b) => rank[a.relation] - rank[b.relation])
+        .slice(0, 30);
+
+      const dto = toDTO(row);
+      return {
+        proof: {
+          id: dto.id,
+          kind: dto.kind,
+          version: dto.version,
+          eventType: dto.eventType,
+          dataHash: dto.dataHash,
+          transactionStatus: dto.transactionStatus,
+          transactionHash: dto.transactionHash,
+          blockNumber: dto.blockNumber,
+          networkName: dto.networkName,
+          contractAddress: dto.contractAddress,
+          explorerUrl: dto.explorerUrl,
+          recordedAt: dto.recordedAt,
+          createdAt: dto.createdAt,
+        },
+        chainRecordId: proofRecordId(row.id),
+        matchedBy,
+        verdict: verdictOf(checks, {
+          confirmed: row.transactionStatus === "CONFIRMED",
+          unchecked,
+        }),
+        checks,
+        summary: summarize(snapshot, names),
+        related,
+      };
     },
     /** Grade meals of a day to pick from; a school only sees its own. */
     async gradeMeals(

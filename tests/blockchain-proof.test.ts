@@ -26,6 +26,7 @@ import {
   safeError,
   type ProofChain,
 } from "../src/modules/blockchain-proof/blockchain-proof.service";
+import { emptyNames } from "../src/modules/blockchain-proof/blockchain-proof.lookup";
 import {
   mealStatus,
   type VersionRow,
@@ -501,6 +502,21 @@ function proofHarness(
       Promise.resolve(
         versions.filter((v) => v.kind === kind && v.recordId === recordId),
       ),
+    findByHash: (_db: unknown, hash: string) => {
+      const byTransaction = versions.find((v) => v.transactionHash === hash);
+      if (byTransaction)
+        return Promise.resolve({
+          row: byTransaction,
+          matchedBy: "TRANSACTION_HASH" as const,
+        });
+      const byRecord = versions.find((v) => proofRecordId(v.id) === hash);
+      return Promise.resolve(
+        byRecord ? { row: byRecord, matchedBy: "RECORD_ID" as const } : null,
+      );
+    },
+    lookupNames: () => Promise.resolve(emptyNames()),
+    relatedProofs: (_db: unknown, _refs: unknown, selfId: string) =>
+      Promise.resolve(versions.filter((v) => v.id !== selfId)),
     markSubmitted: (
       _db: unknown,
       _kind: string,
@@ -1677,4 +1693,173 @@ void test("public journey hides operational details and never saves a check", as
       ),
     { statusCode: 409 },
   );
+});
+
+void test("lookup finds a proof by transaction hash or record id and matches the chain", async () => {
+  const h = proofHarness();
+  const ref = (await h.service.prepareDeliveryInspected(tx, A, B))!;
+  await h.service.anchorVersion(ref);
+  const sent = h.versions[0].transactionHash!;
+
+  const byTransaction = await h.service.lookup({ hash: sent }, verifier);
+  assert.equal(byTransaction.matchedBy, "TRANSACTION_HASH");
+  assert.equal(byTransaction.verdict, "MATCH");
+  assert.deepEqual(
+    byTransaction.checks.map((c) => [c.key, c.status]),
+    [
+      ["snapshot", "PASS"],
+      ["chain", "PASS"],
+      ["transaction", "PASS"],
+    ],
+  );
+  assert.equal(byTransaction.chainRecordId, proofRecordId(ref.id));
+  assert.match(byTransaction.summary.title, /DL-1/);
+  assert.equal(byTransaction.proof.transactionHash, sent);
+  assert.equal("snapshot" in byTransaction, false);
+  assert.doesNotMatch(
+    JSON.stringify(byTransaction),
+    /createdByUserId|lastError/,
+  );
+
+  const byRecord = await h.service.lookup(
+    { hash: proofRecordId(ref.id) },
+    verifier,
+  );
+  assert.equal(byRecord.matchedBy, "RECORD_ID");
+  assert.equal(byRecord.proof.id, ref.id);
+});
+
+void test("lookup reports each failing layer as a mismatch", async () => {
+  const build = async () => {
+    const h = proofHarness();
+    const ref = (await h.service.prepareDeliveryInspected(tx, A, B))!;
+    await h.service.anchorVersion(ref);
+    return { h, ref, sent: h.versions[0].transactionHash! };
+  };
+  const failing = (
+    result: Awaited<
+      ReturnType<typeof build>
+    >["h"]["service"]["lookup"] extends (...args: never[]) => Promise<infer R>
+      ? R
+      : never,
+  ) => result.checks.filter((c) => c.status === "FAIL").map((c) => c.key);
+
+  const edited = await build();
+  (edited.h.versions[0].snapshot as { vehiclePlate: string }).vehiclePlate =
+    "99X-999";
+  const snapshotResult = await edited.h.service.lookup(
+    { hash: edited.sent },
+    verifier,
+  );
+  assert.equal(snapshotResult.verdict, "MISMATCH");
+  assert.deepEqual(failing(snapshotResult), ["snapshot"]);
+
+  const swapped = await build();
+  swapped.h.onChain.set(proofRecordId(swapped.ref.id), hashOf("e"));
+  const chainResult = await swapped.h.service.lookup(
+    { hash: swapped.sent },
+    verifier,
+  );
+  assert.equal(chainResult.verdict, "MISMATCH");
+  assert.deepEqual(failing(chainResult), ["chain"]);
+
+  const absent = await build();
+  absent.h.onChain.delete(proofRecordId(absent.ref.id));
+  assert.deepEqual(
+    failing(await absent.h.service.lookup({ hash: absent.sent }, verifier)),
+    ["chain"],
+  );
+
+  const moved = await build();
+  moved.h.txStates.set(moved.sent, { state: "mined", blockNumber: 99 });
+  const blockResult = await moved.h.service.lookup(
+    { hash: moved.sent },
+    verifier,
+  );
+  assert.equal(blockResult.verdict, "MISMATCH");
+  assert.deepEqual(failing(blockResult), ["transaction"]);
+
+  const gone = await build();
+  gone.h.txStates.delete(gone.sent);
+  assert.deepEqual(
+    failing(await gone.h.service.lookup({ hash: gone.sent }, verifier)),
+    ["transaction"],
+  );
+});
+
+void test("lookup never calls a missing chain a mismatch, and skips the chain before confirmation", async () => {
+  const waiting = proofHarness({ failRead: true });
+  const ref = (await waiting.service.prepareDeliveryInspected(tx, A, B))!;
+  const recordId = proofRecordId(ref.id);
+  const prepared = await waiting.service.lookup({ hash: recordId }, verifier);
+  assert.equal(prepared.verdict, "NOT_ON_CHAIN");
+  assert.deepEqual(
+    prepared.checks.map((c) => c.status),
+    ["PASS", "SKIPPED", "SKIPPED"],
+  );
+
+  const down = proofHarness({ failRead: true });
+  const sentRef = (await down.service.prepareDeliveryInspected(tx, A, B))!;
+  Object.assign(down.versions[0], {
+    transactionStatus: "CONFIRMED",
+    transactionHash: hashOf("a"),
+    blockNumber: 7n,
+  });
+  down.txStates.set(hashOf("a"), { state: "mined", blockNumber: 7 });
+  const offline = await down.service.lookup(
+    { hash: proofRecordId(sentRef.id) },
+    verifier,
+  );
+  assert.equal(offline.verdict, "UNCHECKED");
+  assert.equal(
+    offline.checks.some((c) => c.status === "FAIL"),
+    false,
+  );
+
+  const other = proofHarness();
+  const otherRef = (await other.service.prepareDeliveryInspected(tx, A, B))!;
+  await other.service.anchorVersion(otherRef);
+  other.versions[0].networkName = "localhost";
+  const elsewhere = await other.service.lookup(
+    { hash: other.versions[0].transactionHash! },
+    verifier,
+  );
+  assert.equal(elsewhere.verdict, "UNCHECKED");
+});
+
+void test("lookup answers 404 for an unknown hash and 403 without traceability access", async () => {
+  const h = proofHarness();
+  await h.service.prepareDeliveryInspected(tx, A, B);
+  await assert.rejects(
+    () => h.service.lookup({ hash: hashOf("9") }, verifier),
+    { statusCode: 404 },
+  );
+  await assert.rejects(
+    () =>
+      h.service.lookup(
+        { hash: hashOf("9") },
+        { ...verifier, permissions: ["registration.view"] },
+      ),
+    { statusCode: 403 },
+  );
+});
+
+void test("lookup links a cooking batch up to its delivery inspection", async () => {
+  const h = proofHarness();
+  const inspected = (await h.service.prepareDeliveryInspected(tx, A, B))!;
+  const cooking = (await h.service.prepareCookingCompleted(tx, B, B))!;
+  await h.service.anchorVersion(inspected);
+  await h.service.anchorVersion(cooking);
+  const batch = h.versions.find((v) => v.kind === "cooking-batches")!;
+  const result = await h.service.lookup(
+    { hash: batch.transactionHash! },
+    verifier,
+  );
+  const upstream = result.related.filter((r) => r.relation === "UPSTREAM");
+  assert.deepEqual(
+    upstream.map((r) => r.kind),
+    ["deliveries"],
+  );
+  assert.match(upstream[0].title, /DL-1/);
+  assert.ok(upstream[0].transactionHash);
 });

@@ -76,6 +76,17 @@ export const publicGradeChainQuerySchema = z.strictObject({
   verify,
 });
 
+/** A transaction hash or on-chain record id: `0x` + 64 hex, kept lowercase as stored. */
+export const lookupQuerySchema = z.strictObject({
+  hash: z
+    .string({ error: "Mã blockchain không hợp lệ." })
+    .trim()
+    .regex(/^0x[0-9a-fA-F]{64}$/, {
+      error: "Mã blockchain gồm 0x và 64 ký tự thập lục phân.",
+    })
+    .transform((value) => value.toLowerCase()),
+});
+
 export const validateRecordParams = (value: unknown) =>
   parseRequest(recordParamsSchema, value);
 export const validateVersionParams = (value: unknown) =>
@@ -98,3 +109,5 @@ export const validatePublicGradeParams = (value: unknown) =>
   parseRequest(publicGradeParamsSchema, value);
 export const validatePublicGradeChainQuery = (value: unknown) =>
   parseRequest(publicGradeChainQuerySchema, value);
+export const validateLookupQuery = (value: unknown) =>
+  parseRequest(lookupQuerySchema, value);
