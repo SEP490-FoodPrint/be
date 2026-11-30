@@ -139,9 +139,6 @@ function harness() {
           { schoolId: SCHOOL, startDate: new Date("2026-09-07"), holidays: [] },
         ]),
     },
-    schoolGrade: {
-      findMany: () => Promise.resolve([{ id: "g1", name: "Khối 1" }]),
-    },
     school: { findUnique: () => Promise.resolve({ name: "Trường Minh Khai" }) },
   } as unknown as PrismaClient;
   return { db, emails, menus, users };
@@ -337,32 +334,64 @@ void test("reminders run Friday-Sunday after 08:00 Vietnam and remind pending bo
     1,
   );
 });
-void test("nutrition reminders stay once daily across missing/draft/revision and restart", async () => {
-  await withTraceOrigin(async () => {
-    const h = harness();
-    const menu = h.menus.pop()!;
-    const now = new Date("2026-11-20T03:00:00Z");
-    assert.equal(await runMenuDeadlineReminders(now, { db: h.db }), 1);
-    assert.match([...h.emails.values()][0].subject, /Nhắc tạo/);
-    assert.match(
-      [...h.emails.values()][0].text,
-      /\/school\/menu-planning\/create\?week=2026-11-23&mode=create/,
-    );
-    h.menus.push({ ...menu, status: "DRAFT" });
-    assert.equal(await runMenuDeadlineReminders(now, { db: h.db }), 0);
-    h.menus[0].status = "REVISION_REQUIRED";
+void test("FR-015: Friday-Sunday sends no nutrition reminder for missing, draft or revision menus", async () => {
+  const h = harness();
+  const menu = h.menus.pop()!;
+  // Tuần tới chưa có thực đơn: trước đây gửi "Nhắc tạo thực đơn dinh dưỡng".
+  for (const now of [
+    "2026-11-20T03:00:00Z",
+    "2026-11-21T03:00:00Z",
+    "2026-11-22T03:00:00Z",
+  ])
     assert.equal(
-      await runMenuDeadlineReminders(new Date("2026-11-21T03:00:00Z"), {
-        db: h.db,
-      }),
+      await runMenuDeadlineReminders(new Date(now), { db: h.db }),
+      0,
+    );
+  h.menus.push({ ...menu, status: "DRAFT" });
+  assert.equal(
+    await runMenuDeadlineReminders(new Date("2026-11-20T03:00:00Z"), {
+      db: h.db,
+    }),
+    0,
+  );
+  h.menus[0].status = "REVISION_REQUIRED";
+  assert.equal(
+    await runMenuDeadlineReminders(new Date("2026-11-21T03:00:00Z"), {
+      db: h.db,
+    }),
+    0,
+  );
+  assert.equal(h.emails.size, 0);
+});
+void test("FR-015: Friday-Sunday still reminds the board about pending menus while nutrition gets nothing", async () => {
+  const h = harness();
+  // Cùng tuần tới có một bản nháp: trước đây dinh dưỡng cũng nhận "Nhắc hoàn thành và gửi duyệt".
+  h.menus.push({
+    ...h.menus[0],
+    id: "33333333-3333-4333-8333-333333333333",
+    title: "Bản nháp khối 2",
+    status: "DRAFT",
+    grades: [{ gradeId: "g2", grade: { name: "Khối 2" } }],
+  });
+  for (const [index, now] of [
+    "2026-11-20T03:00:00Z",
+    "2026-11-21T03:00:00Z",
+    "2026-11-22T03:00:00Z",
+  ].entries()) {
+    assert.equal(
+      await runMenuDeadlineReminders(new Date(now), { db: h.db }),
       1,
     );
-    assert.match([...h.emails.values()][1].text, /cần chỉnh sửa/);
+    assert.equal(h.emails.size, index + 1);
+  }
+  for (const mail of h.emails.values()) {
+    assert.equal(mail.recipientEmail, "board@example.com");
     assert.match(
-      [...h.emails.values()][1].text,
-      /\/school\/menu-planning\/create\?week=2026-11-23&mode=complete/,
+      mail.menuEventKey,
+      /^menu-reminder\/[^/]+\/2026-11-23\/board\//,
     );
-  });
+    assert.doesNotMatch(mail.subject, /Nhắc tạo|Nhắc hoàn thành/);
+  }
 });
 void test("closed school weeks have no reminders", async (t) => {
   const h = harness();

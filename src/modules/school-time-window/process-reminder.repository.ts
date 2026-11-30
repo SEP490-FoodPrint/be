@@ -1,0 +1,246 @@
+import type {
+  Prisma,
+  PrismaClient,
+  SchoolProcess,
+  SupplyRequestStatus,
+} from "../../generated/prisma/client";
+import { DELIVERY_RECEIPT_REMINDER_ROLES } from "./school-process";
+
+/** Truy vấn của job cảnh báo trước mốc thời gian quy trình (specs/school-time-windows, FR-007, FR-009, FR-010). */
+export type ProcessReminderDb = PrismaClient | Prisma.TransactionClient;
+
+/**
+ * Đơn tươi còn hiệu lực với nhà cung cấp ở bước nhận hàng (FR-010): đã gửi NCC (`SENT`), NCC đã nhận (`ACCEPTED`)
+ * hoặc đang giao (`IN_PROGRESS`). `DRAFT` chưa gửi NCC, `CANCELLED` đã huỷ, `COMPLETED` đã nhận đủ hàng.
+ */
+export const DELIVERY_RECEIPT_ORDER_STATUSES = [
+  "SENT",
+  "ACCEPTED",
+  "IN_PROGRESS",
+] as const satisfies readonly SupplyRequestStatus[];
+
+const recipientSelect = {
+  email: true,
+  fullName: true,
+} as const satisfies Prisma.UserSelect;
+
+export type ProcessReminderRecipientRow = Prisma.UserGetPayload<{
+  select: typeof recipientSelect;
+}>;
+
+export interface ProcessReminderSchoolsFilter {
+  processes: readonly SchoolProcess[];
+  /** Khoảng ngày của mốc đang xét (giờ Việt Nam, 00:00 UTC). */
+  from: Date;
+  to: Date;
+}
+
+export interface ProcessReminderDispatchFilter {
+  schoolIds: readonly string[];
+  processes: readonly SchoolProcess[];
+  occurrenceDates: readonly Date[];
+}
+
+export interface ProcessReminderDispatchClaim {
+  schoolId: string;
+  process: SchoolProcess;
+  occurrenceDate: Date;
+  minutesBefore: number;
+}
+
+export interface ProcessReminderOutboxRow {
+  menuEventKey: string;
+  recipientEmail: string;
+  subject: string;
+  text: string;
+  html: string;
+}
+
+export interface ProcessReminderRuleRow {
+  process: SchoolProcess;
+  minutesBefore: number;
+}
+
+export interface ProcessReminderRoleRow {
+  process: SchoolProcess;
+  roleCode: string;
+}
+
+export interface ProcessReminderSchoolRow {
+  id: string;
+  name: string;
+  lunchTime: Date | null;
+  afternoonMealTime: Date | null;
+  processWindows: {
+    process: SchoolProcess;
+    dayOfWeek: number | null;
+    timeOfDay: Date;
+  }[];
+  academicYears: {
+    startDate: Date;
+    endDate: Date;
+    holidays: Prisma.JsonValue;
+  }[];
+}
+
+/** Hợp đồng repository; runtime và test chỉ phụ thuộc vào interface này. */
+export interface ProcessReminderRepository {
+  activeRules(db: ProcessReminderDb): Promise<ProcessReminderRuleRow[]>;
+  reminderRoles(db: ProcessReminderDb): Promise<ProcessReminderRoleRow[]>;
+  activeSchools(
+    db: ProcessReminderDb,
+    filter: ProcessReminderSchoolsFilter,
+  ): Promise<ProcessReminderSchoolRow[]>;
+  existingDispatches(
+    db: ProcessReminderDb,
+    filter: ProcessReminderDispatchFilter,
+  ): Promise<ProcessReminderDispatchClaim[]>;
+  schoolRoleRecipients(
+    db: ProcessReminderDb,
+    schoolId: string,
+    roleCodes: readonly string[],
+  ): Promise<ProcessReminderRecipientRow[]>;
+  supplierRecipients(
+    db: ProcessReminderDb,
+    order: { schoolId: string; deliveryDate: Date; batchNo: number },
+  ): Promise<ProcessReminderRecipientRow[]>;
+  claimDispatch(
+    tx: Prisma.TransactionClient,
+    claim: ProcessReminderDispatchClaim,
+  ): Promise<boolean>;
+  queueEmails(
+    tx: Prisma.TransactionClient,
+    rows: readonly ProcessReminderOutboxRow[],
+  ): Promise<number>;
+}
+
+export function createProcessReminderRepository(): ProcessReminderRepository {
+  return {
+    activeRules(db) {
+      return db.processReminderRule.findMany({
+        where: { isActive: true },
+        select: { process: true, minutesBefore: true },
+        orderBy: [{ process: "asc" }, { minutesBefore: "asc" }],
+      });
+    },
+    reminderRoles(db) {
+      return db.processReminderRole.findMany({
+        select: { process: true, roleCode: true },
+        orderBy: [{ process: "asc" }, { roleCode: "asc" }],
+      });
+    },
+    /** Trường `ACTIVE` có mốc của quy trình đang có cảnh báo và có năm học giao khoảng ngày xét. */
+    activeSchools(db, filter) {
+      const processes = [...filter.processes];
+      const yearInRange = {
+        startDate: { lte: filter.to },
+        endDate: { gte: filter.from },
+      } satisfies Prisma.SchoolAcademicYearWhereInput;
+      const hasMilestone: Prisma.SchoolWhereInput[] = [
+        { processWindows: { some: { process: { in: processes } } } },
+        ...(processes.includes("LUNCH") ? [{ lunchTime: { not: null } }] : []),
+        ...(processes.includes("AFTERNOON_MEAL")
+          ? [{ afternoonMealTime: { not: null } }]
+          : []),
+      ];
+      return db.school.findMany({
+        where: {
+          status: "ACTIVE",
+          academicYears: { some: yearInRange },
+          OR: hasMilestone,
+        },
+        select: {
+          id: true,
+          name: true,
+          lunchTime: true,
+          afternoonMealTime: true,
+          processWindows: {
+            where: { process: { in: processes } },
+            select: { process: true, dayOfWeek: true, timeOfDay: true },
+          },
+          academicYears: {
+            where: yearInRange,
+            select: { startDate: true, endDate: true, holidays: true },
+          },
+        },
+        orderBy: { id: "asc" },
+      });
+    },
+    existingDispatches(db, filter) {
+      return db.processReminderDispatch.findMany({
+        where: {
+          schoolId: { in: [...filter.schoolIds] },
+          process: { in: [...filter.processes] },
+          occurrenceDate: { in: [...filter.occurrenceDates] },
+        },
+        select: {
+          schoolId: true,
+          process: true,
+          occurrenceDate: true,
+          minutesBefore: true,
+        },
+      });
+    },
+    /** FR-009: tài khoản `ACTIVE` của trường, có email, thuộc các vai trò nhận. */
+    schoolRoleRecipients(db, schoolId, roleCodes) {
+      if (!roleCodes.length) return Promise.resolve([]);
+      return db.user.findMany({
+        where: {
+          schoolId,
+          status: "ACTIVE",
+          email: { not: null },
+          roleCode: { in: [...roleCodes] },
+        },
+        select: recipientSelect,
+        orderBy: { id: "asc" },
+      });
+    },
+    /**
+     * FR-010: tài khoản `ACTIVE` có email, vai trò nhà cung cấp, của NCC có đơn tươi (`DIRECT_USE`) còn hiệu lực
+     * giao cho trường đúng ngày giao và đúng đợt.
+     */
+    supplierRecipients(db, order) {
+      return db.user.findMany({
+        where: {
+          status: "ACTIVE",
+          email: { not: null },
+          roleCode: { in: [...DELIVERY_RECEIPT_REMINDER_ROLES] },
+          Supplier: {
+            supplyRequests: {
+              some: {
+                schoolId: order.schoolId,
+                orderType: "DIRECT_USE",
+                batchNo: order.batchNo,
+                requestedDeliveryDate: order.deliveryDate,
+                status: { in: [...DELIVERY_RECEIPT_ORDER_STATUSES] },
+              },
+            },
+          },
+        },
+        select: recipientSelect,
+        orderBy: { id: "asc" },
+      });
+    },
+    /**
+     * Giành quyền gửi bằng UNIQUE của `process_reminder_dispatches` (FR-007): `ON CONFLICT DO NOTHING` chờ
+     * transaction đang giữ cùng khoá rồi trả `false` nếu tiến trình khác đã ghi.
+     */
+    async claimDispatch(tx, claim) {
+      const { count } = await tx.processReminderDispatch.createMany({
+        data: [claim],
+        skipDuplicates: true,
+      });
+      return count === 1;
+    },
+    async queueEmails(tx, rows) {
+      if (!rows.length) return 0;
+      const { count } = await tx.emailOutbox.createMany({
+        data: [...rows],
+        skipDuplicates: true,
+      });
+      return count;
+    },
+  };
+}
+
+export const processReminderRepository = createProcessReminderRepository();
