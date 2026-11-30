@@ -7390,7 +7390,6 @@ void test("authorization with real PostgreSQL, scoped HTTP APIs and concurrent a
             JSON.stringify({
               name: "New school from Figma",
               locationId: onboardingWard.id,
-              code: "ONBOARDING-" + randomUUID(),
             }),
           );
           form.delete("certificate_0");
@@ -7463,12 +7462,10 @@ void test("authorization with real PostgreSQL, scoped HTTP APIs and concurrent a
           body: JSON.stringify(editBody),
         });
         assert.equal(pendingEdit.status, 409);
-        const staleEdit = await http.request("/api/auth/onboarding", {
-          method: "POST",
-          headers: { ...ownHeaders, "Content-Type": "application/json" },
-          body: JSON.stringify(editBody),
-        });
-        assert.equal(staleEdit.status, 409);
+        assert.equal(
+          record(record(pendingEdit.body).error).code,
+          "REGISTRATION_PENDING_LOCKED",
+        );
         const detail = await request(
           `/api/registration-requests/${id}`,
           system.id,
@@ -7723,7 +7720,7 @@ void test("authorization with real PostgreSQL, scoped HTTP APIs and concurrent a
           name: "Corrected school",
           locationId: onboardingWard.id,
           address: "Preserved school profile address",
-          code: "ONBOARDING-" + randomUUID(),
+          expectedUpdatedAt: rejectedData.updatedAt,
         }),
       });
       assert.equal(resubmitted.status, 201);
@@ -7881,7 +7878,7 @@ void test("authorization with real PostgreSQL, scoped HTTP APIs and concurrent a
         record(record(staleContact.body).error).code,
         "REGISTRATION_STALE",
       );
-      const code = String(record(row.profileData).code);
+      const code = "ONBOARDING-" + randomUUID();
       await db.school.update({ where: { id: schoolA.id }, data: { code } });
       try {
         const organizationConflict = await request(

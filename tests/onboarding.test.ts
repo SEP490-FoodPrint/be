@@ -113,13 +113,11 @@ void test("school onboarding requires only name and rejects fields absent from t
       phone: null,
       address: null,
       locationId: null,
-      code: null,
     },
   });
   const full = validateOnboarding(
     {
       name: "A",
-      code: "S01",
       email: " CONTACT@EXAMPLE.TEST ",
       phone: "0123",
       address: "Địa chỉ",
@@ -131,6 +129,7 @@ void test("school onboarding requires only name and rejects fields absent from t
     {},
     { name: " " },
     { name: "A", websiteUrl: "https://example.test" },
+    { name: "A", code: "S01" },
     { name: "A", schoolId: randomUUID() },
     { name: "A", status: "ACTIVE" },
     { name: "A", supportingDocuments: ["https://attacker.test/file"] },
@@ -828,6 +827,7 @@ function editFixture(
     storage,
     proofEvents,
     writes: () => writes,
+    writtenProfile: () => lastWrite?.profileData,
     // Service thật (không bọc readSubmission) để gắn vào controller HTTP trong các test UTCID.
     onboarding: createOnboardingService(
       () => Promise.resolve(db),
@@ -946,6 +946,27 @@ void test("school first submission also queues a pending confirmation without cr
   assert.equal(fixture.notifications[0]?.recipientEmail, fixture.user.email);
 });
 
+void test("resubmitting a rejected school application preserves its legacy code in storage", async () => {
+  const fixture = editFixture("REJECTED");
+  fixture.user.orgType = "SCHOOL";
+  fixture.user.role = "SCHOOL_ADMINISTRATION";
+  Object.assign(fixture.row, {
+    requestType: "SCHOOL",
+    profileData: { name: "School", code: "LEGACY" },
+  });
+  const result = await fixture.service.submit(fixture.user, {
+    name: "Updated school",
+    expectedUpdatedAt: fixture.row.updatedAt.toISOString(),
+  });
+  assert.equal(result.status, "PENDING");
+  assert.equal(result.profileData.name, "Updated school");
+  assert.equal(Object.hasOwn(result.profileData, "code"), false);
+  assert.partialDeepStrictEqual(fixture.writtenProfile(), {
+    name: "Updated school",
+    code: "LEGACY",
+  });
+});
+
 void test("foreign document IDs and stale form versions fail before any upload or write", async () => {
   for (const mutation of [
     { retainedDocuments: [{ id: randomUUID(), field: "certificate_0" }] },
@@ -973,19 +994,19 @@ void test("approved applications remain immutable and rejected edits append mult
     (error: unknown) => error instanceof HttpError && error.statusCode === 409,
   );
   assert.equal(fixture.writes(), 0);
-  const pending = editFixture("REJECTED");
-  const result = await pending.service.submit(
-    pending.user,
-    retainedBody(pending),
+  const rejected = editFixture("REJECTED");
+  const result = await rejected.service.submit(
+    rejected.user,
+    retainedBody(rejected),
     [file("certificate_0"), file("certificate_0")],
   );
   assert.equal(result.documents.length, 3);
   assert(
-    result.documents.some((document) => document.id === pending.document.id),
+    result.documents.some((document) => document.id === rejected.document.id),
   );
-  assert.equal(pending.writes(), 1);
-  assert.equal(pending.uploaded.length, 2);
-  assert.deepEqual(pending.removed, []);
+  assert.equal(rejected.writes(), 1);
+  assert.equal(rejected.uploaded.length, 2);
+  assert.deepEqual(rejected.removed, []);
 });
 
 void test("submissions store each new file's SHA-256 and anchor the proof only after commit", async () => {
@@ -1340,7 +1361,7 @@ type SubmitEnvelope = {
       certifications?: unknown[];
     };
   };
-  error?: { fields: { field: string; message: string }[] };
+  error?: { code?: string; fields?: { field: string; message: string }[] };
 };
 const SUBMITTED = "Đã gửi hồ sơ; tài khoản chờ System Admin duyệt";
 const INVALID_INPUT = "Thông tin chưa đúng. Kiểm tra lại.";
@@ -1411,13 +1432,14 @@ function expectBusinessError(
   response: Awaited<ReturnType<typeof submitHttp>>,
   statusCode: number,
   message: string,
+  code?: string,
 ) {
   assert.equal(response.status, statusCode);
   assert.equal(response.body.success, false);
   assert.equal(response.body.statusCode, statusCode);
   assert.equal(response.body.message, message);
   assert.equal(response.body.data, undefined);
-  assert.equal(response.body.error, undefined);
+  assert.deepEqual(response.body.error, code ? { code } : undefined);
 }
 
 void test("UTCID01 [N] submit: nhà cung cấp nộp lần đầu hợp lệ → 201 PENDING, cấp mã FP-RG, gửi 1 email", async (context) => {
@@ -1439,10 +1461,18 @@ void test("UTCID02 [N] submit: trường học nộp lần đầu hợp lệ →
   fixture.user.orgType = "SCHOOL";
   fixture.user.role = "SCHOOL_ADMINISTRATION";
   fixture.row.requestType = "SCHOOL";
-  const data = expectCreated(
+  expectFieldError(
     await submitHttp(context, fixture, {
       name: "Trường Tiểu học A",
       code: "TH-A",
+    }),
+    "code",
+    "Thông tin không hợp lệ",
+  );
+  assert.equal(fixture.writes(), 0);
+  const data = expectCreated(
+    await submitHttp(context, fixture, {
+      name: "Trường Tiểu học A",
     }),
   );
   assert.equal(data.requestType, "SCHOOL");
@@ -1600,7 +1630,8 @@ void test("UTCID15 [A] submit: hồ sơ PENDING sửa không kèm expectedUpdate
   expectBusinessError(
     await submitHttp(context, fixture, supplierBody()),
     409,
-    "Hồ sơ đang chờ duyệt, không sửa được.",
+    "Hồ sơ đang chờ xét duyệt và không thể chỉnh sửa",
+    "REGISTRATION_PENDING_LOCKED",
   );
   assert.equal(fixture.writes(), 0);
   assert.equal(fixture.notifications.length, 0);
@@ -1623,7 +1654,11 @@ void test("UTCID16 [A] submit: hồ sơ đã APPROVED → 409 không được ch
 void test("UTCID17 [N] submit: hồ sơ REJECTED nộp lại hợp lệ → 201 về PENDING, giữ mã hồ sơ, gửi lại 1 email", async (context) => {
   const fixture = editFixture("REJECTED");
   const data = expectCreated(
-    await submitHttp(context, fixture, supplierBody()),
+    await submitHttp(
+      context,
+      fixture,
+      supplierBody({ expectedUpdatedAt: fixture.row.updatedAt.toISOString() }),
+    ),
   );
   assert.equal(data.id, fixture.row.id);
   assert.equal(data.registrationID, fixture.row.code);
@@ -1634,18 +1669,21 @@ void test("UTCID17 [N] submit: hồ sơ REJECTED nộp lại hợp lệ → 201 
   assert.equal(fixture.notifications[0]?.registrationId, fixture.row.id);
 });
 
-void test("UTCID18 [A] submit: hồ sơ PENDING sửa với expectedUpdatedAt đúng → 409 đang chờ duyệt, không ghi", async (context) => {
+void test("UTCID18 [A] submit: hồ sơ PENDING bị khóa trước khi tải tệp hoặc ghi dù expectedUpdatedAt đúng", async () => {
   const fixture = editFixture("PENDING");
-  expectBusinessError(
-    await submitHttp(
-      context,
-      fixture,
-      supplierBody({ expectedUpdatedAt: fixture.row.updatedAt.toISOString() }),
-    ),
-    409,
-    "Hồ sơ đang chờ duyệt, không sửa được.",
+  await assert.rejects(
+    fixture.service.submit(fixture.user, retainedBody(fixture), [
+      file("certificate_0"),
+    ]),
+    (error: unknown) =>
+      error instanceof HttpError &&
+      error.statusCode === 409 &&
+      error.code === "REGISTRATION_PENDING_LOCKED" &&
+      error.message === "Hồ sơ đang chờ xét duyệt và không thể chỉnh sửa",
   );
   assert.equal(fixture.writes(), 0);
+  assert.deepEqual(fixture.uploaded, []);
+  assert.deepEqual(fixture.removed, []);
   assert.equal(fixture.notifications.length, 0);
 });
 
