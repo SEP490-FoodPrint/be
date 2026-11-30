@@ -183,13 +183,17 @@ function deliveryItems(
           ),
         ].slice(0, MAX_USED_BY)
       : null;
-    const lots = list(item.lots).map((lot) => {
+    const children = list(item.lots).map((lot) => {
       const expiry = dateOnly(lot.expiryDate);
-      return `Lô ${text(lot.lotCode) ?? "—"} (${quantity(lot.receivedQuantity ?? lot.quantity, lot.unit)}${expiry ? `, HSD ${expiry}` : ""})`;
+      return {
+        primary: `Lô ${text(lot.lotCode) ?? "—"}`,
+        secondary: `${quantity(lot.receivedQuantity ?? lot.quantity, lot.unit)}${expiry ? ` · HSD ${expiry}` : ""}`,
+      };
     });
     return {
-      primary: `${nameOf(names.ingredients, item.ingredientId)} — ${quantity(item.actualQuantity ?? item.quantity, item.unit)}`,
-      secondary: lots.length ? lots.join("; ") : null,
+      primary: nameOf(names.ingredients, item.ingredientId),
+      secondary: quantity(item.actualQuantity ?? item.quantity, item.unit),
+      ...(children.length ? { children } : {}),
       ...(usedBy ? { usedBy } : {}),
     };
   });
@@ -271,14 +275,37 @@ export function summarize(
       };
     }
     case "COOKING_COMPLETED": {
-      const dishes = list(snapshot.dishes).map((dish) => ({
-        primary: nameOf(names.dishes, dish.dishId),
-        secondary: `${num(dish.plannedPortions) ?? "—"} suất`,
-      }));
-      const lots = list(snapshot.lots).map((lot) => ({
-        primary: `${nameOf(names.lots, lot.ingredientLotId)} — ${quantity(lot.quantityUsed, lot.unit)}`,
-        secondary: `Dùng cho ${nameOf(names.dishes, lot.dishId)}`,
-      }));
+      // Each dish opens onto the ingredient lots it used; lots of an unlisted dish get a row too.
+      const lotsByDish = new Map<
+        string,
+        { primary: string; secondary: string | null }[]
+      >();
+      for (const lot of list(snapshot.lots)) {
+        const key = text(lot.dishId) ?? "";
+        lotsByDish.set(key, [
+          ...(lotsByDish.get(key) ?? []),
+          {
+            primary: nameOf(names.lots, lot.ingredientLotId),
+            secondary: quantity(lot.quantityUsed, lot.unit),
+          },
+        ]);
+      }
+      const listed = new Set<string>();
+      const dishes = list(snapshot.dishes).map((dish) => {
+        listed.add(text(dish.dishId) ?? "");
+        return {
+          primary: nameOf(names.dishes, dish.dishId),
+          secondary: `${num(dish.plannedPortions) ?? "—"} suất`,
+          children: lotsByDish.get(text(dish.dishId) ?? "") ?? [],
+        };
+      });
+      for (const [dishId, children] of lotsByDish)
+        if (!listed.has(dishId))
+          dishes.push({
+            primary: nameOf(names.dishes, dishId),
+            secondary: "—",
+            children,
+          });
       return {
         title: `${base} ${text(snapshot.batchCode) ?? ""}`.trim(),
         subtitle: MEAL_LABELS[text(snapshot.mealType) ?? ""] ?? null,
@@ -291,12 +318,9 @@ export function summarize(
             nameOf(names.users, snapshot.completedByUserId),
           ),
         ),
-        sections: [
-          ...(dishes.length ? [{ title: "Món đã nấu", rows: dishes }] : []),
-          ...(lots.length
-            ? [{ title: "Lô nguyên liệu đã dùng", rows: lots }]
-            : []),
-        ],
+        sections: dishes.length
+          ? [{ title: "Món đã nấu và nguyên liệu", rows: dishes }]
+          : [],
       };
     }
     case "SAMPLE_STORED":

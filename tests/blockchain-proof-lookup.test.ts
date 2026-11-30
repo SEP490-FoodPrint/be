@@ -98,8 +98,11 @@ void test("an inspection summary shows names, outcome, lots and every approval",
   assert.equal(facts["Người nhận"].value, "Nguyễn Văn A");
   assert.equal(facts["Nhận lúc"].format, "datetime");
   const [items, approvals] = summary.sections;
-  assert.equal(items.rows[0].primary, "Rau muống — 12.5 kg");
-  assert.equal(items.rows[0].secondary, "Lô L-01 (12.5 kg, HSD 05/12/2026)");
+  assert.equal(items.rows[0].primary, "Rau muống");
+  assert.equal(items.rows[0].secondary, "12.5 kg");
+  assert.deepEqual(items.rows[0].children, [
+    { primary: "Lô L-01", secondary: "12.5 kg · HSD 05/12/2026" },
+  ]);
   assert.deepEqual(
     approvals.rows.map((r) => r.primary.split(":")[1].trim()),
     ["Đồng ý", "Từ chối"],
@@ -148,8 +151,12 @@ void test("cooking, sample and distribution summaries read as plain facts", () =
   );
   assert.equal(cooking.title, "Mẻ nấu B-9");
   assert.equal(cooking.subtitle, "Bữa trưa");
+  assert.equal(cooking.sections.length, 1);
+  assert.equal(cooking.sections[0].rows[0].primary, "Canh bí");
   assert.equal(cooking.sections[0].rows[0].secondary, "120 suất");
-  assert.equal(cooking.sections[1].rows[0].primary, "Bí đỏ (lô L-2) — 3 kg");
+  assert.deepEqual(cooking.sections[0].rows[0].children, [
+    { primary: "Bí đỏ (lô L-2)", secondary: "3 kg" },
+  ]);
 
   const disposed = summarize(
     { type: "SAMPLE_DISPOSED", disposalNote: "Hết 24 giờ" },

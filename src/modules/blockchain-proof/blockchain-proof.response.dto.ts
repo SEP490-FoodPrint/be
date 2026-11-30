@@ -171,6 +171,8 @@ export interface BlockchainProofLookupSectionDTO {
   rows: {
     primary: string;
     secondary: string | null;
+    /** Lines shown when the row is opened: a delivery item's lots, or a dish's ingredients. */
+    children?: { primary: string; secondary: string | null }[];
     /**
      * Delivery items only: where the item's lots went (dish, batch, meal, date).
      * An empty list means not used yet; omitted when usage does not apply.
