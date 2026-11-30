@@ -94,7 +94,12 @@ import {
   validateMenuPortionGroups,
 } from "../src/modules/menu/menu.validation";
 import { createKitchenService } from "../src/modules/kitchen/kitchen.service";
-import { createDeliveryInspectionService } from "../src/modules/delivery/delivery.service";
+import { createDeliveryInspectionService as createInspectionServiceBase } from "../src/modules/delivery/delivery.service";
+import { withInspectionPhoto } from "./helpers/inspection-photo";
+
+const createDeliveryInspectionService = (
+  ...args: Parameters<typeof createInspectionServiceBase>
+) => withInspectionPhoto(createInspectionServiceBase(...args));
 import { validateDeliveryInspectionDecision } from "../src/modules/delivery/delivery.validation";
 import { validateKitchenFilters } from "../src/modules/kitchen/kitchen.validation";
 import { createRetainedSampleService } from "../src/modules/retained-sample/retained-sample.service";
