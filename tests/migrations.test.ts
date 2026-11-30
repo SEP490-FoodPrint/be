@@ -6241,4 +6241,174 @@ void test("versioned migrations on a fresh disposable local PostgreSQL database"
       }
     },
   );
+
+  await context.test(
+    "cooking_batch_menu_dishes: backfills one join row per batch dish, school/date for batches and groups, enforces FK and CHECK",
+    async () => {
+      const migration = "20261215000100_cooking_batch_menu_dishes";
+      const name = `foodprint_migration_test_batch_menus_${randomUUID().replaceAll("-", "")}`;
+      await db.query(`CREATE DATABASE "${name}"`);
+      recordLocalTestDatabase(name);
+      const fresh = new URL(url);
+      fresh.pathname = `/${name}`;
+      const client = new Client({ connectionString: fresh.toString() });
+      await client.connect();
+      const one = async (sql: string, values: unknown[] = []) =>
+        (await client.query<{ id: string }>(sql, values)).rows[0].id;
+      try {
+        // Một số migration cũ không ghi schema, cần search_path như các test khác.
+        await client.query(
+          "CREATE SCHEMA IF NOT EXISTS foodprint; SET search_path = foodprint, public;",
+        );
+        for (const version of migrationNames.filter(
+          (value) => value < migration,
+        ))
+          await client.query(
+            await readFile(
+              path.join(root, "prisma/migrations", version, "migration.sql"),
+              "utf8",
+            ),
+          );
+        const school = await one(
+          "INSERT INTO foodprint.schools(name) VALUES ('Batch menu school') RETURNING id",
+        );
+        const role = await one(
+          "INSERT INTO foodprint.roles(code,name,type) VALUES ('SCHOOL_KITCHEN_STAFF','Chef','SCHOOL') RETURNING id",
+        );
+        const user = await one(
+          "INSERT INTO foodprint.users(role_id,role_code,school_id,username,email,password_hash,full_name,status) VALUES ($1,'SCHOOL_KITCHEN_STAFF',$2,'batch-menu-chef','batch-menu-chef@example.test','fixture','Chef','ACTIVE') RETURNING id",
+          [role, school],
+        );
+        const week = await one(
+          "INSERT INTO foodprint.weekly_menus(school_id,created_by_user_id,week_start_date) VALUES ($1,$2,'2030-01-07') RETURNING id",
+          [school, user],
+        );
+        const day = await one(
+          "INSERT INTO foodprint.menu_days(weekly_menu_id,menu_date) VALUES ($1,'2030-01-08') RETURNING id",
+          [week],
+        );
+        const rice = await one(
+          "INSERT INTO foodprint.dishes(school_id,name,standard_quantity,standard_unit) VALUES ($1,'Cơm',150,'g') RETURNING id",
+          [school],
+        );
+        const soup = await one(
+          "INSERT INTO foodprint.dishes(school_id,name,standard_quantity,standard_unit) VALUES ($1,'Canh',150,'g') RETURNING id",
+          [school],
+        );
+        for (const dish of [rice, soup])
+          await client.query(
+            "INSERT INTO foodprint.menu_day_dishes(menu_day_id,dish_id,meal_type) VALUES ($1,$2,'LUNCH')",
+            [day, dish],
+          );
+        const group = await one(
+          "INSERT INTO foodprint.cooking_batch_groups(batch_code,menu_day_id,meal_type,created_by_user_id) VALUES ('MIG-BG',$1,'LUNCH',$2) RETURNING id",
+          [day, user],
+        );
+        // Lô mới chỉ có một món và phải có món khi commit (trigger cooking_batch_single_dish /
+        // cooking_batch_requires_dish): mỗi lô chèn cùng món của nó trong một transaction.
+        const insertBatch = async (
+          code: string,
+          dish: string,
+          dishPortions: number | null,
+        ) => {
+          await client.query("BEGIN");
+          const id = await one(
+            "INSERT INTO foodprint.cooking_batches(batch_code,batch_group_id,menu_day_id,meal_type,cooking_mode_applied,created_by_user_id,planned_portions) VALUES ($1,$2,$3,'LUNCH','COMBINE_LOTS',$4,30) RETURNING id",
+            [code, group, day, user],
+          );
+          await client.query(
+            "INSERT INTO foodprint.cooking_batch_dishes(cooking_batch_id,dish_id,menu_day_id,meal_type,planned_portions) VALUES ($1,$2,$3,'LUNCH',$4)",
+            [id, dish, day, dishPortions],
+          );
+          await client.query("COMMIT");
+          return id;
+        };
+        const batch = await insertBatch("MIG-CB-1", rice, 12.5);
+        const soupBatch = await insertBatch("MIG-CB-2", soup, null);
+        await client.query(
+          await readFile(
+            path.join(root, "prisma/migrations", migration, "migration.sql"),
+            "utf8",
+          ),
+        );
+        const rows = (
+          await client.query<{
+            dish_id: string;
+            menu_day_id: string;
+            meal_type: string;
+            planned_portions: string;
+          }>(
+            "SELECT dish_id,menu_day_id,meal_type,planned_portions::text FROM foodprint.cooking_batch_menu_dishes WHERE cooking_batch_id = ANY($1::uuid[]) ORDER BY planned_portions",
+            [[batch, soupBatch]],
+          )
+        ).rows;
+        // Suất lấy từ món của lô; món thiếu suất lấy suất của lô.
+        assert.deepEqual(rows, [
+          {
+            dish_id: rice,
+            menu_day_id: day,
+            meal_type: "LUNCH",
+            planned_portions: "12.50",
+          },
+          {
+            dish_id: soup,
+            menu_day_id: day,
+            meal_type: "LUNCH",
+            planned_portions: "30.00",
+          },
+        ]);
+        for (const table of ["cooking_batches", "cooking_batch_groups"])
+          assert.deepEqual(
+            (
+              await client.query<{ school_id: string; service_date: string }>(
+                `SELECT DISTINCT school_id, service_date::text FROM foodprint.${table}`,
+              )
+            ).rows,
+            [{ school_id: school, service_date: "2030-01-08" }],
+          );
+        await assert.rejects(
+          client.query(
+            "INSERT INTO foodprint.cooking_batch_menu_dishes(cooking_batch_id,dish_id,menu_day_id,meal_type,planned_portions) VALUES ($1,$2,$3,'AFTERNOON',1)",
+            [batch, rice, randomUUID()],
+          ),
+          (error) =>
+            sqlState(
+              error,
+              "23503",
+              "cooking_batch_menu_dishes_menu_day_id_dish_id_meal_type_fkey",
+            ),
+        );
+        await assert.rejects(
+          client.query(
+            "UPDATE foodprint.cooking_batch_menu_dishes SET planned_portions=-1 WHERE cooking_batch_id=$1",
+            [batch],
+          ),
+          (error) =>
+            sqlState(error, "23514", "chk_cooking_batch_menu_dishes_portions"),
+        );
+        // Xóa lô (cùng món của nó) thì dòng nối xóa theo.
+        await client.query("BEGIN");
+        await client.query(
+          "DELETE FROM foodprint.cooking_batch_dishes WHERE cooking_batch_id=$1",
+          [batch],
+        );
+        await client.query(
+          "DELETE FROM foodprint.cooking_batches WHERE id=$1",
+          [batch],
+        );
+        await client.query("COMMIT");
+        assert.deepEqual(
+          (
+            await client.query<{ cooking_batch_id: string }>(
+              "SELECT cooking_batch_id FROM foodprint.cooking_batch_menu_dishes",
+            )
+          ).rows,
+          [{ cooking_batch_id: soupBatch }],
+        );
+      } finally {
+        await client.end();
+        await db.query(`DROP DATABASE "${name}"`);
+      }
+    },
+  );
 });

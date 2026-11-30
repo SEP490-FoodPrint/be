@@ -1391,7 +1391,9 @@ export function summarizeDayProgress(
         );
         if (!dishes.length) return [];
         const statuses = dishes.map((dish) =>
-          dishProgress(dish.cookingBatchDishes),
+          dishProgress(
+            dish.cookingBatchMenuDishes.map((row) => row.CookingBatchDish),
+          ),
         );
         const count = (status: KitchenProgressStatus) =>
           statuses.filter((item) => item === status).length;
@@ -1491,7 +1493,7 @@ export function createKitchenLifecycle(
     id: string,
     schoolId: string,
   ): Promise<Detail> {
-    const where = { id, MenuDay: { WeeklyMenu: { schoolId } } };
+    const where = { id, schoolId };
     if (!(await tx.cookingBatch.findFirst({ where, select: { id: true } })))
       throw new HttpError(404, "Không tìm thấy mẻ chế biến trong trường");
     await tx.$queryRaw`SELECT id FROM foodprint.cooking_batches WHERE id = ${id}::uuid FOR UPDATE`;
@@ -1775,6 +1777,8 @@ export function createKitchenLifecycle(
         const childCodes = await reserveFpCodes(tx, "CB", children.length);
         const group = await repository.createPlanGroup(tx, {
           ...meal,
+          schoolId,
+          serviceDate: menu.menuDate,
           createdByUserId: actor.id,
           batchCode: groupCode,
         });
@@ -1795,6 +1799,8 @@ export function createKitchenLifecycle(
               tx,
               {
                 ...meal,
+                schoolId,
+                serviceDate: menu.menuDate,
                 batchGroupId: group.id,
                 batchCode: childCodes[i],
                 batchNumber,

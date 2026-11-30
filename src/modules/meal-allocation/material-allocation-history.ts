@@ -1,3 +1,4 @@
+import { servesMenu } from "./batch-menus";
 import { createHash } from "node:crypto";
 import { Prisma } from "../../generated/prisma/client";
 import type { AllocationDay } from "./meal-allocation.repository";
@@ -163,7 +164,7 @@ export function projectMaterialHistory(
         const batch = data.batches.find(
           (b) =>
             b.id === row.cookingBatchId &&
-            b.menuDayId === menu.id &&
+            servesMenu(b, menu.id) &&
             b.mealType === demand.mealType &&
             b.dishes.some((d) => d.dishId === row.dishId),
         );

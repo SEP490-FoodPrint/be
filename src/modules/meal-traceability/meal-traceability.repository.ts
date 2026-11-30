@@ -249,9 +249,14 @@ export const mealTraceabilityRepository = {
       prisma.cookingBatch.findMany({
         where: {
           mealType: params.mealType,
-          MenuDay: {
-            menuDate: targetDate,
-            WeeklyMenu: weeklyScope,
+          serviceDate: targetDate,
+          // Lô phục vụ thực đơn của khối (bảng nối), kể cả lô nấu chung với khối khác.
+          dishes: {
+            some: {
+              menuDishes: {
+                some: { MenuDayDish: { MenuDay: { WeeklyMenu: weeklyScope } } },
+              },
+            },
           },
         },
         include: cookingBatchTraceInclude,

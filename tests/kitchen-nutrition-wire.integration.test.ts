@@ -678,6 +678,8 @@ void test("kitchen and nutrition wire contracts use real scoped PostgreSQL data"
         batchCode: `B-${code}`,
         menuDayId: batchMenuDayId,
         mealType,
+        schoolId: foreign ? schoolB.id : schoolA.id,
+        serviceDate: monday,
         createdByUserId: actor.id,
       },
     });
@@ -691,8 +693,17 @@ void test("kitchen and nutrition wire contracts use real scoped PostgreSQL data"
             menuDayId: batchMenuDayId,
             mealType,
             plannedPortions: 25,
+            menuDishes: {
+              create: {
+                menuDayId: batchMenuDayId,
+                mealType,
+                plannedPortions: 25,
+              },
+            },
           },
         },
+        schoolId: foreign ? schoolB.id : schoolA.id,
+        serviceDate: monday,
         menuDayId: foreign ? foreignWeek.menuDays[0].id : menuDay.id,
         dishId: foreign
           ? dishB.id

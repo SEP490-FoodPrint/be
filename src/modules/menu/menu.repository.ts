@@ -1,3 +1,4 @@
+import { batchesServingMeal } from "../kitchen/batch-menu-scope";
 import type { Prisma } from "../../generated/prisma/client";
 import { getPrisma } from "../../utils/database";
 import { listWindow } from "../../utils/list-query";
@@ -458,7 +459,7 @@ export const menuRepository = {
     });
   },
   mealBatchCount(client: Tx, meal: MealReference) {
-    return client.cookingBatch.count({ where: meal });
+    return client.cookingBatch.count({ where: batchesServingMeal(meal) });
   },
   mealSeasoningLotCount(client: Tx, meal: MealReference) {
     return client.menuMealSeasoningLot.count({ where: meal });
@@ -800,7 +801,7 @@ export const menuRepository = {
   },
   batchAssignments(client: Tx, meal: MealReference) {
     return client.cookingBatchLot.findMany({
-      where: { CookingBatch: meal },
+      where: { CookingBatch: batchesServingMeal(meal) },
 
       select: {
         ingredientLotId: true,
@@ -839,7 +840,9 @@ export const menuRepository = {
     });
   },
   dayBatchCount(client: Tx, menuDayId: string) {
-    return client.cookingBatch.count({ where: { menuDayId } });
+    return client.cookingBatch.count({
+      where: batchesServingMeal({ menuDayId }),
+    });
   },
   daySeasoningLotCount(client: Tx, menuDayId: string) {
     return client.menuMealSeasoningLot.count({ where: { menuDayId } });

@@ -78,10 +78,7 @@ export async function readAllocationDay(
       },
     }),
     tx.cookingBatch.findMany({
-      where: {
-        mealType,
-        MenuDay: { menuDate: date, WeeklyMenu: { schoolId } },
-      },
+      where: { mealType, schoolId, serviceDate: date },
       orderBy: [{ createdAt: "asc" }, { id: "asc" }],
       select: {
         id: true,
@@ -119,6 +116,10 @@ export async function readAllocationDay(
             dishId: true,
             plannedPortions: true,
             allocationRecipeSnapshot: true,
+            menuDishes: {
+              orderBy: { menuDayId: "asc" },
+              select: { menuDayId: true, plannedPortions: true },
+            },
             retainedFoodSamples: { take: 1, select: { id: true } },
             mealAllocationBatches: {
               orderBy: { mealAllocationId: "asc" },
@@ -192,9 +193,18 @@ export async function readAllocationDay(
     batches: batches.map((batch) => ({
       ...batch,
       plannedPortions: portionsOrNull(batch.plannedPortions),
-      dishes: batch.dishes.map((dish) => ({
+      dishes: batch.dishes.map(({ menuDishes, ...dish }) => ({
         ...dish,
         plannedPortions: portionsOrNull(dish.plannedPortions),
+        // Dữ liệu giả lập cũ có thể thiếu dòng nối: khi đó không thêm trường (coi như lô chỉ phục vụ thực đơn chính).
+        ...((menuDishes as typeof menuDishes | undefined)
+          ? {
+              menuDishes: menuDishes.map((row) => ({
+                menuDayId: row.menuDayId,
+                plannedPortions: row.plannedPortions.toNumber(),
+              })),
+            }
+          : {}),
       })),
     })),
     demands: demands.map((demand) => ({
@@ -247,8 +257,12 @@ export type AllocationDay = Omit<
       >)[];
     dishes: (Omit<
       RawAllocationDay["batches"][number]["dishes"][number],
-      "allocationRecipeSnapshot"
-    > & { allocationRecipeSnapshot?: Prisma.JsonValue })[];
+      "allocationRecipeSnapshot" | "menuDishes"
+    > & {
+      allocationRecipeSnapshot?: Prisma.JsonValue;
+      /** Thực đơn lô phục vụ (bảng nối); thiếu thì coi như chỉ thực đơn chính. */
+      menuDishes?: { menuDayId: string; plannedPortions: number }[];
+    })[];
   })[];
   menus: (Omit<
     RawAllocationDay["menus"][number],
@@ -387,7 +401,7 @@ export async function readMaterialAllocationData(
 ) {
   const day = await readAllocationDay(tx, schoolId, date, mealType);
   const batches = await tx.cookingBatch.findMany({
-    where: { mealType, MenuDay: { menuDate: date, WeeklyMenu: { schoolId } } },
+    where: { mealType, schoolId, serviceDate: date },
     orderBy: [{ batchNumber: "asc" }, { createdAt: "asc" }, { id: "asc" }],
     select: {
       id: true,
@@ -417,6 +431,7 @@ export async function readMaterialAllocationData(
         select: {
           dishId: true,
           allocationRecipeSnapshot: true,
+          menuDishes: { select: { menuDayId: true } },
           Dish: {
             select: {
               standardQuantity: true,

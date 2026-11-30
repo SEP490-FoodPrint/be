@@ -1,3 +1,4 @@
+import { batchesServingMeal } from "../kitchen/batch-menu-scope";
 import { shortList } from "../../utils/short-list";
 import type { AuthPrincipal } from "../../types/auth";
 import { listScopes } from "../../utils/resource-access";
@@ -722,7 +723,9 @@ export function createMealAttendanceService(
             clock(),
           );
           if (
-            (await tx.cookingBatch.count({ where: meal })) ||
+            (await tx.cookingBatch.count({
+              where: batchesServingMeal(meal),
+            })) ||
             (await tx.menuMealSeasoningLot.count({ where: meal })) ||
             (await tx.mealAllocation.count({
               where: { dailyMealPortionId: id },

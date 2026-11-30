@@ -1134,6 +1134,8 @@ export async function planRoundDish(
     const codes = await reserveFpCodes(tx, "CB", batchesToCreate.length);
     const group = await kitchenRepository.createPlanGroup(tx, {
       ...plan.meal,
+      schoolId,
+      serviceDate: deliveryDate,
       supplyRoundId: round.id,
       createdByUserId: actorId,
       batchCode: groupCode,
@@ -1176,6 +1178,8 @@ export async function planRoundDish(
         tx,
         {
           ...plan.meal,
+          schoolId,
+          serviceDate: deliveryDate,
           batchGroupId: group.id,
           batchCode: codes[index],
           batchNumber: index + 1,

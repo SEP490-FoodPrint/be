@@ -1,3 +1,4 @@
+import { servesMenu } from "./batch-menus";
 import { createHash, randomBytes } from "node:crypto";
 import type { MaterialPlanResponseDTO } from "./material-allocation.response.dto";
 import { z } from "zod";
@@ -370,7 +371,7 @@ export function buildMaterialPlan(
     for (const { dish, portions } of dishDemands) {
       if (portions <= 0) continue;
       const recipes = batches
-        .filter((b) => b.menuDayId === menus[0].id)
+        .filter((b) => servesMenu(b, menus[0].id))
         .flatMap((batch) => {
           const batchDish = batch.dishes.find((d) => d.dishId === dish.dishId);
           if (!batchDish) return [];

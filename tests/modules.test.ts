@@ -176,9 +176,7 @@ void test("kitchen list and statistics share school-scoped database filters and 
   const stats = await service.stats(query, principal);
   const list = calls.find((call) => call.operation === "list")!.args;
   const where = list.where as { AND: [unknown, Record<string, unknown>] };
-  assert.deepEqual(where.AND[0], {
-    MenuDay: { WeeklyMenu: { schoolId: testStaff.schoolId } },
-  });
+  assert.deepEqual(where.AND[0], { schoolId: testStaff.schoolId });
   assert.equal(where.AND[1].cookingModeApplied, "SEPARATE_BY_LOT");
   assert.equal(where.AND[1].status, "COMPLETED");
   assert.deepEqual(where.AND[1].OR, [

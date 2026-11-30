@@ -192,16 +192,10 @@ function fixture(action: Action, options: Scenario = {}) {
       },
     },
     cookingBatch: {
-      findFirst: ({
-        where,
-      }: {
-        where: { id: string; MenuDay: { WeeklyMenu: { schoolId: string } } };
-      }) =>
+      findFirst: ({ where }: { where: { id: string; schoolId: string } }) =>
         Promise.resolve(
           [...menuBatches, foreignBatch].find(
-            (row) =>
-              row.id === where.id &&
-              row.schoolId === where.MenuDay.WeeklyMenu.schoolId,
+            (row) => row.id === where.id && row.schoolId === where.schoolId,
           ) ?? null,
         ),
       update: ({
