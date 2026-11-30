@@ -47,13 +47,15 @@
 
 ### Màn hình nghiệp vụ (US2, giao cho người phụ trách)
 
-- [ ] T022 [US2] Thành phần `fe/src/components/SealBadge` (nhãn, mã giao dịch có link và nút sao chép) cùng file `.module.scss`.
-- [ ] T023 [US2] [P] `src/components/BlockchainProof/BlockchainProofCard.jsx`: bỏ nút "Kiểm tra toàn vẹn" (dùng ở `IngredientInspect/DeliveryDetailView`, `KitchenCooking/BatchDetail`, `SYSTEM/OrgApprovalDetail/RegistrationDetail`); kiểm nhận khóa ô theo `inspectionSeal`.
-- [ ] T024 [US2] [P] Mẻ nấu và mẫu lưu (`SCHOOL/KitchenCooking/BatchDetail`): khóa ô theo `seal` (nút kiểm tra bỏ ở T023).
-- [ ] T025 [US2] [P] `SCHOOL/Traceability/component/TraceabilityBlockchainCard`: chỉ hiện nhãn theo `transactionStatus`, không hiện kết quả kiểm tra cũ.
-- [ ] T026 [US2] [P] NCC khai báo giao (`SUPPLIER/SupplierDeliveries`): khóa ô theo `declarationSeal`.
-- [ ] T027 [US2] [P] Phân bổ suất ăn: khóa suất đã phát theo `seal`.
-- [ ] T028 [US2] Xử lý chung khi nhận 409 `SEALED_MESSAGE`: hiện `Notice` rồi tải lại chi tiết.
+> Đã làm ở FE PR #188 (nhánh `feat/sealed-record-lock` của `fe/`). Thêm: bỏ chức năng "Cập nhật mẫu lưu" ở `KitchenSamples` (chỉ sửa trên giao diện, không có API). Màn NCC đọc `declarationSeal` qua `GET /deliveries/management/:id` (cùng router supplier-order).
+
+- [x] T022 [US2] Thành phần `fe/src/components/SealBadge` (nhãn, mã giao dịch có link và nút sao chép) cùng file `.module.scss`.
+- [x] T023 [US2] [P] `src/components/BlockchainProof/BlockchainProofCard.jsx`: bỏ nút "Kiểm tra toàn vẹn" (dùng ở `IngredientInspect/DeliveryDetailView`, `KitchenCooking/BatchDetail`, `SYSTEM/OrgApprovalDetail/RegistrationDetail`); kiểm nhận khóa ô theo `inspectionSeal`.
+- [x] T024 [US2] [P] Mẻ nấu và mẫu lưu (`SCHOOL/KitchenCooking/BatchDetail`): khóa ô theo `seal` (nút kiểm tra bỏ ở T023).
+- [x] T025 [US2] [P] `SCHOOL/Traceability/component/TraceabilityBlockchainCard`: chỉ hiện nhãn theo `transactionStatus`, không hiện kết quả kiểm tra cũ.
+- [x] T026 [US2] [P] NCC khai báo giao (`SUPPLIER/SupplierDeliveries`): khóa ô theo `declarationSeal`.
+- [x] T027 [US2] [P] Phân bổ suất ăn: khóa suất đã phát theo `seal`.
+- [x] T028 [US2] Xử lý chung khi nhận 409 `SEALED_MESSAGE`: hiện `Notice` rồi tải lại chi tiết.
 
 ## Phase 5: Tài liệu và kiểm tra cuối
 
@@ -65,5 +67,5 @@
 
 - Phase 1 xong mới làm Phase 2 và 3.
 - T018 đến T021 đã bỏ (FE PR #187).
-- Phase 3 đã xong ở BE nên T022 làm được ngay. T024, T026 đến T028 cần T022; T023, T025 làm độc lập.
+- Phase 3 (BE) và Phase 4 (FE PR #188) đã xong.
 - BE (Phase 1 đến 3, T029 đến T031) đi một PR vào `dev` của `be/`. FE đi PR riêng vào `main` của `fe/`, merge sau khi BE đã lên `dev`.
