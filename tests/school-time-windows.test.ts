@@ -420,7 +420,9 @@ void test("time-window reads return all 8 processes for the session school only"
   );
   const result = await service.getMine(teacher);
   assert.deepEqual(seen, [schoolId, schoolId]);
-  assert.deepEqual(transactions, [{ isolationLevel: "RepeatableRead" }]);
+  assert.deepEqual(transactions, [
+    { isolationLevel: "RepeatableRead", maxWait: 10_000, timeout: 30_000 },
+  ]);
   assert.deepEqual(
     result.windows.map((window) => window.process),
     [...SCHOOL_PROCESSES],

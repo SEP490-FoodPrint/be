@@ -8,8 +8,11 @@ export async function withReadTransaction<T>(
 ): Promise<T> {
   try {
     const client = await connect();
+    // Mặc định Prisma cắt transaction sau 5s; các màn đọc nhiều bảng (vd. phân bổ suất) vượt mốc này trên DB cloud.
     return await client.$transaction(operation, {
       isolationLevel: "RepeatableRead",
+      maxWait: 10_000,
+      timeout: 30_000,
     });
   } catch (error) {
     if (error instanceof HttpError) throw error;

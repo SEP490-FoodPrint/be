@@ -5,6 +5,7 @@ import type {
   gradeChainQuerySchema,
   gradeMealsQuerySchema,
   gradeParamsSchema,
+  lookupQuerySchema,
   publicGradeChainQuerySchema,
   publicGradeMealsQuerySchema,
   publicGradeParamsSchema,
@@ -17,6 +18,7 @@ export type BlockchainProofRecordParamsDTO = z.infer<typeof recordParamsSchema>;
 export type BlockchainProofVersionParamsDTO = z.infer<
   typeof versionParamsSchema
 >;
+export type BlockchainProofLookupQueryDTO = z.output<typeof lookupQuerySchema>;
 export type BlockchainProofChainParamsDTO = z.infer<typeof chainParamsSchema>;
 export type BlockchainProofChainQueryDTO = z.output<typeof chainQuerySchema>;
 export type BlockchainProofGradeMealsQueryDTO = z.output<

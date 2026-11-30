@@ -148,3 +148,81 @@ export interface BlockchainProofChainResponseDTO {
   intact: boolean;
   nodes: (BlockchainProofVersionResponseDTO & { links: ProofLinkCheckDTO[] })[];
 }
+
+/** Result of looking a transaction hash or record id up (specs/blockchain-hash-lookup). */
+export type BlockchainProofLookupVerdict =
+  "MATCH" | "MISMATCH" | "NOT_ON_CHAIN" | "UNCHECKED";
+
+export interface BlockchainProofLookupCheckDTO {
+  key: "snapshot" | "chain" | "transaction";
+  status: "PASS" | "FAIL" | "SKIPPED";
+  message: string;
+}
+
+export interface BlockchainProofLookupFactDTO {
+  label: string;
+  value: string;
+  /** `datetime` values are ISO strings the client formats. */
+  format: "text" | "datetime";
+}
+
+export interface BlockchainProofLookupSectionDTO {
+  title: string;
+  rows: {
+    primary: string;
+    secondary: string | null;
+    /** Lines shown when the row is opened: a delivery item's lots, or a dish's ingredients. */
+    children?: { primary: string; secondary: string | null }[];
+    /**
+     * Delivery items only: where the item's lots went (dish, batch, meal, date).
+     * An empty list means not used yet; omitted when usage does not apply.
+     */
+    usedBy?: string[];
+  }[];
+}
+
+export interface BlockchainProofLookupSummaryDTO {
+  title: string;
+  subtitle: string | null;
+  /** Delivery proofs only: how many items were used, e.g. "7 mặt hàng · 5 đã dùng · 2 chưa dùng". */
+  overview?: string | null;
+  facts: BlockchainProofLookupFactDTO[];
+  sections: BlockchainProofLookupSectionDTO[];
+}
+
+export interface BlockchainProofLookupRelatedDTO {
+  relation: "UPSTREAM" | "SAME_RECORD" | "DOWNSTREAM";
+  kind: BlockchainProofVersionResponseDTO["kind"];
+  eventType: BlockchainProofVersionResponseDTO["eventType"];
+  version: number;
+  title: string;
+  transactionStatus: BlockchainProofVersionResponseDTO["transactionStatus"];
+  transactionHash: string | null;
+  recordedAt: string | null;
+}
+
+export interface BlockchainProofLookupResponseDTO {
+  proof: Pick<
+    BlockchainProofVersionResponseDTO,
+    | "id"
+    | "kind"
+    | "version"
+    | "eventType"
+    | "dataHash"
+    | "transactionStatus"
+    | "transactionHash"
+    | "blockNumber"
+    | "networkName"
+    | "contractAddress"
+    | "explorerUrl"
+    | "recordedAt"
+    | "createdAt"
+  >;
+  /** Key of this proof on the contract (`getHash` argument). */
+  chainRecordId: string;
+  matchedBy: "TRANSACTION_HASH" | "RECORD_ID";
+  verdict: BlockchainProofLookupVerdict;
+  checks: BlockchainProofLookupCheckDTO[];
+  summary: BlockchainProofLookupSummaryDTO;
+  related: BlockchainProofLookupRelatedDTO[];
+}

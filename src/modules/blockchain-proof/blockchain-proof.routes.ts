@@ -80,6 +80,8 @@ export function createBlockchainProofRouter(
     requireChainPermission,
     controller.chain,
   );
+  // Reverse trace: a transaction hash back to the sealed step (specs/blockchain-hash-lookup).
+  router.get("/lookup", authHandler, requireChainPermission, controller.lookup);
   router.get(
     "/:kind/:recordId/versions",
     authHandler,

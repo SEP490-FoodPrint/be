@@ -1625,7 +1625,7 @@ void test("UTCID14 [A] submit: tài khoản đã thuộc một tổ chức → 4
   assert.equal(fixture.writes(), 0);
 });
 
-void test("UTCID15 [A] submit: đã có hồ sơ PENDING nhưng không gửi expectedUpdatedAt → 409", async (context) => {
+void test("UTCID15 [A] submit: hồ sơ PENDING sửa không kèm expectedUpdatedAt → 409 đang chờ duyệt", async (context) => {
   const fixture = editFixture("PENDING");
   expectBusinessError(
     await submitHttp(context, fixture, supplierBody()),
