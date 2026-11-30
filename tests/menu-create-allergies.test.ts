@@ -1975,3 +1975,40 @@ void test("a concurrent unique violation is reported as a duplicate name", () =>
     (error) => error === other,
   );
 });
+
+void test("saveGradeBatch updates and submits an existing school-wide menu when all grades are selected", async (t) => {
+  const f = gradeFixture(t);
+  completeGradeWeek(t, f);
+  f.menu.isSchoolWide = true;
+  f.menu.status = "REVISION_REQUIRED";
+  f.menu.grades = [];
+  t.mock.method(repository, "menuForWeek", () => Promise.resolve(f.menu));
+  t.mock.method(repository, "countSchoolGrades", () => Promise.resolve(2));
+  t.mock.method(repository, "updateDayNote", () =>
+    Promise.resolve({ id: f.menu.menuDays[0].id } as never),
+  );
+  t.mock.method(repository, "menuDayHeaders", () =>
+    Promise.resolve([] as never),
+  );
+
+  // Thiếu 1 khối trong thực đơn Toàn trường: báo lỗi rõ ràng thay vì lỗi riêng khối đầu tiên
+  await assert.rejects(
+    f.service.saveGradeBatch({ ...f.batch, gradeIds: [id(91)] }, f.principal),
+    {
+      statusCode: 409,
+      message:
+        "Tuần này đã có thực đơn Toàn trường, vui lòng chọn Toàn trường để chỉnh sửa.",
+    },
+  );
+
+  // Chọn đủ toàn trường: cập nhật và gửi duyệt lại thực đơn Toàn trường thành công
+  const result = await f.service.saveGradeBatch(
+    { ...f.batch, gradeIds: [id(90), id(91)], submit: true },
+    f.principal,
+  );
+  assert.equal(result.submitted, true);
+  assert.equal(result.menus.length, 1);
+  assert.deepEqual(result.menus[0].gradeIds, []);
+  assert.deepEqual(result.menus[0].gradeNames, ["Toàn trường"]);
+  assert.equal(result.menus[0].status, "PENDING_APPROVAL");
+});

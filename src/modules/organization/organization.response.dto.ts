@@ -162,6 +162,7 @@ export interface WeeklyMenuDayDTO {
 export interface PublicDailyMenuDTO {
   date: string;
   dateLabel: string;
+  menuTitle?: string | null;
   updatedAt: string;
   lunch: {
     title: string;

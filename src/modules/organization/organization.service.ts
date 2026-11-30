@@ -621,6 +621,7 @@ export function createOrganizationService(
       return {
         date: dateStr,
         dateLabel: `${dayName}, ${dmy}`,
+        menuTitle: menuDay.WeeklyMenu?.title ?? null,
         updatedAt: "07:15 sáng nay",
         lunch: {
           title: "Bữa trưa chính",

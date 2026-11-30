@@ -261,6 +261,12 @@ void test("revision feedback goes to nutrition; approval also queues kitchen", a
   const revision = [...h.emails.values()][0];
   assert.equal(revision.recipientEmail, "nutrition@example.com");
   assert.match(revision.html, /Thay món &lt;tôm&gt;/);
+  assert.match(
+    revision.html,
+    new RegExp(
+      `/school/menu-planning/create\\?week=2026-11-23&amp;mode=edit&amp;menuId=${MENU}`,
+    ),
+  );
   assert.equal(
     await notifyMenuDecision(
       MENU,
@@ -324,6 +330,10 @@ void test("nutrition reminders stay once daily across missing/draft/revision and
   const now = new Date("2026-11-20T03:00:00Z");
   assert.equal(await runMenuDeadlineReminders(now, { db: h.db }), 1);
   assert.match([...h.emails.values()][0].subject, /Nhắc tạo/);
+  assert.match(
+    [...h.emails.values()][0].text,
+    /\/school\/menu-planning\/create\?week=2026-11-23&mode=create/,
+  );
   h.menus.push({ ...menu, status: "DRAFT" });
   assert.equal(await runMenuDeadlineReminders(now, { db: h.db }), 0);
   h.menus[0].status = "REVISION_REQUIRED";
@@ -334,6 +344,10 @@ void test("nutrition reminders stay once daily across missing/draft/revision and
     1,
   );
   assert.match([...h.emails.values()][1].text, /cần chỉnh sửa/);
+  assert.match(
+    [...h.emails.values()][1].text,
+    /\/school\/menu-planning\/create\?week=2026-11-23&mode=complete/,
+  );
 });
 void test("closed school weeks have no reminders", async (t) => {
   const h = harness();

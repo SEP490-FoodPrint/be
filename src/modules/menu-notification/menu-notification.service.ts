@@ -208,7 +208,9 @@ export async function notifyMenuDecision(
     ? `[FoodPrint] Thực đơn đã được duyệt: ${title}`
     : `[FoodPrint] Ban Giám hiệu yêu cầu chỉnh sửa: ${title}`;
   const link = appLink(
-    `/school/menu-planning?week=${isoDate(menu.weekStartDate)}`,
+    approved
+      ? `/school/menu-planning?week=${isoDate(menu.weekStartDate)}`
+      : `/school/menu-planning/create?week=${isoDate(menu.weekStartDate)}&mode=edit&menuId=${menu.id}`,
   );
   const reviewedAt = new Intl.DateTimeFormat("vi-VN", {
     dateStyle: "short",
@@ -464,7 +466,9 @@ export async function runMenuDeadlineReminders(
           : missing.map((name) => `${name}: chưa tạo thực đơn`)),
         ...unfinished,
       ];
-      const link = appLink(`/school/menu-planning?week=${isoDate(nextMonday)}`);
+      const link = appLink(
+        `/school/menu-planning/create?week=${isoDate(nextMonday)}&mode=${needCreate ? "create" : "complete"}`,
+      );
       sent += await queueToEach(
         recipients,
         subject,

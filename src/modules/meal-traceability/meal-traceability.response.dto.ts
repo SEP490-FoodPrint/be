@@ -59,7 +59,7 @@ export interface CertificationDto {
   expiryDate: string | null;
 }
 
-/** Một quyết định kiểm nhận của một vai trò; mỗi lần duyệt có một ảnh minh chứng. */
+/** Giữ mọi quyết định kiểm nhận; chỉ công bố ảnh của vai trò PRIMARY. */
 export interface DeliveryApprovalDto {
   roleCode: string;
   roleName: string;
@@ -74,6 +74,8 @@ export interface DeliveryTraceDto {
   id: string;
   deliveryNo: string;
   status: string;
+  batchNo?: number | null;
+  orderType?: string | null;
   vehiclePlate: string | null;
   expectedArrivalAt: string | null;
   arrivedAt: string | null;
@@ -168,6 +170,8 @@ export interface GradeDeliveryDto {
   id: string;
   deliveryNo: string;
   status: string;
+  batchNo?: number | null;
+  orderType?: string | null;
   vehiclePlate: string | null;
   expectedArrivalAt: string | null;
   arrivedAt: string | null;

@@ -2296,12 +2296,81 @@ function createMenuOperations(
           for (const grade of grades) {
             validationCache.schoolGrades.set(grade.id, [grade]);
           }
+
+          type GradeBatchTarget = {
+            saveGradeIds: string[];
+            menuGradeIds: string[];
+            gradeNames: string[];
+            checkGradeId: string;
+            checkGradeName: string;
+            errorLabel: string;
+          };
+          const sortedGrades = [...grades].sort((a, b) =>
+            a.id.localeCompare(b.id),
+          );
+          let targets: GradeBatchTarget[] | null = null;
+          const existingShared = await repository.menuForWeek(
+            tx,
+            schoolId,
+            input.weekStartDate,
+            input.gradeIds,
+          );
+          if (existingShared?.isSchoolWide) {
+            const totalSchoolGrades = await repository.countSchoolGrades(
+              tx,
+              schoolId,
+            );
+            if (grades.length < totalSchoolGrades) {
+              throw new HttpError(
+                409,
+                "Tuần này đã có thực đơn Toàn trường, vui lòng chọn Toàn trường để chỉnh sửa.",
+              );
+            }
+            targets = [
+              {
+                saveGradeIds: [],
+                menuGradeIds: [],
+                gradeNames: ["Toàn trường"],
+                checkGradeId: sortedGrades[0].id,
+                checkGradeName: "Toàn trường",
+                errorLabel: "Toàn trường",
+              },
+            ];
+          } else if (existingShared) {
+            const existingGradeIds =
+              existingShared.grades?.map((row) => row.gradeId).sort() ?? [];
+            const requestedSorted = sortedGrades.map((grade) => grade.id);
+            if (
+              existingGradeIds.length > 1 &&
+              JSON.stringify(existingGradeIds) ===
+                JSON.stringify(requestedSorted)
+            ) {
+              const scopeNames = sortedGrades.map((grade) => grade.name);
+              targets = [
+                {
+                  saveGradeIds: existingGradeIds,
+                  menuGradeIds: existingGradeIds,
+                  gradeNames: scopeNames,
+                  checkGradeId: sortedGrades[0].id,
+                  checkGradeName: scopeNames.join(", "),
+                  errorLabel: scopeNames.join(", "),
+                },
+              ];
+            }
+          }
+          targets ??= sortedGrades.map((grade) => ({
+            saveGradeIds: [grade.id],
+            menuGradeIds: [grade.id],
+            gradeNames: [grade.name],
+            checkGradeId: grade.id,
+            checkGradeName: grade.name,
+            errorLabel: grade.name,
+          }));
+
           const savedMenus = [];
           const previousSubmittedByMenuId = new Map<string, Date>();
           const allergyChecks: MenuGradeBatchResponseDTO["allergyChecks"] = [];
-          for (const grade of [...grades].sort((a, b) =>
-            a.id.localeCompare(b.id),
-          )) {
+          for (const target of targets) {
             try {
               const saved = await saveDraft(
                 tx,
@@ -2310,26 +2379,26 @@ function createMenuOperations(
                 {
                   weekStartDate: input.weekStartDate,
                   title: input.title,
-                  gradeIds: [grade.id],
+                  gradeIds: target.saveGradeIds,
                   days: structuredClone(input.days),
                 },
                 true,
                 validationCache,
                 previousSubmittedByMenuId,
               );
-              savedMenus.push({ saved, grade });
+              savedMenus.push({ saved, target });
               allergyChecks.push(
                 ...saved.allergyChecks.map((check) => ({
                   ...check,
-                  gradeId: grade.id,
-                  gradeName: grade.name,
+                  gradeId: target.checkGradeId,
+                  gradeName: target.checkGradeName,
                 })),
               );
             } catch (error) {
               if (error instanceof HttpError)
                 throw new HttpError(
                   error.statusCode,
-                  `${grade.name}: ${error.message}`,
+                  `${target.errorLabel}: ${error.message}`,
                 );
               throw error;
             }
@@ -2339,7 +2408,7 @@ function createMenuOperations(
           );
           const submitted = input.submit && !hasUnresolvedAllergies;
           const menus: MenuGradeBatchResponseDTO["menus"] = [];
-          for (const { saved, grade } of savedMenus) {
+          for (const { saved, target } of savedMenus) {
             const menu = submitted
               ? await submitReady(
                   tx,
@@ -2351,8 +2420,8 @@ function createMenuOperations(
               : saved;
             menus.push({
               id: menu.id,
-              gradeIds: [grade.id],
-              gradeNames: [grade.name],
+              gradeIds: target.menuGradeIds,
+              gradeNames: target.gradeNames,
               status: menu.status,
             });
           }
