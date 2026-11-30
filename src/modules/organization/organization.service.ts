@@ -175,11 +175,11 @@ function assertMealTimesManager(
   }
 }
 
-function formatMealTime(value: Date | null): string | null {
+export function formatMealTime(value: Date | null): string | null {
   return value ? value.toISOString().slice(11, 16) : null;
 }
 
-function parseMealTime(value: string | null): Date | null {
+export function parseMealTime(value: string | null): Date | null {
   return value ? new Date(`1970-01-01T${value}:00.000Z`) : null;
 }
 

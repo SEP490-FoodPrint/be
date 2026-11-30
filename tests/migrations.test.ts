@@ -824,6 +824,249 @@ void test("versioned migrations on a fresh disposable local PostgreSQL database"
   );
 
   await context.test(
+    "school time windows add the process enum, config and dispatch tables with CHECKs",
+    async () => {
+      const labels = (
+        await db.query<{ label: string }>(
+          `SELECT e.enumlabel AS label FROM pg_enum e
+           JOIN pg_type t ON t.oid = e.enumtypid
+           JOIN pg_namespace n ON n.oid = t.typnamespace
+           WHERE n.nspname = 'foodprint' AND t.typname = 'school_process'
+           ORDER BY e.enumsortorder`,
+        )
+      ).rows.map((row) => row.label);
+      assert.deepEqual(labels, [
+        "MENU_SUBMISSION",
+        "SUPPLY_REQUEST_BATCH_1",
+        "DELIVERY_RECEIPT_BATCH_1",
+        "MEAL_ATTENDANCE",
+        "SUPPLY_REQUEST_BATCH_2",
+        "DELIVERY_RECEIPT_BATCH_2",
+        "LUNCH",
+        "AFTERNOON_MEAL",
+      ]);
+      // Expand-only: trường cũ chưa cấu hình ngưỡng hạn dùng; migration không seed cấu hình cảnh báo.
+      assert.equal(
+        (
+          await db.query<{ days: number | null }>(
+            "SELECT dry_stock_min_shelf_days AS days FROM foodprint.schools WHERE id=$1",
+            [schoolId],
+          )
+        ).rows[0].days,
+        null,
+      );
+      for (const table of [
+        "school_process_windows",
+        "process_reminder_rules",
+        "process_reminder_roles",
+        "process_reminder_dispatches",
+        "lot_expiry_alert_dispatches",
+      ])
+        assert.equal(
+          (
+            await db.query<{ count: number }>(
+              `SELECT count(*)::int AS count FROM foodprint.${table}`,
+            )
+          ).rows[0].count,
+          0,
+          table,
+        );
+      assert.match(
+        (
+          await db.query<{ def: string }>(
+            "SELECT indexdef AS def FROM pg_indexes WHERE schemaname = 'foodprint' AND indexname = 'uq_lot_expiry_alert_dispatches_lot'",
+          )
+        ).rows[0]?.def ?? "",
+        /UNIQUE INDEX .* \(ingredient_lot_id\)/,
+      );
+
+      await db.query("BEGIN");
+      try {
+        const rejects = async (
+          sql: string,
+          params: unknown[],
+          code: string,
+          constraint: string,
+        ) => {
+          await db.query("SAVEPOINT school_time_windows_check");
+          try {
+            await assert.rejects(db.query(sql, params), (error: unknown) =>
+              sqlState(error, code, constraint),
+            );
+          } finally {
+            await db.query("ROLLBACK TO SAVEPOINT school_time_windows_check");
+            await db.query("RELEASE SAVEPOINT school_time_windows_check");
+          }
+        };
+        const role = (
+          await db.query<{ id: string }>(
+            "INSERT INTO foodprint.roles(code,name,type) VALUES ('STW_MIGRATION_ROLE','School time windows','SCHOOL') RETURNING id",
+          )
+        ).rows[0].id;
+        const user = (
+          await db.query<{ id: string }>(
+            "INSERT INTO foodprint.users(role_id,role_code,school_id,username,email,password_hash,full_name) VALUES ($1,'STW_MIGRATION_ROLE',$2,'stw_migration','stw-migration@example.test','test-only-not-a-login','School time windows') RETURNING id",
+            [role, schoolId],
+          )
+        ).rows[0].id;
+
+        const insertWindow =
+          "INSERT INTO foodprint.school_process_windows(school_id,process,day_of_week,time_of_day,updated_by_user_id) VALUES ($1,$2,$3,$4,$5)";
+        await db.query(insertWindow, [
+          schoolId,
+          "MENU_SUBMISSION",
+          5,
+          "16:00",
+          user,
+        ]);
+        await db.query(insertWindow, [
+          schoolId,
+          "MEAL_ATTENDANCE",
+          null,
+          "07:30",
+          user,
+        ]);
+        await rejects(
+          insertWindow,
+          [schoolId, "MEAL_ATTENDANCE", null, "07:45", user],
+          "23505",
+          "uq_school_process_windows_school_process",
+        );
+        for (const process of ["LUNCH", "AFTERNOON_MEAL"])
+          await rejects(
+            insertWindow,
+            [schoolId, process, null, "10:45", user],
+            "23514",
+            "school_process_windows_process_check",
+          );
+        await rejects(
+          insertWindow,
+          [schoolId, "SUPPLY_REQUEST_BATCH_1", 1, "06:30", user],
+          "23514",
+          "school_process_windows_day_of_week_required_check",
+        );
+        await rejects(
+          "UPDATE foodprint.school_process_windows SET day_of_week = NULL WHERE school_id = $1 AND process = 'MENU_SUBMISSION'",
+          [schoolId],
+          "23514",
+          "school_process_windows_day_of_week_required_check",
+        );
+        for (const day of [0, 8])
+          await rejects(
+            "UPDATE foodprint.school_process_windows SET day_of_week = $2 WHERE school_id = $1 AND process = 'MENU_SUBMISSION'",
+            [schoolId, day],
+            "23514",
+            "school_process_windows_day_of_week_check",
+          );
+        await rejects(
+          insertWindow,
+          [schoolId, "SUPPLY_REQUEST_BATCH_2", null, "08:00", randomUUID()],
+          "23503",
+          "school_process_windows_updated_by_user_id_fkey",
+        );
+
+        const insertRule =
+          "INSERT INTO foodprint.process_reminder_rules(process,minutes_before) VALUES ($1,$2)";
+        await db.query(insertRule, ["MEAL_ATTENDANCE", 15]);
+        await db.query(insertRule, ["MEAL_ATTENDANCE", 10080]);
+        await rejects(
+          insertRule,
+          ["MEAL_ATTENDANCE", 15],
+          "23505",
+          "uq_process_reminder_rules_process_minutes",
+        );
+        for (const minutes of [0, 10081])
+          await rejects(
+            insertRule,
+            ["MEAL_ATTENDANCE", minutes],
+            "23514",
+            "process_reminder_rules_minutes_before_check",
+          );
+
+        const insertRole =
+          "INSERT INTO foodprint.process_reminder_roles(process,role_code) VALUES ($1,$2)";
+        await db.query(insertRole, ["MEAL_ATTENDANCE", "STW_MIGRATION_ROLE"]);
+        await rejects(
+          insertRole,
+          ["MEAL_ATTENDANCE", "STW_MIGRATION_ROLE"],
+          "23505",
+          "uq_process_reminder_roles_process_role",
+        );
+        for (const process of [
+          "DELIVERY_RECEIPT_BATCH_1",
+          "DELIVERY_RECEIPT_BATCH_2",
+        ])
+          await rejects(
+            insertRole,
+            [process, "STW_MIGRATION_ROLE"],
+            "23514",
+            "process_reminder_roles_process_check",
+          );
+        await rejects(
+          insertRole,
+          ["LUNCH", "STW_MISSING_ROLE"],
+          "23503",
+          "process_reminder_roles_role_code_fkey",
+        );
+
+        const insertDispatch =
+          "INSERT INTO foodprint.process_reminder_dispatches(school_id,process,occurrence_date,minutes_before) VALUES ($1,$2,$3,$4)";
+        await db.query(insertDispatch, [
+          schoolId,
+          "MEAL_ATTENDANCE",
+          "2026-12-01",
+          15,
+        ]);
+        await rejects(
+          insertDispatch,
+          [schoolId, "MEAL_ATTENDANCE", "2026-12-01", 15],
+          "23505",
+          "uq_process_reminder_dispatches_occurrence",
+        );
+        await rejects(
+          insertDispatch,
+          [schoolId, "LUNCH", "2026-12-01", 0],
+          "23514",
+          "process_reminder_dispatches_minutes_before_check",
+        );
+        // Nhật ký không phụ thuộc rule: xoá rule vẫn giữ dòng đã gửi.
+        await db.query("DELETE FROM foodprint.process_reminder_rules");
+        assert.equal(
+          (
+            await db.query<{ count: number }>(
+              "SELECT count(*)::int AS count FROM foodprint.process_reminder_dispatches WHERE school_id = $1",
+              [schoolId],
+            )
+          ).rows[0].count,
+          1,
+        );
+
+        await rejects(
+          "INSERT INTO foodprint.lot_expiry_alert_dispatches(ingredient_lot_id) VALUES ($1)",
+          [randomUUID()],
+          "23503",
+          "lot_expiry_alert_dispatches_ingredient_lot_id_fkey",
+        );
+
+        for (const days of [1, 365, null])
+          await db.query(
+            "UPDATE foodprint.schools SET dry_stock_min_shelf_days = $2 WHERE id = $1",
+            [schoolId, days],
+          );
+        for (const days of [0, 366])
+          await rejects(
+            "UPDATE foodprint.schools SET dry_stock_min_shelf_days = $2 WHERE id = $1",
+            [schoolId, days],
+            "23514",
+            "schools_dry_stock_min_shelf_days_check",
+          );
+      } finally {
+        await db.query("ROLLBACK");
+      }
+    },
+  );
+
+  await context.test(
     "supply-round sample planning adds enums, expand-only columns, CHECKs and the active REQUEST delivery index",
     async () => {
       const labels = (

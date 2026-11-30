@@ -377,6 +377,7 @@ function decisionFixture(
   const data = {
     requestStatus: "IN_PROGRESS",
     requestedQuantity: "12.250",
+    dryStockMinShelfDays: null as number | null,
     decisions: [] as Decision[],
     receipts: [] as { ingredientLotId: string; quantity: string }[],
     deliveries: [30, 31, 32, 33].map((n) => ({
@@ -397,6 +398,7 @@ function decisionFixture(
     })) as Delivery[],
   };
   let failReceipt = false;
+  const schoolReads: unknown[] = [];
   const snapshot = (delivery: Delivery) => ({
     ...row(delivery.id),
     schoolId: delivery.wrongSchool ? uid(999) : uid(20),
@@ -482,7 +484,15 @@ function decisionFixture(
       findUnique: ({ where }: { where: { id: string } }) =>
         Promise.resolve(identities.find((u) => u.id === where.id)),
     },
-    school: { findUnique: () => Promise.resolve({ status: "ACTIVE" }) },
+    school: {
+      findUnique: (args: { where: unknown; select: unknown }) => {
+        schoolReads.push(args);
+        return Promise.resolve({
+          status: "ACTIVE",
+          dryStockMinShelfDays: data.dryStockMinShelfDays,
+        });
+      },
+    },
     $queryRaw: () => Promise.resolve([]),
     ingredientEntry: { findMany: () => Promise.resolve([]) },
     schoolDeliveryInspectionRole: { findMany: () => Promise.resolve([]) },
@@ -690,6 +700,7 @@ function decisionFixture(
     data,
     actors,
     identities,
+    schoolReads,
     service: createDeliveryInspectionService(
       () => Promise.resolve(db),
       () => new Date("2026-11-13T02:00:00Z"),
@@ -840,6 +851,48 @@ void test("hạn dùng: đồ lưu kho còn ít nhất 7 ngày kể từ ngày n
         await f.service.decide(delivery.id, approve(), actor);
       assert.equal(f.data.deliveries[0].status, "RECEIVED");
     }
+  }
+});
+
+void test("hạn dùng đồ lưu kho theo ngưỡng của trường; đồ tươi giữ quy tắc cũ", async () => {
+  // Đồng hồ fixture: 13/11/2026 (giờ VN).
+  const cases = [
+    [30, "DRY_STOCK", "2026-12-12", "Lô: hạn dùng còn dưới 30 ngày."],
+    [30, "DRY_STOCK", "2026-12-13", null],
+    [3, "DRY_STOCK", "2026-11-15", "Lô: hạn dùng còn dưới 3 ngày."],
+    [3, "DRY_STOCK", "2026-11-16", null],
+    [30, "DIRECT_USE", "2026-11-12", "Lô đã hết hạn dùng (12/11/2026)"],
+    [30, "DIRECT_USE", "2026-11-13", null],
+  ] as const;
+  for (const [days, handlingType, expiry, issue] of cases) {
+    const f = decisionFixture(),
+      delivery = f.data.deliveries[0];
+    f.data.dryStockMinShelfDays = days;
+    delivery.handlingType = handlingType;
+    delivery.lots[0].expiry = expiry;
+    const signers = handlingType === "DRY_STOCK" ? [f.actors[2]] : f.actors;
+    if (issue) {
+      await assert.rejects(
+        () => f.service.decide(delivery.id, approve(), signers[0]),
+        { statusCode: 409, message: issue },
+      );
+      assert.equal(f.data.decisions.length, 0);
+    } else {
+      for (const actor of signers)
+        await f.service.decide(delivery.id, approve(), actor);
+      assert.equal(f.data.deliveries[0].status, "RECEIVED");
+    }
+    // Ngưỡng chỉ được đọc cho đồ lưu kho, theo đúng trường trong phiên.
+    const thresholdReads = f.schoolReads.filter(
+      (read) =>
+        JSON.stringify((read as { select: unknown }).select) ===
+        JSON.stringify({ dryStockMinShelfDays: true }),
+    );
+    assert.equal(thresholdReads.length > 0, handlingType === "DRY_STOCK");
+    for (const read of thresholdReads)
+      assert.deepEqual((read as { where: unknown }).where, {
+        id: "00000000-0000-4000-8000-000000000020",
+      });
   }
 });
 

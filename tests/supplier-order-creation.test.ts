@@ -372,10 +372,14 @@ function setupUs1Harness(options?: {
     status: "ACTIVE" | "INACTIVE";
   }>;
   renderError?: Error;
+  /** `School.dryStockMinShelfDays` của trường nhận hàng; mặc định chưa cấu hình. */
+  dryStockMinShelfDays?: number | null;
 }) {
   const createdPayloads: SupplierOrderCreateDeliveryInput[] = [];
   const storedDeliveries = new Map<string, SupplierOrderDetailRecord>();
   const lockedSourceIds: string[] = [];
+  const txClient = {};
+  const shelfDayReads: Array<{ db: unknown; schoolId: string }> = [];
   let markedInProgress = false;
   let markCount = options?.updateInProgressCount ?? 1;
   let requestState =
@@ -488,6 +492,10 @@ function setupUs1Harness(options?: {
     listSourceFacilityOptions: () => Promise.resolve([]),
     findIngredientsByIds: () => Promise.resolve([]),
     findIngredientEntriesForSchool: () => Promise.resolve([]),
+    findSchoolDryStockMinShelfDays: (db, readSchoolId) => {
+      shelfDayReads.push({ db, schoolId: readSchoolId });
+      return Promise.resolve(options?.dryStockMinShelfDays ?? null);
+    },
     listManagementDeliveries: () => Promise.resolve([]),
     findManagementDeliveryById: () => Promise.resolve(null),
     findDeliveryForLabels: () => Promise.resolve(null),
@@ -508,7 +516,7 @@ function setupUs1Harness(options?: {
     transaction: async (fn) => {
       transactionCalls += 1;
       try {
-        const result = await fn({} as never);
+        const result = await fn(txClient as never);
         txCommitted = true;
         return result;
       } catch (err) {
@@ -534,6 +542,8 @@ function setupUs1Harness(options?: {
     createdPayloads,
     guardCalls,
     lockedSourceIds,
+    txClient,
+    shelfDayReads,
     getState: () => ({
       markedInProgress,
       txCommitted,
@@ -638,6 +648,10 @@ void test("đồ lưu kho bắt buộc nhập ngày sản xuất và hạn dùng
     },
   );
   assert.equal(shortShelf.createdPayloads.length, 0);
+  assert.deepEqual(shortShelf.shelfDayReads, [
+    { db: shortShelf.txClient, schoolId },
+  ]);
+  assert.equal(shortShelf.shelfDayReads[0].db, shortShelf.txClient);
 
   // Đủ ngày: lô được tạo với đúng ngày sản xuất và hạn dùng.
   const ok = setupUs1Harness({ supplyRequest: dryRequest() });
@@ -662,6 +676,93 @@ void test("đồ lưu kho bắt buộc nhập ngày sản xuất và hạn dùng
     makeSupplierActor(),
   );
   assert.equal(fresh.createdPayloads[0].items[0].expiryDate, null);
+  assert.equal(fresh.shelfDayReads.length, 0);
+});
+
+void test("FR-011: hạn dùng tối thiểu của lô đồ lưu kho theo trường nhận chuyến giao (mặc định 7, trường đặt 30 hoặc 3)", async () => {
+  const receivingSchoolId = uid(190);
+  const vnDay = (offsetDays: number) =>
+    new Date(Date.now() + 7 * 3600000 + offsetDays * 86400000)
+      .toISOString()
+      .slice(0, 10);
+  const supplyRequest = (handlingType: "DRY_STOCK" | "DIRECT_USE") => {
+    const record = makeSupplyRequestRecord();
+    record.schoolId = receivingSchoolId;
+    record.supplyRequestItems[0].IngredientEntry.handlingType = handlingType;
+    return record;
+  };
+  const bodyExpiringIn = (days: number) =>
+    validateCreateSupplierOrderBody({
+      sourceType: "REQUEST",
+      supplyRequestId,
+      sources: [
+        {
+          supplyRequestItemId: requestItemId,
+          sourceFacilityId,
+          actualQuantity: "12.500",
+          manufactureDate: vnDay(-30),
+          expiryDate: vnDay(days),
+        },
+      ],
+      note: null,
+    });
+  const setup = (
+    dryStockMinShelfDays: number | null,
+    handlingType: "DRY_STOCK" | "DIRECT_USE" = "DRY_STOCK",
+  ) =>
+    setupUs1Harness({
+      supplyRequest: supplyRequest(handlingType),
+      dryStockMinShelfDays,
+    });
+  const create = (
+    harness: ReturnType<typeof setupUs1Harness>,
+    expiresInDays: number,
+  ) =>
+    harness.service.create(
+      { idempotencyKey: idemKey1, body: bodyExpiringIn(expiresInDays) },
+      makeSupplierActor(),
+    );
+  const shortShelf = (days: number) => ({
+    statusCode: 422,
+    message: `Hạn dùng phải còn ${days} ngày: Gạo ST25`,
+  });
+
+  // Trường chưa cấu hình: mặc định 7 ngày.
+  const defaultOk = setup(null);
+  await create(defaultOk, 7);
+  assert.equal(defaultOk.createdPayloads.length, 1);
+  const defaultShort = setup(null);
+  await assert.rejects(() => create(defaultShort, 6), shortShelf(7));
+  assert.equal(defaultShort.createdPayloads.length, 0);
+
+  // Trường đặt 30 ngày: lô còn 29 ngày bị chặn, còn 30 ngày được tạo.
+  const strictShort = setup(30);
+  await assert.rejects(() => create(strictShort, 29), shortShelf(30));
+  assert.equal(strictShort.createdPayloads.length, 0);
+  const strictOk = setup(30);
+  await create(strictOk, 30);
+  assert.equal(strictOk.createdPayloads.length, 1);
+
+  // Trường đặt 3 ngày: lô còn 3 ngày (dưới mức mặc định 7) được tạo, còn 2 ngày bị chặn.
+  const lenientOk = setup(3);
+  await create(lenientOk, 3);
+  assert.equal(lenientOk.createdPayloads.length, 1);
+  const lenientShort = setup(3);
+  await assert.rejects(() => create(lenientShort, 2), shortShelf(3));
+  assert.equal(lenientShort.createdPayloads.length, 0);
+
+  // Ngưỡng đọc theo trường của yêu cầu cung ứng, trong cùng transaction tạo chuyến giao.
+  for (const harness of [defaultShort, strictShort, lenientOk]) {
+    assert.equal(harness.shelfDayReads.length, 1);
+    assert.equal(harness.shelfDayReads[0].schoolId, receivingSchoolId);
+    assert.equal(harness.shelfDayReads[0].db, harness.txClient);
+  }
+
+  // Đồ tươi giữ quy tắc cũ: không áp ngưỡng của trường, không đọc cấu hình.
+  const fresh = setup(30, "DIRECT_USE");
+  await create(fresh, 1);
+  assert.equal(fresh.createdPayloads.length, 1);
+  assert.equal(fresh.shelfDayReads.length, 0);
 });
 
 void test("US1 validation enforces Idempotency-Key header and strict REQUEST body", () => {
@@ -1565,6 +1666,7 @@ void test("T111 REQUEST multi-source allocation supports 6A+4B split, prevents c
     listSourceFacilityOptions: () => Promise.resolve([]),
     findIngredientsByIds: () => Promise.resolve([]),
     findIngredientEntriesForSchool: () => Promise.resolve([]),
+    findSchoolDryStockMinShelfDays: () => Promise.resolve(null),
     listManagementDeliveries: () => Promise.resolve([]),
     findManagementDeliveryById: () => Promise.resolve(null),
     findDeliveryForLabels: () => Promise.resolve(null),
@@ -2318,10 +2420,12 @@ void test("US2 creates STANDALONE delivery for both supplier roles, links only e
     }>;
     guardError?: Error;
     renderError?: Error;
+    dryStockMinShelfDays?: number | null;
   }) {
     const createdPayloads: SupplierOrderCreateDeliveryInput[] = [];
     const guardCommands: unknown[] = [];
     const lockCalls: string[] = [];
+    const shelfDaySchoolIds: string[] = [];
     let transactionCalls = 0;
     let autoCreatedEntry = false;
     let supplyRequestTouched = false;
@@ -2410,6 +2514,10 @@ void test("US2 creates STANDALONE delivery for both supplier roles, links only e
       listSourceFacilityOptions: () => Promise.resolve([]),
       findIngredientsByIds: () => Promise.resolve(ingredients),
       findIngredientEntriesForSchool: () => Promise.resolve(entries),
+      findSchoolDryStockMinShelfDays: (_db, readSchoolId) => {
+        shelfDaySchoolIds.push(readSchoolId);
+        return Promise.resolve(overrides?.dryStockMinShelfDays ?? null);
+      },
       listManagementDeliveries: () => Promise.resolve([]),
       findManagementDeliveryById: () => Promise.resolve(null),
       findDeliveryForLabels: () => Promise.resolve(null),
@@ -2506,6 +2614,7 @@ void test("US2 creates STANDALONE delivery for both supplier roles, links only e
       createdPayloads,
       guardCommands,
       lockCalls,
+      shelfDaySchoolIds,
       getFlags: () => ({
         autoCreatedEntry,
         supplyRequestTouched,
@@ -2612,6 +2721,59 @@ void test("US2 creates STANDALONE delivery for both supplier roles, links only e
     sourceType: "STANDALONE" as const,
     schoolId,
   };
+
+  // FR-011: chuyến độc lập dùng ngưỡng hạn dùng của trường nhận hàng (schoolId đã qua guard).
+  const vnDay = (offsetDays: number) =>
+    new Date(Date.now() + 7 * 3600000 + offsetDays * 86400000)
+      .toISOString()
+      .slice(0, 10);
+  const dryStandaloneBody = (expiresInDays: number) =>
+    validateCreateSupplierOrderBody({
+      ...standaloneBase,
+      items: [
+        {
+          ingredientId,
+          sourceFacilityId,
+          actualQuantity: "2",
+          unit: "kg",
+          manufactureDate: vnDay(-30),
+          expiryDate: vnDay(expiresInDays),
+        },
+      ],
+    });
+  const dryEntries = [{ id: entryId, ingredientId, handlingType: "DRY_STOCK" }];
+  const strictStandalone = setupStandalone({
+    existingEntries: dryEntries,
+    dryStockMinShelfDays: 30,
+  });
+  await assert.rejects(
+    () =>
+      strictStandalone.service.create(
+        { idempotencyKey: idemKey1, body: dryStandaloneBody(29) },
+        makeSupplierActor(),
+      ),
+    { statusCode: 422, message: "Hạn dùng phải còn 30 ngày: Gạo ST25" },
+  );
+  assert.equal(strictStandalone.createdPayloads.length, 0);
+  assert.deepEqual(strictStandalone.shelfDaySchoolIds, [schoolId]);
+  const lenientStandalone = setupStandalone({
+    existingEntries: dryEntries,
+    dryStockMinShelfDays: 3,
+  });
+  await lenientStandalone.service.create(
+    { idempotencyKey: idemKey1, body: dryStandaloneBody(3) },
+    makeSupplierActor(),
+  );
+  assert.equal(lenientStandalone.createdPayloads.length, 1);
+  const defaultStandalone = setupStandalone({ existingEntries: dryEntries });
+  await assert.rejects(
+    () =>
+      defaultStandalone.service.create(
+        { idempotencyKey: idemKey1, body: dryStandaloneBody(6) },
+        makeSupplierActor(),
+      ),
+    { statusCode: 422, message: "Hạn dùng phải còn 7 ngày: Gạo ST25" },
+  );
 
   const unitMismatch = setupStandalone();
   await assert.rejects(
@@ -3611,6 +3773,7 @@ void test("US3 idempotent replay returns 200 without re-creating, checks live ac
         },
       ]),
     findIngredientEntriesForSchool: () => Promise.resolve([]),
+    findSchoolDryStockMinShelfDays: () => Promise.resolve(null),
     listManagementDeliveries: () => Promise.resolve([]),
     findManagementDeliveryById: () => Promise.resolve(null),
     findDeliveryForLabels: () => Promise.resolve(null),
@@ -4515,6 +4678,7 @@ void test("US3 canonical v2 equivalence, field-level conflict matrix, legacy bas
         },
       ]),
     findIngredientEntriesForSchool: () => Promise.resolve([]),
+    findSchoolDryStockMinShelfDays: () => Promise.resolve(null),
     listManagementDeliveries: () => Promise.resolve([]),
     findManagementDeliveryById: (_db, _scope, id) =>
       Promise.resolve(persistedById.get(id) ?? null),

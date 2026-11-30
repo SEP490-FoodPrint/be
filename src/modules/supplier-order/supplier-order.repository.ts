@@ -443,6 +443,11 @@ export interface SupplierOrderRepository {
     schoolId: string,
     ingredientIds: readonly string[],
   ): Promise<SupplierOrderIngredientEntryMatch[]>;
+  /** Ngưỡng hạn dùng tối thiểu của đồ lưu kho do trường cấu hình; `null` khi chưa cấu hình. */
+  findSchoolDryStockMinShelfDays(
+    db: SupplierOrderDb,
+    schoolId: string,
+  ): Promise<number | null>;
   listManagementDeliveries(
     db: SupplierOrderDb,
     command: SupplierOrderListCommand,
@@ -700,6 +705,14 @@ export const supplierOrderRepository: SupplierOrderRepository = {
       },
       select: { id: true, ingredientId: true, handlingType: true },
     });
+  },
+
+  async findSchoolDryStockMinShelfDays(db, schoolId) {
+    const school = await db.school.findUnique({
+      where: { id: schoolId },
+      select: { dryStockMinShelfDays: true },
+    });
+    return school?.dryStockMinShelfDays ?? null;
   },
 
   listManagementDeliveries(db, command) {

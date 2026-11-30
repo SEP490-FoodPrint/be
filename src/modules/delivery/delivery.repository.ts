@@ -531,6 +531,14 @@ export const deliveryInspectionRepository = {
       },
     });
   },
+  /** Hạn dùng tối thiểu (ngày) khi tiếp nhận đồ lưu kho; `null` khi trường chưa cấu hình. */
+  async findDryStockMinShelfDays(tx: Tx, schoolId: string) {
+    const school = await tx.school.findUnique({
+      where: { id: schoolId },
+      select: { dryStockMinShelfDays: true },
+    });
+    return school?.dryStockMinShelfDays ?? null;
+  },
   findSchoolInspectionTiers(tx: Tx, schoolId: string) {
     if (!tx.schoolDeliveryInspectionRole?.findMany) {
       return Promise.resolve([]);

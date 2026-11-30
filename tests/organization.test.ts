@@ -139,6 +139,7 @@ void test("organization service maps school rows correctly and respects paginati
     cookingMode: "SEPARATE_BY_LOT",
     lunchTime: new Date("1970-01-01T10:45:00.000Z"),
     afternoonMealTime: new Date("1970-01-01T14:30:00.000Z"),
+    dryStockMinShelfDays: null,
     boardingScale: "1000",
     status: "ACTIVE",
     intakeState: "ACTIVE",

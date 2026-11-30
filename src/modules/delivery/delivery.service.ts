@@ -17,6 +17,7 @@ import {
   supplyRoundService,
 } from "../supply-round/supply-round.service";
 import { supplyRoundRepository } from "../supply-round/supply-round.repository";
+import { DEFAULT_DRY_STOCK_MIN_SHELF_DAYS } from "../school-time-window/school-process";
 import { getDeliveryStatusLabel } from "../../utils/delivery-status";
 import { ROLE_LABELS, ROLES } from "../../constants/roles";
 import {
@@ -498,18 +499,48 @@ function inspectionDateRange(
   };
 }
 
-/** Đồ lưu kho phải còn hạn ít nhất số ngày này kể từ ngày nhận (đủ dùng một tuần thực đơn). */
-export const DRY_STOCK_MIN_SHELF_DAYS = 7;
 const dmy = (iso: string) => iso.split("-").reverse().join("/");
 const shiftIsoDate = (iso: string, days: number) =>
   new Date(Date.parse(`${iso}T00:00:00Z`) + days * 86400000)
     .toISOString()
     .slice(0, 10);
 
+function receiptHandlingType(
+  item: DeliveryInspectionDetailRow["deliveryItems"][number],
+) {
+  return (
+    item.IngredientEntry?.handlingType ??
+    item.SupplyRequestItem?.IngredientEntry?.handlingType ??
+    "DIRECT_USE"
+  );
+}
+
+/**
+ * Đồ lưu kho phải còn hạn ít nhất `School.dryStockMinShelfDays` ngày kể từ ngày nhận, chưa cấu hình thì 7
+ * (specs/school-time-windows FR-011). Chỉ đọc cấu hình trường khi chuyến có lô đồ lưu kho ghi hạn dùng.
+ */
+async function receiptDryStockMinShelfDays(
+  tx: Parameters<typeof inspections.findDryStockMinShelfDays>[0],
+  row: DeliveryInspectionDetailRow,
+  schoolId: string,
+): Promise<number> {
+  const checksDryStockExpiry = row.deliveryItems.some(
+    (item) =>
+      receiptHandlingType(item) === "DRY_STOCK" &&
+      item.ingredientLots.some((lot) => lot.expiryDate),
+  );
+  if (!checksDryStockExpiry) return DEFAULT_DRY_STOCK_MIN_SHELF_DAYS;
+  return (
+    (await inspections.findDryStockMinShelfDays(tx, schoolId)) ??
+    DEFAULT_DRY_STOCK_MIN_SHELF_DAYS
+  );
+}
+
 function assertReceipt(
   row: DeliveryInspectionDetailRow,
   schoolId: string,
   now: Date,
+  dryStockMinShelfDays: number,
 ) {
   if (
     row.schoolId !== schoolId ||
@@ -599,20 +630,17 @@ function assertReceipt(
           `${lotName}: ngày sản xuất ${dmy(manufacture)} sau hạn dùng ${dmy(expiry)}`,
         );
       if (expiry) {
-        // Đồ tươi dùng trong ngày: hạn ≥ ngày nhận. Đồ lưu kho dùng dần: còn ít nhất DRY_STOCK_MIN_SHELF_DAYS ngày.
-        const handlingType =
-          item.IngredientEntry?.handlingType ??
-          item.SupplyRequestItem?.IngredientEntry?.handlingType ??
-          "DIRECT_USE";
+        // Đồ tươi dùng trong ngày: hạn ≥ ngày nhận. Đồ lưu kho dùng dần: còn ít nhất dryStockMinShelfDays ngày.
+        const handlingType = receiptHandlingType(item);
         const minimum =
           handlingType === "DRY_STOCK"
-            ? shiftIsoDate(today, DRY_STOCK_MIN_SHELF_DAYS)
+            ? shiftIsoDate(today, dryStockMinShelfDays)
             : today;
         if (expiry < minimum)
           throw new HttpError(
             409,
             handlingType === "DRY_STOCK"
-              ? `${lotName}: hạn dùng còn dưới ${DRY_STOCK_MIN_SHELF_DAYS} ngày.`
+              ? `${lotName}: hạn dùng còn dưới ${dryStockMinShelfDays} ngày.`
               : `${lotName} đã hết hạn dùng (${dmy(expiry)})`,
           );
       }
@@ -777,7 +805,12 @@ async function receiptIssue(
     };
   }
   try {
-    assertReceipt(candidate, schoolId, at);
+    assertReceipt(
+      candidate,
+      schoolId,
+      at,
+      await receiptDryStockMinShelfDays(tx, candidate, schoolId),
+    );
     if (candidate.supplyRequestId !== null)
       await verifyRequestDeliveryReceipt(tx, candidate, schoolId);
     return null;
@@ -1055,7 +1088,12 @@ export function createDeliveryInspectionService(
                   row = (await inspections.detail(tx, schoolId, id))!;
                 }
               }
-              assertReceipt(row, schoolId, now());
+              assertReceipt(
+                row,
+                schoolId,
+                now(),
+                await receiptDryStockMinShelfDays(tx, row, schoolId),
+              );
               // TASK-10 v8: mọi chuyến của đơn đồ tươi theo đợt đều tham gia lập mẻ khi nhận hàng
               // (Đợt 1 không còn preparationStage).
               const roundDate =
