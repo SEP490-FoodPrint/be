@@ -1,24 +1,35 @@
 import type { GetGradeMealTraceabilityRequestDto } from "./meal-traceability.request.dto";
 import type {
-  IngredientTraceDto,
   SourceFacilityDto,
   GradeMealTraceabilityResponseDto,
   GradeDishTraceDto,
   GradeSupplierDto,
   GradeDeliveryDto,
+  GradeDeliveryLotDto,
   GradeBatchDto,
   RetainedSampleDto,
+  DeliveryApprovalDto,
 } from "./meal-traceability.response.dto";
 import {
   mealTraceabilityRepository,
   type MealAllocationTraceRecord,
+  type ProgressiveCookingBatchRecord,
+  type ProgressiveDayDeliveryRecord,
+  type ProgressiveGradeContext,
 } from "./meal-traceability.repository";
 import { blockchainProofService } from "../blockchain-proof/blockchain-proof.service";
 import { recordPhotoUrl } from "../../utils/record-photo";
 import { HttpError } from "../../utils/http-error";
+import {
+  DRY_STOCK_INSPECTION_TIERS,
+  resolveDeliveryTiers,
+  resolveSchoolTiers,
+  type DeliveryInspectionRoleCode,
+} from "../../constants/delivery-inspection";
 
-type BatchLot =
-  MealAllocationTraceRecord["mealAllocationBatches"][number]["CookingBatch"]["cookingBatchLots"][number];
+type BatchLot = ProgressiveCookingBatchRecord["cookingBatchLots"][number];
+type DeliveryWithMeta = BatchLot["IngredientLot"]["DeliveryItem"]["Delivery"];
+type CookingBatchDish = ProgressiveCookingBatchRecord["dishes"][number];
 
 const iso = (value: Date | null | undefined) =>
   value ? value.toISOString() : null;
@@ -35,12 +46,18 @@ function photoUrl(publicId: string | null): string | null {
 }
 
 /** Cơ sở của lô, nếu không có thì của dòng giao hàng; cơ sở bị ẩn không công khai. */
-function sourceFacilityOf(
-  lot: BatchLot["IngredientLot"],
+function resolveSourceFacility(
+  facility: {
+    id: string;
+    name: string;
+    facilityCode: string | null;
+    address: string | null;
+    isVisible: boolean;
+  } | null,
+  fallbackName: string | null,
+  fallbackCode: string | null,
 ): SourceFacilityDto | null {
-  const item = lot.DeliveryItem;
-  const facility = lot.SourceFacility ?? item.SourceFacility;
-  if (facility)
+  if (facility) {
     return facility.isVisible
       ? {
           id: facility.id,
@@ -49,41 +66,67 @@ function sourceFacilityOf(
           address: facility.address,
         }
       : null;
-  if (item.sourceFacilityNameSnapshot)
+  }
+  if (fallbackName) {
     return {
       id: null,
-      name: item.sourceFacilityNameSnapshot,
-      facilityCode: item.sourceFacilityCodeSnapshot,
+      name: fallbackName,
+      facilityCode: fallbackCode,
       address: null,
     };
+  }
   return null;
 }
 
-function ingredientOf(entry: BatchLot, mealDate: Date): IngredientTraceDto {
-  const lot = entry.IngredientLot;
+function sourceFacilityOf(
+  lot: BatchLot["IngredientLot"],
+): SourceFacilityDto | null {
   const item = lot.DeliveryItem;
-  const delivery = item.Delivery;
+  return resolveSourceFacility(
+    lot.SourceFacility ?? item.SourceFacility,
+    item.sourceFacilityNameSnapshot,
+    item.sourceFacilityCodeSnapshot,
+  );
+}
+
+function deliveryApprovalsOf(
+  delivery: DeliveryWithMeta,
+): DeliveryApprovalDto[] {
+  const inspectionTiers =
+    resolveDeliveryTiers(delivery.inspectionRoles) ??
+    (delivery.SupplyRequest?.orderType === "DRY_STOCK"
+      ? DRY_STOCK_INSPECTION_TIERS
+      : resolveSchoolTiers(delivery.School.deliveryInspectionRoles));
+  return delivery.deliveryApprovals.map((approval) => {
+    const isPrimary =
+      inspectionTiers[approval.Role.code as DeliveryInspectionRoleCode] ===
+      "PRIMARY";
+    return {
+      roleCode: approval.Role.code,
+      roleName: approval.Role.name,
+      decision: approval.decision,
+      reason: approval.reason,
+      decidedAt: approval.decidedAt.toISOString(),
+      photoUrl: isPrimary ? photoUrl(approval.photoPublicId) : null,
+      photoHash: isPrimary ? approval.photoHash : null,
+    };
+  });
+}
+
+function ensureSupplierDelivery(
+  suppliers: Map<string, GradeSupplierDto>,
+  deliveries: Map<string, GradeDeliveryDto>,
+  delivery: DeliveryWithMeta,
+  mealDate: Date,
+): GradeDeliveryDto {
   const supplier = delivery.Supplier;
-  return {
-    ingredientLotId: lot.id,
-    lotCode: lot.lotCode,
-    ingredientName: item.ingredientNameSnapshot ?? item.Ingredient.name,
-    quantityUsed: Number(entry.quantityUsed),
-    unit: entry.unit,
-    manufactureDate: day(lot.manufactureDate),
-    expiryDate: day(lot.expiryDate),
-    sourceFacility: sourceFacilityOf(lot),
-    delivery: {
-      id: delivery.id,
-      deliveryNo: delivery.deliveryNo,
-      status: delivery.status,
-      vehiclePlate: delivery.vehiclePlate,
-      expectedArrivalAt: iso(delivery.expectedArrivalAt),
-      arrivedAt: iso(delivery.arrivedAt),
-      receivedAt: iso(delivery.receivedAt),
-      supplierName: supplier.name,
+  let supplierDto = suppliers.get(supplier.id);
+  if (!supplierDto) {
+    supplierDto = {
+      id: supplier.id,
+      name: supplier.name,
       taxCode: supplier.taxCode,
-      supplierAddress: supplier.address,
+      address: supplier.address,
       // Chỉ chứng nhận còn hiệu lực vào ngày phục vụ bữa ăn.
       certifications: supplier.supplierCertifications
         .filter((c) => !c.expiryDate || c.expiryDate >= mealDate)
@@ -93,21 +136,42 @@ function ingredientOf(entry: BatchLot, mealDate: Date): IngredientTraceDto {
           issuedDate: day(c.issuedDate),
           expiryDate: day(c.expiryDate),
         })),
-      approvals: delivery.deliveryApprovals.map((approval) => ({
-        roleCode: approval.Role.code,
-        roleName: approval.Role.name,
-        decision: approval.decision,
-        reason: approval.reason,
-        decidedAt: approval.decidedAt.toISOString(),
-        photoUrl: photoUrl(approval.photoPublicId),
-        photoHash: approval.photoHash,
-      })),
-    },
-  };
+      deliveries: [],
+    };
+    suppliers.set(supplier.id, supplierDto);
+  }
+
+  let deliveryDto = deliveries.get(delivery.id);
+  if (!deliveryDto) {
+    deliveryDto = {
+      id: delivery.id,
+      deliveryNo: delivery.deliveryNo,
+      status: delivery.status,
+      batchNo: delivery.SupplyRequest?.batchNo ?? null,
+      orderType: delivery.SupplyRequest?.orderType ?? null,
+      vehiclePlate: delivery.vehiclePlate,
+      expectedArrivalAt: iso(delivery.expectedArrivalAt),
+      arrivedAt: iso(delivery.arrivedAt),
+      receivedAt: iso(delivery.receivedAt),
+      approvals: deliveryApprovalsOf(delivery),
+      lots: [],
+    };
+    deliveries.set(delivery.id, deliveryDto);
+    supplierDto.deliveries.push(deliveryDto);
+  }
+  return deliveryDto;
 }
 
-type CookingBatchDish =
-  MealAllocationTraceRecord["mealAllocationBatches"][number]["CookingBatch"]["dishes"][number];
+function appendLotIfMissing(
+  deliveryDto: GradeDeliveryDto,
+  lot: GradeDeliveryLotDto,
+) {
+  if (
+    !deliveryDto.lots.some((l) => l.ingredientLotId === lot.ingredientLotId)
+  ) {
+    deliveryDto.lots.push(lot);
+  }
+}
 
 function retainedSampleOf(cbd: CookingBatchDish): RetainedSampleDto | null {
   // Một mẫu lưu cho mỗi (mẻ, món) — unique trong schema.
@@ -138,7 +202,131 @@ const latestOf = (values: (Date | null | undefined)[]) =>
 const byTime = (a: string | null, b: string | null) =>
   (a ?? "9999").localeCompare(b ?? "9999");
 
-/** Món của cả khối: gộp mẻ nấu trùng giữa các lớp rồi gom theo nhà cung cấp. */
+interface DishBuildInput {
+  dishId: string;
+  dishName: string;
+  dishCategory: string | null;
+  suppliers: Map<string, GradeSupplierDto>;
+  deliveries: Map<string, GradeDeliveryDto>;
+  batches: Array<{ cb: ProgressiveCookingBatchRecord; cbd: CookingBatchDish }>;
+  allocations: MealAllocationTraceRecord[];
+}
+
+function buildDishTraceDto(input: DishBuildInput): GradeDishTraceDto {
+  const {
+    dishId,
+    dishName,
+    dishCategory,
+    suppliers,
+    deliveries,
+    batches: batchList,
+    allocations,
+  } = input;
+
+  const supplierList = Array.from(suppliers.values())
+    .map((s) => ({
+      ...s,
+      deliveries: [...s.deliveries].sort((a, b) =>
+        byTime(a.receivedAt, b.receivedAt),
+      ),
+    }))
+    .sort((a, b) => a.name.localeCompare(b.name, "vi"));
+
+  const batches: GradeBatchDto[] = batchList
+    .map(({ cb, cbd }) => ({
+      cookingBatchId: cb.id,
+      batchCode: cb.batchCode,
+      status: cb.status,
+      confirmedAt: iso(cb.confirmedAt),
+      completedAt: iso(cb.completedAt),
+      retainedSample: retainedSampleOf(cbd),
+    }))
+    .sort((a, b) => a.batchCode.localeCompare(b.batchCode));
+
+  const samples = batches
+    .map((b) => b.retainedSample)
+    .filter((s): s is RetainedSampleDto => Boolean(s));
+
+  return {
+    dishId,
+    dishName,
+    dishCategory,
+    process: {
+      receive: Array.from(deliveries.values())
+        .map((d) => ({
+          deliveryId: d.id,
+          deliveryNo: d.deliveryNo,
+          supplierName:
+            supplierList.find((s) => s.deliveries.some((x) => x.id === d.id))
+              ?.name ?? "",
+          vehiclePlate: d.vehiclePlate,
+          arrivedAt: d.arrivedAt,
+          receivedAt: d.receivedAt,
+        }))
+        .sort((a, b) =>
+          byTime(a.arrivedAt ?? a.receivedAt, b.arrivedAt ?? b.receivedAt),
+        ),
+      prepare: {
+        startedAt: iso(earliestOf(batchList.map(({ cb }) => cb.confirmedAt))),
+        completedAt: iso(latestOf(batchList.map(({ cb }) => cb.completedAt))),
+        batchCount: batchList.length,
+      },
+      sample: {
+        sampledAt: samples.map((s) => s.sampledAt).sort(byTime)[0] ?? null,
+        sampleCount: samples.length,
+      },
+      deliver: {
+        allocatedAt: iso(earliestOf(allocations.map((a) => a.allocatedAt))),
+        firstDistributedAt: iso(
+          earliestOf(allocations.map((a) => a.distributedAt)),
+        ),
+        lastDistributedAt: iso(
+          latestOf(allocations.map((a) => a.distributedAt)),
+        ),
+        distributed:
+          allocations.length > 0 &&
+          allocations.every((a) => Boolean(a.distributedAt)),
+      },
+    },
+    suppliers: supplierList,
+    batches,
+  };
+}
+
+function attachCookingBatchLots(
+  dishId: string,
+  batchList: Array<{
+    cb: ProgressiveCookingBatchRecord;
+    cbd: CookingBatchDish;
+  }>,
+  mealDate: Date,
+  suppliers: Map<string, GradeSupplierDto>,
+  deliveries: Map<string, GradeDeliveryDto>,
+) {
+  for (const { cb } of batchList) {
+    for (const entry of cb.cookingBatchLots) {
+      if (entry.dishId !== dishId) continue;
+      const lot = entry.IngredientLot;
+      const item = lot.DeliveryItem;
+      const deliveryDto = ensureSupplierDelivery(
+        suppliers,
+        deliveries,
+        item.Delivery,
+        mealDate,
+      );
+      appendLotIfMissing(deliveryDto, {
+        ingredientLotId: lot.id,
+        lotCode: lot.lotCode,
+        ingredientName: item.ingredientNameSnapshot ?? item.Ingredient.name,
+        manufactureDate: day(lot.manufactureDate),
+        expiryDate: day(lot.expiryDate),
+        sourceFacility: sourceFacilityOf(lot),
+      });
+    }
+  }
+}
+
+/** Món của cả khối khi đã phân bổ suất ăn (`MealAllocation`). */
 function gradeDishesOf(
   records: MealAllocationTraceRecord[],
   mealDate: Date,
@@ -149,10 +337,7 @@ function gradeDishesOf(
     dishCategory: string | null;
     batches: Map<
       string,
-      {
-        cb: MealAllocationTraceRecord["mealAllocationBatches"][number]["CookingBatch"];
-        cbd: CookingBatchDish;
-      }
+      { cb: ProgressiveCookingBatchRecord; cbd: CookingBatchDish }
     >;
     allocations: Map<string, MealAllocationTraceRecord>;
   };
@@ -183,137 +368,199 @@ function gradeDishesOf(
     const batchList = Array.from(acc.batches.values());
     const suppliers = new Map<string, GradeSupplierDto>();
     const deliveries = new Map<string, GradeDeliveryDto>();
-
-    for (const { cb } of batchList)
-      for (const entry of cb.cookingBatchLots) {
-        if (entry.dishId !== acc.dishId) continue;
-        const ingredient = ingredientOf(entry, mealDate);
-        const lot = entry.IngredientLot;
-        const supplier = lot.DeliveryItem.Delivery.Supplier;
-        const del = ingredient.delivery;
-
-        let supplierDto = suppliers.get(supplier.id);
-        if (!supplierDto) {
-          supplierDto = {
-            id: supplier.id,
-            name: del.supplierName,
-            taxCode: del.taxCode,
-            address: del.supplierAddress,
-            certifications: del.certifications,
-            deliveries: [],
-          };
-          suppliers.set(supplier.id, supplierDto);
-        }
-
-        let deliveryDto = deliveries.get(del.id);
-        if (!deliveryDto) {
-          deliveryDto = {
-            id: del.id,
-            deliveryNo: del.deliveryNo,
-            status: del.status,
-            vehiclePlate: del.vehiclePlate,
-            expectedArrivalAt: del.expectedArrivalAt,
-            arrivedAt: del.arrivedAt,
-            receivedAt: del.receivedAt,
-            approvals: del.approvals,
-            lots: [],
-          };
-          deliveries.set(del.id, deliveryDto);
-          supplierDto.deliveries.push(deliveryDto);
-        }
-
-        if (
-          !deliveryDto.lots.some(
-            (l) => l.ingredientLotId === ingredient.ingredientLotId,
-          )
-        )
-          deliveryDto.lots.push({
-            ingredientLotId: ingredient.ingredientLotId,
-            lotCode: ingredient.lotCode,
-            ingredientName: ingredient.ingredientName,
-            manufactureDate: ingredient.manufactureDate,
-            expiryDate: ingredient.expiryDate,
-            sourceFacility: ingredient.sourceFacility,
-          });
-      }
-
-    const supplierList = Array.from(suppliers.values())
-      .map((s) => ({
-        ...s,
-        deliveries: [...s.deliveries].sort((a, b) =>
-          byTime(a.receivedAt, b.receivedAt),
-        ),
-      }))
-      .sort((a, b) => a.name.localeCompare(b.name, "vi"));
-
-    const batches: GradeBatchDto[] = batchList
-      .map(({ cb, cbd }) => ({
-        cookingBatchId: cb.id,
-        batchCode: cb.batchCode,
-        status: cb.status,
-        confirmedAt: iso(cb.confirmedAt),
-        completedAt: iso(cb.completedAt),
-        retainedSample: retainedSampleOf(cbd),
-      }))
-      .sort((a, b) => a.batchCode.localeCompare(b.batchCode));
-
-    const allocations = Array.from(acc.allocations.values());
-    const samples = batches
-      .map((b) => b.retainedSample)
-      .filter((s): s is RetainedSampleDto => Boolean(s));
-
-    return {
+    attachCookingBatchLots(
+      acc.dishId,
+      batchList,
+      mealDate,
+      suppliers,
+      deliveries,
+    );
+    return buildDishTraceDto({
       dishId: acc.dishId,
       dishName: acc.dishName,
       dishCategory: acc.dishCategory,
-      process: {
-        receive: Array.from(deliveries.values())
-          .map((d) => ({
-            deliveryId: d.id,
-            deliveryNo: d.deliveryNo,
-            supplierName:
-              supplierList.find((s) => s.deliveries.some((x) => x.id === d.id))
-                ?.name ?? "",
-            vehiclePlate: d.vehiclePlate,
-            arrivedAt: d.arrivedAt,
-            receivedAt: d.receivedAt,
-          }))
-          .sort((a, b) =>
-            byTime(a.arrivedAt ?? a.receivedAt, b.arrivedAt ?? b.receivedAt),
-          ),
-        prepare: {
-          startedAt: iso(earliestOf(batchList.map(({ cb }) => cb.confirmedAt))),
-          completedAt: iso(latestOf(batchList.map(({ cb }) => cb.completedAt))),
-          batchCount: batchList.length,
-        },
-        sample: {
-          sampledAt: samples.map((s) => s.sampledAt).sort(byTime)[0] ?? null,
-          sampleCount: samples.length,
-        },
-        deliver: {
-          allocatedAt: iso(earliestOf(allocations.map((a) => a.allocatedAt))),
-          firstDistributedAt: iso(
-            earliestOf(allocations.map((a) => a.distributedAt)),
-          ),
-          lastDistributedAt: iso(
-            latestOf(allocations.map((a) => a.distributedAt)),
-          ),
-          distributed:
-            allocations.length > 0 &&
-            allocations.every((a) => Boolean(a.distributedAt)),
-        },
-      },
-      suppliers: supplierList,
-      batches,
-    };
+      suppliers,
+      deliveries,
+      batches: batchList,
+      allocations: Array.from(acc.allocations.values()),
+    });
   });
+}
+
+function attachMatchingDayDeliveries(
+  ingredientIds: Set<string>,
+  dayDeliveries: ProgressiveDayDeliveryRecord[],
+  mealDate: Date,
+  suppliers: Map<string, GradeSupplierDto>,
+  deliveries: Map<string, GradeDeliveryDto>,
+  lotDeliveries: Map<string, string>,
+) {
+  if (ingredientIds.size === 0) return;
+  for (const del of dayDeliveries) {
+    const matchingItems = del.deliveryItems.filter((item) =>
+      ingredientIds.has(item.ingredientId),
+    );
+    if (matchingItems.length === 0) continue;
+
+    const deliveryDto = ensureSupplierDelivery(
+      suppliers,
+      deliveries,
+      del,
+      mealDate,
+    );
+    for (const item of matchingItems) {
+      for (const lot of item.ingredientLots) {
+        lotDeliveries.set(lot.id, del.id);
+        appendLotIfMissing(deliveryDto, {
+          ingredientLotId: lot.id,
+          lotCode: lot.lotCode,
+          ingredientName: item.ingredientNameSnapshot ?? item.Ingredient.name,
+          manufactureDate: day(lot.manufactureDate),
+          expiryDate: day(lot.expiryDate),
+          sourceFacility: resolveSourceFacility(
+            lot.SourceFacility ?? item.SourceFacility,
+            item.sourceFacilityNameSnapshot,
+            item.sourceFacilityCodeSnapshot,
+          ),
+        });
+      }
+    }
+  }
+}
+
+/**
+ * Xây dựng dữ liệu từng món khi chưa có `MealAllocation`:
+ * xong bước nào (NCC xuất hàng, kiểm nhận, chế biến, lưu mẫu) thì hiển thị ngay bước đó.
+ */
+function buildProgressiveDishes(
+  ctx: ProgressiveGradeContext,
+  mealDate: Date,
+): {
+  dishes: GradeDishTraceDto[];
+  extraSubjects: {
+    cookingBatchIds: string[];
+    sampleIds: string[];
+    deliveryIds: string[];
+    lotDeliveries: Map<string, string>;
+  };
+} {
+  const dishEntries = new Map<
+    string,
+    {
+      dishId: string;
+      dishName: string;
+      dishCategory: string | null;
+      ingredientIds: Set<string>;
+      batches: Map<
+        string,
+        { cb: ProgressiveCookingBatchRecord; cbd: CookingBatchDish }
+      >;
+    }
+  >();
+
+  for (const mdd of ctx.menuDayDishes) {
+    dishEntries.set(mdd.dishId, {
+      dishId: mdd.dishId,
+      dishName: mdd.dishName,
+      dishCategory: mdd.dishCategory,
+      ingredientIds: new Set(mdd.ingredientIds),
+      batches: new Map(),
+    });
+  }
+
+  for (const cb of ctx.cookingBatches) {
+    for (const cbd of cb.dishes) {
+      if (!cbd.Dish) continue;
+      let entry = dishEntries.get(cbd.dishId);
+      if (!entry) {
+        entry = {
+          dishId: cbd.dishId,
+          dishName: cbd.Dish.name,
+          dishCategory: cbd.Dish.schoolCategory?.name ?? null,
+          ingredientIds: new Set(),
+          batches: new Map(),
+        };
+        dishEntries.set(cbd.dishId, entry);
+      }
+      entry.batches.set(cb.id, { cb, cbd });
+    }
+  }
+
+  const cookingBatchIds = new Set<string>();
+  const sampleIds = new Set<string>();
+  const deliveryIds = new Set<string>();
+  const lotDeliveries = new Map<string, string>();
+
+  const dishes = Array.from(dishEntries.values()).map((entry) => {
+    const batchList = Array.from(entry.batches.values());
+    const suppliers = new Map<string, GradeSupplierDto>();
+    const deliveries = new Map<string, GradeDeliveryDto>();
+
+    if (batchList.length > 0) {
+      attachCookingBatchLots(
+        entry.dishId,
+        batchList,
+        mealDate,
+        suppliers,
+        deliveries,
+      );
+      for (const { cb, cbd } of batchList) {
+        cookingBatchIds.add(cb.id);
+        for (const s of cbd.retainedFoodSamples) {
+          sampleIds.add(s.id);
+        }
+        for (const lot of cb.cookingBatchLots) {
+          lotDeliveries.set(
+            lot.ingredientLotId,
+            lot.IngredientLot.DeliveryItem.Delivery.id,
+          );
+        }
+      }
+    }
+
+    // Gắn thêm các đơn giao hàng trong ngày theo nguyên liệu của món khi chưa tạo mẻ nấu
+    if (batchList.length === 0) {
+      attachMatchingDayDeliveries(
+        entry.ingredientIds,
+        ctx.deliveries,
+        mealDate,
+        suppliers,
+        deliveries,
+        lotDeliveries,
+      );
+    }
+
+    for (const delId of deliveries.keys()) {
+      deliveryIds.add(delId);
+    }
+
+    return buildDishTraceDto({
+      dishId: entry.dishId,
+      dishName: entry.dishName,
+      dishCategory: entry.dishCategory,
+      suppliers,
+      deliveries,
+      batches: batchList,
+      allocations: [],
+    });
+  });
+
+  return {
+    dishes,
+    extraSubjects: {
+      cookingBatchIds: Array.from(cookingBatchIds),
+      sampleIds: Array.from(sampleIds),
+      deliveryIds: Array.from(deliveryIds),
+      lotDeliveries,
+    },
+  };
 }
 
 export const mealTraceabilityService = {
   /**
    * Truy xuất chung một bữa của cả khối: món nào, nguyên liệu do nhà cung cấp
    * nào giao, các mốc phục vụ và chuỗi bằng chứng blockchain của khối.
-   * Không trả số suất của lớp hay khối.
+   * Hỗ trợ hiển thị lũy tiến theo từng bước đã thực hiện (kể cả khi chưa phân bổ).
    */
   async getGradeMealTraceability(
     query: GetGradeMealTraceabilityRequestDto,
@@ -327,10 +574,51 @@ export const mealTraceabilityService = {
       },
     );
     const first = records[0];
-    if (!first) return null;
 
-    const klass = first.DailyMealPortion.Class;
-    const school = klass.School;
+    let school: {
+      id: string;
+      name: string;
+      code: string | null;
+      address: string | null;
+    };
+    let gradeName: string | null;
+    let dishes: GradeDishTraceDto[];
+    let extraSubjects:
+      | {
+          cookingBatchIds: string[];
+          sampleIds: string[];
+          deliveryIds: string[];
+          lotDeliveries: Map<string, string>;
+        }
+      | undefined;
+
+    if (first) {
+      const klass = first.DailyMealPortion.Class;
+      school = klass.School;
+      gradeName = klass.grade?.name ?? null;
+      dishes = gradeDishesOf(records, first.DailyMealPortion.mealDate);
+    } else {
+      const ctx = await mealTraceabilityRepository.findProgressiveGradeContext({
+        gradeId: query.gradeId,
+        date: query.date,
+        mealType: query.mealType,
+        schoolCode: query.schoolCode,
+      });
+      if (
+        !ctx ||
+        (ctx.menuDayDishes.length === 0 && ctx.cookingBatches.length === 0)
+      ) {
+        return null;
+      }
+      school = ctx.school;
+      gradeName = ctx.grade.name;
+      const progressive = buildProgressiveDishes(
+        ctx,
+        new Date(`${query.date}T00:00:00.000Z`),
+      );
+      dishes = progressive.dishes;
+      extraSubjects = progressive.extraSubjects;
+    }
 
     let blockchainProof = null;
     let blockchainProofError: string | null = null;
@@ -341,6 +629,7 @@ export const mealTraceabilityService = {
           gradeId: query.gradeId,
           date: query.date,
           mealType: query.mealType,
+          ...(extraSubjects ? { extraSubjects } : {}),
         },
         Boolean(query.verify),
       );
@@ -358,9 +647,9 @@ export const mealTraceabilityService = {
         code: school.code,
         address: school.address,
       },
-      grade: { id: query.gradeId, name: klass.grade?.name ?? null },
+      grade: { id: query.gradeId, name: gradeName },
       meal: { mealDate: query.date, mealType: query.mealType },
-      dishes: gradeDishesOf(records, first.DailyMealPortion.mealDate),
+      dishes,
       blockchainProof,
       blockchainProofError,
     };

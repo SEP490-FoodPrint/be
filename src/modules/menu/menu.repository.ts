@@ -1034,6 +1034,9 @@ export const menuRepository = {
       select: { id: true, name: true },
     });
   },
+  countSchoolGrades(client: Tx, schoolId: string) {
+    return client.schoolGrade.count({ where: { schoolId } });
+  },
   menuForWeek(
     client: Tx,
     schoolId: string,

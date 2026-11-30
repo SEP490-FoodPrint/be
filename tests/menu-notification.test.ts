@@ -244,45 +244,64 @@ void test("recipient addresses normalize, dedupe and reject invalid emails", asy
   );
   assert.equal(await queueMenuSubmissions(h.db, { menuIds: [MENU] }), 1);
 });
+async function withTraceOrigin<T>(fn: () => Promise<T>): Promise<T> {
+  const previous = process.env.PUBLIC_TRACE_ORIGIN;
+  process.env.PUBLIC_TRACE_ORIGIN = "https://foodprint.example.test";
+  try {
+    return await fn();
+  } finally {
+    if (previous === undefined) delete process.env.PUBLIC_TRACE_ORIGIN;
+    else process.env.PUBLIC_TRACE_ORIGIN = previous;
+  }
+}
+
 void test("revision feedback goes to nutrition; approval also queues kitchen", async () => {
-  const h = harness();
-  assert.equal(
-    await notifyMenuDecision(
-      MENU,
-      {
-        status: "REVISION_REQUIRED",
-        feedback: "Thay món <tôm>",
-        reviewedAt: version,
-      },
-      { db: h.db },
-    ),
-    1,
-  );
-  const revision = [...h.emails.values()][0];
-  assert.equal(revision.recipientEmail, "nutrition@example.com");
-  assert.match(revision.html, /Thay món &lt;tôm&gt;/);
-  assert.equal(
-    await notifyMenuDecision(
-      MENU,
-      { status: "APPROVED", reviewedAt: new Date(+version + 1) },
-      { db: h.db },
-    ),
-    2,
-  );
-  assert.equal(
-    await notifyMenuDecision(
-      MENU,
-      { status: "APPROVED", reviewedAt: new Date(+version + 1) },
-      { db: h.db },
-    ),
-    0,
-  );
-  assert.equal(
-    [...h.emails.values()].filter(
-      (mail) => mail.recipientEmail === "kitchen@example.com",
-    ).length,
-    1,
-  );
+  await withTraceOrigin(async () => {
+    const h = harness();
+    assert.equal(
+      await notifyMenuDecision(
+        MENU,
+        {
+          status: "REVISION_REQUIRED",
+          feedback: "Thay món <tôm>",
+          reviewedAt: version,
+        },
+        { db: h.db },
+      ),
+      1,
+    );
+    const revision = [...h.emails.values()][0];
+    assert.equal(revision.recipientEmail, "nutrition@example.com");
+    assert.match(revision.html, /Thay món &lt;tôm&gt;/);
+    assert.match(
+      revision.html,
+      new RegExp(
+        `/school/menu-planning/create\\?week=2026-11-23&amp;mode=edit&amp;menuId=${MENU}`,
+      ),
+    );
+    assert.equal(
+      await notifyMenuDecision(
+        MENU,
+        { status: "APPROVED", reviewedAt: new Date(+version + 1) },
+        { db: h.db },
+      ),
+      2,
+    );
+    assert.equal(
+      await notifyMenuDecision(
+        MENU,
+        { status: "APPROVED", reviewedAt: new Date(+version + 1) },
+        { db: h.db },
+      ),
+      0,
+    );
+    assert.equal(
+      [...h.emails.values()].filter(
+        (mail) => mail.recipientEmail === "kitchen@example.com",
+      ).length,
+      1,
+    );
+  });
 });
 void test("reminders run Friday-Sunday after 08:00 Vietnam and remind pending board", async () => {
   const h = harness();
@@ -319,21 +338,31 @@ void test("reminders run Friday-Sunday after 08:00 Vietnam and remind pending bo
   );
 });
 void test("nutrition reminders stay once daily across missing/draft/revision and restart", async () => {
-  const h = harness();
-  const menu = h.menus.pop()!;
-  const now = new Date("2026-11-20T03:00:00Z");
-  assert.equal(await runMenuDeadlineReminders(now, { db: h.db }), 1);
-  assert.match([...h.emails.values()][0].subject, /Nhắc tạo/);
-  h.menus.push({ ...menu, status: "DRAFT" });
-  assert.equal(await runMenuDeadlineReminders(now, { db: h.db }), 0);
-  h.menus[0].status = "REVISION_REQUIRED";
-  assert.equal(
-    await runMenuDeadlineReminders(new Date("2026-11-21T03:00:00Z"), {
-      db: h.db,
-    }),
-    1,
-  );
-  assert.match([...h.emails.values()][1].text, /cần chỉnh sửa/);
+  await withTraceOrigin(async () => {
+    const h = harness();
+    const menu = h.menus.pop()!;
+    const now = new Date("2026-11-20T03:00:00Z");
+    assert.equal(await runMenuDeadlineReminders(now, { db: h.db }), 1);
+    assert.match([...h.emails.values()][0].subject, /Nhắc tạo/);
+    assert.match(
+      [...h.emails.values()][0].text,
+      /\/school\/menu-planning\/create\?week=2026-11-23&mode=create/,
+    );
+    h.menus.push({ ...menu, status: "DRAFT" });
+    assert.equal(await runMenuDeadlineReminders(now, { db: h.db }), 0);
+    h.menus[0].status = "REVISION_REQUIRED";
+    assert.equal(
+      await runMenuDeadlineReminders(new Date("2026-11-21T03:00:00Z"), {
+        db: h.db,
+      }),
+      1,
+    );
+    assert.match([...h.emails.values()][1].text, /cần chỉnh sửa/);
+    assert.match(
+      [...h.emails.values()][1].text,
+      /\/school\/menu-planning\/create\?week=2026-11-23&mode=complete/,
+    );
+  });
 });
 void test("closed school weeks have no reminders", async (t) => {
   const h = harness();

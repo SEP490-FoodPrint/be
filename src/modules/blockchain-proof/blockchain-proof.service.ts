@@ -1147,12 +1147,77 @@ export function createBlockchainProofService(
         gradeId: string;
         date: string;
         mealType: "LUNCH" | "AFTERNOON";
+        extraSubjects?: {
+          cookingBatchIds?: string[];
+          sampleIds?: string[];
+          deliveryIds?: string[];
+          lotDeliveries?: Map<string, string>;
+        };
       },
       verify = false,
     ): Promise<BlockchainProofChainResponseDTO> {
       if (verify) requireEnabled();
       const db = await connect();
-      const subjects = await repo.gradeChainSubjects(db, query);
+      const baseSubjects = await repo.gradeChainSubjects(db, query);
+      const extra = query.extraSubjects;
+      const mergedLotDeliveries = new Map<string, string>(
+        baseSubjects?.lotDeliveries ?? [],
+      );
+      if (extra?.lotDeliveries) {
+        for (const [lotId, delId] of extra.lotDeliveries) {
+          if (!mergedLotDeliveries.has(lotId)) {
+            mergedLotDeliveries.set(lotId, delId);
+          }
+        }
+      }
+      const uniqueIds = (
+        base: string[] | undefined,
+        added: string[] | undefined,
+      ) => [...new Set([...(base ?? []), ...(added ?? [])])];
+
+      const subjects: ChainSubjects | null = baseSubjects
+        ? {
+            ...baseSubjects,
+            cookingBatchIds: uniqueIds(
+              baseSubjects.cookingBatchIds,
+              extra?.cookingBatchIds,
+            ),
+            sampleIds: uniqueIds(baseSubjects.sampleIds, extra?.sampleIds),
+            deliveryIds: uniqueIds(
+              baseSubjects.deliveryIds,
+              extra?.deliveryIds,
+            ),
+            lotDeliveries: mergedLotDeliveries,
+          }
+        : extra
+          ? {
+              schoolId: query.schoolId,
+              date: query.date,
+              cookingBatchIds: uniqueIds([], extra.cookingBatchIds),
+              sampleIds: uniqueIds([], extra.sampleIds),
+              deliveryIds: uniqueIds([], extra.deliveryIds),
+              lotDeliveries: mergedLotDeliveries,
+              meal: {
+                gradeId: query.gradeId,
+                gradeName: null,
+                mealType: query.mealType,
+                portions: 0,
+                status: "PLANNED",
+                distributedAt: null,
+                classes: [],
+              },
+              steps: {
+                deliveries: [],
+                cookingBatches: [],
+                retainedSamples: [],
+                distribution: {
+                  recordId: `${query.schoolId}:${query.date}`,
+                  date: query.date,
+                },
+              },
+            }
+          : null;
+
       const chain = await buildChain(db, subjects, null, {
         verify,
         persist: false,

@@ -12,6 +12,7 @@ import {
   wardLocationSelect,
   type WardLocationRow,
 } from "../../utils/ward-location";
+import { resolveSchoolCodeForCreate } from "../../utils/school-code";
 
 export const applicationSelect = {
   id: true,
@@ -153,17 +154,22 @@ export const onboardingRepository = {
       select: wardLocationSelect,
     });
   },
-  createSchool(
+  async createSchool(
     tx: AuthorizationClient,
     profile: OrganizationProfile & { code: string | null },
   ) {
+    const code = await resolveSchoolCodeForCreate(
+      tx,
+      profile.name,
+      profile.code,
+    );
     return tx.school.create({
       data: {
         name: profile.name,
         email: profile.email,
         phone: profile.phone,
         address: profile.address,
-        code: profile.code,
+        code,
         locationId: profile.locationId,
       },
       select: { id: true },
