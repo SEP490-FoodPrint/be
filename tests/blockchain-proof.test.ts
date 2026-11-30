@@ -27,6 +27,10 @@ import {
   type VersionRow,
 } from "../src/modules/blockchain-proof/blockchain-proof.repository";
 import { createRetainedSampleService } from "../src/modules/retained-sample/retained-sample.service";
+import {
+  SEALED_CODE,
+  SEALED_MESSAGE,
+} from "../src/modules/blockchain-proof/sealed-record";
 import { testStaff } from "./helpers/authorization";
 
 const A = "11111111-1111-4111-8111-111111111111";
@@ -1015,6 +1019,38 @@ void test("sample create and dispose prepare a version once and schedule it afte
     again.principal,
   );
   assert.deepEqual(again.calls, []);
+});
+
+void test("a stored sample is sealed: different data is rejected, a second disposal too", async () => {
+  const stored = sampleTx(true, false);
+  await assert.rejects(
+    () =>
+      stored.service.create(
+        B,
+        {
+          quantity: "0.2",
+          unit: "kg",
+          storageUnitId: C,
+          storageLocation: "Ngăn 1",
+          sampledAt: stored.sample.sampledAt,
+        },
+        stored.principal,
+      ),
+    { statusCode: 409, message: SEALED_MESSAGE, code: SEALED_CODE },
+  );
+  assert.deepEqual(stored.calls, []);
+
+  const disposed = sampleTx(false, true);
+  await assert.rejects(
+    () =>
+      disposed.service.dispose(
+        C,
+        { disposedAt: new Date(Date.now() - 1000), disposalNote: "Khác" },
+        disposed.principal,
+      ),
+    { statusCode: 409, message: "Mẫu đã tiêu hủy." },
+  );
+  assert.deepEqual(disposed.calls, []);
 });
 
 void test("dispatch declaration is anchored once and linked from the inspection", async () => {

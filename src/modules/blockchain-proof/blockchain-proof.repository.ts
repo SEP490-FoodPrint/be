@@ -475,6 +475,32 @@ function scopeWhere(
 
 const orderBy = { version: "asc" } as const;
 
+/** Records whose newest proof backs a `seal` view; ids must already be scope-checked. */
+export type SealQuery = {
+  deliveryIds?: string[];
+  cookingBatchIds?: string[];
+  sampleIds?: string[];
+  /** School-days whose distribution proofs may cover the given allocations. */
+  distributions?: { schoolId: string; date: string }[];
+};
+
+const sealSelect = {
+  entityType: true,
+  deliveryId: true,
+  cookingBatchId: true,
+  retainedFoodSampleId: true,
+  transactionStatus: true,
+  transactionHash: true,
+  networkName: true,
+  createdAt: true,
+} as const;
+
+export type SealProofRow = Prisma.BlockchainProofGetPayload<{
+  select: typeof sealSelect;
+}>;
+
+export type SealDistributionRow = SealProofRow & { snapshot: unknown };
+
 export function createBlockchainProofRepository() {
   async function distributionSubject(
     db: Db,
@@ -690,6 +716,69 @@ export function createBlockchainProofRepository() {
         },
         orderBy: { version: "desc" },
       });
+    },
+    /**
+     * Proofs behind the `seal` of detail views, newest version first. Distribution proofs carry
+     * their snapshot so the service can tell which allocations each one covers.
+     */
+    async sealProofs(
+      db: Db,
+      query: SealQuery,
+    ): Promise<{
+      records: SealProofRow[];
+      distributions: SealDistributionRow[];
+    }> {
+      const unique = (ids?: string[]) => [...new Set(ids ?? [])];
+      const deliveryIds = unique(query.deliveryIds);
+      const cookingBatchIds = unique(query.cookingBatchIds);
+      const sampleIds = unique(query.sampleIds);
+      const or: Prisma.BlockchainProofWhereInput[] = [];
+      if (deliveryIds.length)
+        or.push({
+          entityType: { in: ["DELIVERY_DECLARATION", "DELIVERY_INSPECTION"] },
+          deliveryId: { in: deliveryIds },
+        });
+      if (cookingBatchIds.length)
+        or.push({
+          entityType: "COOKING_BATCH",
+          cookingBatchId: { in: cookingBatchIds },
+        });
+      if (sampleIds.length)
+        or.push({
+          entityType: "RETAINED_SAMPLE",
+          retainedFoodSampleId: { in: sampleIds },
+        });
+      const days = [
+        ...new Map(
+          (query.distributions ?? []).map((d) => [
+            `${d.schoolId}:${d.date}`,
+            d,
+          ]),
+        ).values(),
+      ];
+      const [records, distributions] = await Promise.all([
+        or.length
+          ? db.blockchainProof.findMany({
+              where: { OR: or },
+              select: sealSelect,
+              orderBy: { version: "desc" },
+            })
+          : Promise.resolve([]),
+        days.length
+          ? db.blockchainProof.findMany({
+              where: {
+                entityType: "MEAL_DISTRIBUTION",
+                OR: days.map((d) => ({
+                  schoolId: d.schoolId,
+                  subjectDate: new Date(`${d.date}T00:00:00.000Z`),
+                })),
+              },
+              select: { ...sealSelect, snapshot: true },
+              orderBy: { version: "desc" },
+            })
+          : Promise.resolve([]),
+      ]);
+      return { records, distributions };
     },
     /** Latest inspection hash of each delivery. */
     latestDeliveryHashes(db: Db, deliveryIds: string[]) {
