@@ -20,8 +20,11 @@ import {
 import { getPrisma } from "../../utils/database";
 import {
   blockchainProofService,
+  recordSeal,
   type ProofRef,
 } from "../blockchain-proof/blockchain-proof.service";
+import { recordSealProofsSelect } from "../blockchain-proof/blockchain-proof.repository";
+import { isCookingBatchSealed } from "../blockchain-proof/sealed-record";
 import { HttpError } from "../../utils/http-error";
 import { listScopes } from "../../utils/resource-access";
 import {
@@ -1898,7 +1901,7 @@ export function createKitchenLifecycle(
       const db = await connect();
       const batch = await db.cookingBatch.findFirst({
         where: { AND: [where, { id }] },
-        select: detailSelect,
+        select: { ...detailSelect, blockchainProofs: recordSealProofsSelect },
       });
       if (!batch) throw new HttpError(404, "Không tìm thấy mẻ chế biến");
       const shared = await db.menuMealSeasoningLot.findMany({
@@ -1919,6 +1922,11 @@ export function createKitchenLifecycle(
         : null;
       return {
         ...dto(batch),
+        seal: recordSeal(
+          isCookingBatchSealed(batch.status),
+          batch.blockchainProofs,
+          "COOKING_BATCH",
+        ),
         mealSeasonings: shared.map((row) => ({
           ...row,
           quantityUsed: row.quantityUsed.toString(),

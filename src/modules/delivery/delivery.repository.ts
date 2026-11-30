@@ -4,6 +4,7 @@ import type {
   Prisma,
 } from "../../generated/prisma/client";
 import { getPrisma } from "../../utils/database";
+import { recordSealProofsSelect } from "../blockchain-proof/blockchain-proof.repository";
 
 type Tx = Prisma.TransactionClient;
 
@@ -195,6 +196,7 @@ const summarySelect = {
 const detailSelect = {
   ...summarySelect,
   supplierId: true,
+  blockchainProofs: recordSealProofsSelect,
   deliveryItems: {
     orderBy: { id: "asc" },
     select: {

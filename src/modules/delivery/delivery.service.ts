@@ -9,6 +9,7 @@ import {
 import { HttpError } from "../../utils/http-error";
 import {
   assertNotSealed,
+  isDeclarationSealed,
   isInspectionSealed,
 } from "../blockchain-proof/sealed-record";
 import {
@@ -75,6 +76,7 @@ import { convertQuantity } from "../kitchen/kitchen.service";
 import { getPrisma } from "../../utils/database";
 import {
   blockchainProofService,
+  recordSeal,
   type ProofRef,
 } from "../blockchain-proof/blockchain-proof.service";
 import {
@@ -419,6 +421,16 @@ function inspectionDetailDTO(
 ): DeliveryInspectionDTO {
   return {
     ...inspectionDTO(row, principal, schoolTiers),
+    declarationSeal: recordSeal(
+      isDeclarationSealed(row.status),
+      row.blockchainProofs,
+      "DELIVERY_DECLARATION",
+    ),
+    inspectionSeal: recordSeal(
+      isInspectionSealed(row.status),
+      row.blockchainProofs,
+      "DELIVERY_INSPECTION",
+    ),
     receiptIssue,
     deliveryItems: row.deliveryItems.map((item) => ({
       id: item.id,

@@ -501,6 +501,25 @@ export type SealProofRow = Prisma.BlockchainProofGetPayload<{
 
 export type SealDistributionRow = SealProofRow & { snapshot: unknown };
 
+/**
+ * Nested select for a record's own proofs (`blockchainProofs` relation), newest first, so detail
+ * queries carry their seal without an extra round trip.
+ */
+export const recordSealProofsSelect = {
+  select: {
+    entityType: true,
+    transactionStatus: true,
+    transactionHash: true,
+    networkName: true,
+    createdAt: true,
+  },
+  orderBy: { version: "desc" },
+} as const satisfies Prisma.BlockchainProofFindManyArgs;
+
+export type RecordSealProofRow = Prisma.BlockchainProofGetPayload<{
+  select: (typeof recordSealProofsSelect)["select"];
+}>;
+
 export function createBlockchainProofRepository() {
   async function distributionSubject(
     db: Db,

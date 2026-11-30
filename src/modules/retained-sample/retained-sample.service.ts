@@ -10,10 +10,11 @@ import {
 import { getPrisma } from "../../utils/database";
 import {
   blockchainProofService,
+  recordSeal,
   type ProofRef,
 } from "../blockchain-proof/blockchain-proof.service";
 import { HttpError } from "../../utils/http-error";
-import { sealedError } from "../blockchain-proof/sealed-record";
+import { isSampleSealed, sealedError } from "../blockchain-proof/sealed-record";
 import { listScopes } from "../../utils/resource-access";
 import type {
   FoodSampleInput,
@@ -49,6 +50,11 @@ function mapSample(row: SampleRow): RetainedSampleResponseDTO {
     disposalNote: row.disposalNote,
     createdAt: row.createdAt.toISOString(),
     updatedAt: row.updatedAt.toISOString(),
+    seal: recordSeal(
+      isSampleSealed(row.status),
+      row.blockchainProofs,
+      "RETAINED_SAMPLE",
+    ),
     CookingBatch: {
       batchCode: row.CookingBatch.batchCode,
       mealType: row.CookingBatch.mealType,

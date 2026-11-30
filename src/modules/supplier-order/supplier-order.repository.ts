@@ -8,6 +8,7 @@ import {
   type PrismaClient,
 } from "../../generated/prisma/client";
 import { getPrisma } from "../../utils/database";
+import { recordSealProofsSelect } from "../blockchain-proof/blockchain-proof.repository";
 import {
   TOP_UP_APPROVED_STATUSES,
   TOP_UP_PREVIEW_STATUSES,
@@ -45,6 +46,7 @@ export const supplierOrderSummarySelect = {
 export const supplierOrderDetailSelect = {
   ...supplierOrderSummarySelect,
   creationFingerprint: true,
+  blockchainProofs: recordSealProofsSelect,
   deliveryItems: {
     orderBy: [{ id: "asc" as const }],
     select: {
@@ -243,9 +245,17 @@ export type SupplierOrderSummaryRecord = Prisma.DeliveryGetPayload<{
   select: typeof supplierOrderSummarySelect;
 }>;
 
-export type SupplierOrderDetailRecord = Prisma.DeliveryGetPayload<{
+type SupplierOrderDetailPayload = Prisma.DeliveryGetPayload<{
   select: typeof supplierOrderDetailSelect;
 }>;
+
+/** Proofs are optional so rows built in memory (create, replay) read as "no proof yet". */
+export type SupplierOrderDetailRecord = Omit<
+  SupplierOrderDetailPayload,
+  "blockchainProofs"
+> & {
+  blockchainProofs?: SupplierOrderDetailPayload["blockchainProofs"];
+};
 
 export type SupplierOrderSupplyRequestRecord = Prisma.SupplyRequestGetPayload<{
   select: typeof supplierOrderSupplyRequestSelect;

@@ -101,19 +101,45 @@ function setup(options: { noLunch?: boolean; lunchIncomplete?: boolean } = {}) {
     },
   });
   const proof = { prepared: 0, anchored: 0 };
-  const service = createMealAllocationService(db.connect, now, {
-    prepareMealDistributed: () => {
-      proof.prepared++;
-      return Promise.resolve({ kind: "meal-distributions", id: "proof" });
+  const sealQueries: unknown[] = [];
+  const service = createMealAllocationService(
+    db.connect,
+    now,
+    {
+      prepareMealDistributed: () => {
+        proof.prepared++;
+        return Promise.resolve({ kind: "meal-distributions", id: "proof" });
+      },
+      scheduleAnchor: () => {
+        proof.anchored++;
+      },
     },
-    scheduleAnchor: () => {
-      proof.anchored++;
+    {
+      sealProofs: (query) => {
+        sealQueries.push(query);
+        const lunch = {
+          transactionStatus: "CONFIRMED" as const,
+          transactionHash: `0x${"b".repeat(64)}`,
+          networkName: "sepolia",
+          createdAt: now(),
+        };
+        return Promise.resolve({
+          declarations: new Map(),
+          inspections: new Map(),
+          cookingBatches: new Map(),
+          samples: new Map(),
+          allocations: new Map(),
+          meals: new Map([["LUNCH", lunch]]),
+        });
+      },
     },
-  });
+  );
   return {
     day,
     writes,
     proof,
+    sealQueries,
+    schoolId: db.principal.schoolId,
     getToday: () => service.getToday(db.principal),
     confirm: (revision: string, mealType: (typeof mealTypes)[number]) =>
       service.confirmDistribution({ revision, mealType }, db.principal),
@@ -231,4 +257,26 @@ void test("TCC-8 rejects missing and invalid mealType at the HTTP handler", asyn
     });
   }
   assert.equal(ctx.writes.length, 0);
+});
+
+void test("a distributed meal reports its seal; meals not yet handed out stay open", async () => {
+  const ctx = setup();
+  const before = await ctx.getToday();
+  assert.deepEqual(ctx.sealQueries, []);
+  assert.equal(before.mealDistribution[0].seal, undefined);
+
+  await ctx.confirm(before.revision, "LUNCH");
+  const after = await ctx.getToday();
+  assert.deepEqual(ctx.sealQueries, [
+    { distributions: [{ schoolId: ctx.schoolId, date: fixtureDate }] },
+  ]);
+  const [lunch, afternoon] = after.mealDistribution;
+  assert.equal(lunch.seal?.sealed, true);
+  assert.equal(lunch.seal?.transactionStatus, "CONFIRMED");
+  assert.equal(
+    lunch.seal?.explorerUrl,
+    `https://sepolia.etherscan.io/tx/0x${"b".repeat(64)}`,
+  );
+  assert.equal(afternoon.seal?.sealed, false);
+  assert.equal(afternoon.seal?.transactionStatus, null);
 });

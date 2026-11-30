@@ -4,6 +4,7 @@ import type {
   MealType,
   RetainedSampleStatus,
 } from "../../generated/prisma/enums";
+import type { SealViewDTO } from "../blockchain-proof/blockchain-proof.response.dto";
 
 export interface RetainedSampleBriefDTO {
   id: string;
@@ -66,6 +67,8 @@ export interface CookingBatchDetailDTO {
   };
   cookingBatchLots: CookingBatchLotDTO[];
   retainedFoodSamples?: RetainedSampleBriefDTO[];
+  /** Detail (`GET /cooking-batches/:id`) only: lock state once completed (specs/sealed-record-lock). */
+  seal?: SealViewDTO;
 }
 
 export interface CookingBatchGroupResponseDTO {

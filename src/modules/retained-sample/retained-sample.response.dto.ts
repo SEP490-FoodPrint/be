@@ -1,3 +1,5 @@
+import type { SealViewDTO } from "../blockchain-proof/blockchain-proof.response.dto";
+
 export interface RetainedSampleResponseDTO {
   id: string;
   cookingBatchId: string;
@@ -16,6 +18,8 @@ export interface RetainedSampleResponseDTO {
   disposalNote: string | null;
   createdAt: string;
   updatedAt: string;
+  /** Lock state: a stored sample is sealed; disposal is its one allowed step (specs/sealed-record-lock). */
+  seal: SealViewDTO;
   CookingBatch: {
     batchCode: string;
     BatchGroup: { id: string; batchCode: string };

@@ -224,6 +224,21 @@ export function sealView(
   };
 }
 
+/**
+ * Seal of one step from a record's own proofs (newest first). Rows built without the relation,
+ * such as test doubles, read as "no proof".
+ */
+export function recordSeal(
+  sealedByStatus: boolean,
+  proofs: (SealProof & { entityType: string })[] | null | undefined,
+  entityType: string,
+): SealViewDTO {
+  return sealView(
+    sealedByStatus,
+    proofs?.find((proof) => proof.entityType === entityType),
+  );
+}
+
 /** Newest proof of each record, keyed by its id; rows arrive newest version first. */
 export type SealProofs = {
   declarations: Map<string, SealProof>;
@@ -232,15 +247,23 @@ export type SealProofs = {
   samples: Map<string, SealProof>;
   /** Keyed by meal allocation id: the newest distribution proof whose snapshot lists it. */
   allocations: Map<string, SealProof>;
+  /**
+   * Keyed by meal type (`LUNCH`, `AFTERNOON`): the newest distribution proof covering that meal.
+   * Only meaningful when the query names a single school-day.
+   */
+  meals: Map<string, SealProof>;
 };
 
-function allocationIdsOf(snapshot: unknown): string[] {
+/** String values of one field across a distribution snapshot's allocations. */
+function allocationField(
+  snapshot: unknown,
+  field: "mealAllocationId" | "mealType",
+): string[] {
   const list = (snapshot as { allocations?: unknown } | null)?.allocations;
   if (!Array.isArray(list)) return [];
   return list.flatMap((entry) => {
-    const id = (entry as { mealAllocationId?: unknown } | null)
-      ?.mealAllocationId;
-    return typeof id === "string" ? [id] : [];
+    const value = (entry as Record<string, unknown> | null)?.[field];
+    return typeof value === "string" ? [value] : [];
   });
 }
 
@@ -978,6 +1001,7 @@ export function createBlockchainProofService(
         cookingBatches: new Map(),
         samples: new Map(),
         allocations: new Map(),
+        meals: new Map(),
       };
       const keep = (
         map: Map<string, SealProof>,
@@ -996,9 +1020,12 @@ export function createBlockchainProofService(
         else if (row.entityType === "RETAINED_SAMPLE")
           keep(result.samples, row.retainedFoodSampleId, row);
       }
-      for (const row of distributions)
-        for (const id of allocationIdsOf(row.snapshot))
+      for (const row of distributions) {
+        for (const id of allocationField(row.snapshot, "mealAllocationId"))
           keep(result.allocations, id, row);
+        for (const mealType of allocationField(row.snapshot, "mealType"))
+          keep(result.meals, mealType, row);
+      }
       return result;
     },
 

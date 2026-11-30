@@ -6,6 +6,8 @@ export interface MealDistributionStatus {
   message: string;
   blockedByLunch?: boolean;
   hasUnappliedDrafts?: boolean;
+  /** Set once any meal of the day is distributed: lock state of this meal (specs/sealed-record-lock). */
+  seal?: import("../blockchain-proof/blockchain-proof.response.dto").SealViewDTO;
 }
 type DecimalWireValue<T> = T extends number ? string : T;
 export type DecimalPortionFields<T> = T extends readonly (infer Item)[]

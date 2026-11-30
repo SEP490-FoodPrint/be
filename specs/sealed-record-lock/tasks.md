@@ -28,40 +28,44 @@
 
 ## Phase 3: Cờ `seal` trong API chi tiết (US2)
 
-- [ ] T013 [US2] [P] `GET /deliveries/:id/inspection`: thêm `declarationSeal`, `inspectionSeal`.
-- [ ] T014 [US2] [P] `GET /supplier-orders/:id`: thêm `declarationSeal`.
-- [ ] T015 [US2] [P] `GET /cooking-batches/:id` thêm `seal`; `GET /cooking-batches/:id/food-samples` thêm `seal` cho từng mẫu.
-- [ ] T016 [US2] [P] `GET /meal-allocations`: thêm `seal` cho từng suất ăn.
-- [ ] T017 [US2] Unit test mapping `seal` cho T013 đến T016, gồm trường hợp blockchain tắt.
+- [x] T013 [US2] [P] `GET /deliveries/:id/inspection`: thêm `declarationSeal`, `inspectionSeal`.
+- [x] T014 [US2] [P] `GET /supplier-orders/:id`: thêm `declarationSeal`.
+- [x] T015 [US2] [P] `GET /cooking-batches/:id` thêm `seal`; `GET /cooking-batches/:id/food-samples` thêm `seal` cho từng mẫu.
+- [x] T016 [US2] [P] `GET /meal-allocations`: thêm `seal` cho từng suất ăn.
+- [x] T017 [US2] Unit test mapping `seal` cho T013 đến T016, gồm trường hợp blockchain tắt.
 
 ## Phase 4: Frontend
 
 ### Trang truy xuất (US3)
 
-- [ ] T018 [US3] `fe/src/components/Traceability/TraceabilityView.jsx`, `TraceSummary.jsx`: bỏ `verify`, `checked`, `verifyError` và nút "Kiểm tra toàn vẹn" (FR-007).
-- [ ] T019 [US3] `TraceStopProofs.jsx`: bỏ pill kiểm tra, `verificationResult`, `links`; nhãn theo `transactionStatus`.
-- [ ] T020 [US3] `fe/src/services/BlockchainProofService`: bỏ tham số `verify` phía FE; dọn `CHECK_STATES` nếu không còn dùng.
-- [ ] T021 [US3] `npm run build`; kiểm tra tay trang nội bộ và công khai: không có nút kiểm tra, không có request `verify=true`.
+> Đã được FE PR #187 thay thế: trang `SCHOOL/Traceability` mới không có nút kiểm tra, mã giao dịch có link và nút sao chép qua `FingerprintValue`. `components/Traceability/*` không còn được dùng. T018 đến T021 bỏ, không làm.
+
+- [x] ~~T018~~ [US3] (bỏ, xem ghi chú trên) `fe/src/components/Traceability/TraceabilityView.jsx`, `TraceSummary.jsx`: bỏ `verify`, `checked`, `verifyError` và nút "Kiểm tra toàn vẹn" (FR-007).
+- [x] ~~T019~~ [US3] (bỏ, xem ghi chú trên) `TraceStopProofs.jsx`: bỏ pill kiểm tra, `verificationResult`, `links`; nhãn theo `transactionStatus`.
+- [x] ~~T020~~ [US3] (bỏ, xem ghi chú trên) `fe/src/services/BlockchainProofService`: bỏ tham số `verify` phía FE; dọn `CHECK_STATES` nếu không còn dùng.
+- [x] ~~T021~~ [US3] (bỏ, xem ghi chú trên) `npm run build`; kiểm tra tay trang nội bộ và công khai: không có nút kiểm tra, không có request `verify=true`.
 
 ### Màn hình nghiệp vụ (US2, giao cho người phụ trách)
 
-- [ ] T022 [US2] Thành phần `fe/src/components/SealBadge` (nhãn, mã giao dịch có link và nút sao chép) cùng file `.module.scss`.
-- [ ] T023 [US2] [P] Kiểm nhận (`SCHOOL/IngredientInspect/component/DeliveryDetailView.jsx`): bỏ nút kiểm tra; khóa ô theo `inspectionSeal`.
-- [ ] T024 [US2] [P] Mẻ nấu và mẫu lưu (`SCHOOL/KitchenCooking/BatchDetail`): bỏ nút kiểm tra; khóa ô theo `seal`.
-- [ ] T025 [US2] [P] Truy xuất theo lớp (`SCHOOL/MealTraceability/component/TraceabilityBlockchainCard.jsx`): bỏ nút kiểm tra.
-- [ ] T026 [US2] [P] NCC khai báo giao (`SUPPLIER/SupplierDeliveries`): khóa ô theo `declarationSeal`.
-- [ ] T027 [US2] [P] Phân bổ suất ăn: khóa suất đã phát theo `seal`.
-- [ ] T028 [US2] Xử lý chung khi nhận 409 `SEALED_MESSAGE`: hiện `Notice` rồi tải lại chi tiết.
+> Đã làm ở FE PR #188 (nhánh `feat/sealed-record-lock` của `fe/`). Thêm: bỏ chức năng "Cập nhật mẫu lưu" ở `KitchenSamples` (chỉ sửa trên giao diện, không có API). Màn NCC đọc `declarationSeal` qua `GET /deliveries/management/:id` (cùng router supplier-order).
+
+- [x] T022 [US2] Thành phần `fe/src/components/SealBadge` (nhãn, mã giao dịch có link và nút sao chép) cùng file `.module.scss`.
+- [x] T023 [US2] [P] `src/components/BlockchainProof/BlockchainProofCard.jsx`: bỏ nút "Kiểm tra toàn vẹn" (dùng ở `IngredientInspect/DeliveryDetailView`, `KitchenCooking/BatchDetail`, `SYSTEM/OrgApprovalDetail/RegistrationDetail`); kiểm nhận khóa ô theo `inspectionSeal`.
+- [x] T024 [US2] [P] Mẻ nấu và mẫu lưu (`SCHOOL/KitchenCooking/BatchDetail`): khóa ô theo `seal` (nút kiểm tra bỏ ở T023).
+- [x] T025 [US2] [P] `SCHOOL/Traceability/component/TraceabilityBlockchainCard`: chỉ hiện nhãn theo `transactionStatus`, không hiện kết quả kiểm tra cũ.
+- [x] T026 [US2] [P] NCC khai báo giao (`SUPPLIER/SupplierDeliveries`): khóa ô theo `declarationSeal`.
+- [x] T027 [US2] [P] Phân bổ suất ăn: khóa suất đã phát theo `seal`.
+- [x] T028 [US2] Xử lý chung khi nhận 409 `SEALED_MESSAGE`: hiện `Notice` rồi tải lại chi tiết.
 
 ## Phase 5: Tài liệu và kiểm tra cuối
 
-- [ ] T029 Cập nhật `specs/traceability-chain-view/spec.md`: ghi chú FR-10, FR-11 và tiêu chí "phát hiện thay đổi" đã được thay bởi `specs/sealed-record-lock`.
-- [ ] T030 Cập nhật `src/modules/README.md` (quy tắc khóa sau niêm phong, `sealed-record.ts`).
+- [x] T029 Ghi chú FR-10, FR-11 và tiêu chí "phát hiện thay đổi" của `specs/traceability-chain-view` đã được thay: ghi ở mục "Thay thế spec cũ" của `spec.md` này (spec gate không cho PR sửa spec của tính năng khác).
+- [x] T030 Cập nhật `src/modules/README.md` (quy tắc khóa sau niêm phong, `sealed-record.ts`).
 - [ ] T031 BE: `npm run validate`, `npm run test:unit`, `npm run spec:check`, `npm run test:local -- supplier-orders` (và `lifecycle` nếu T009 chạm luồng kiểm nhận); ghi kết quả thật vào PR.
 
 ## Phụ thuộc
 
 - Phase 1 xong mới làm Phase 2 và 3.
-- T018 đến T021 làm độc lập được với Phase 2 và 3 (chỉ bỏ bớt ở FE).
-- T022 cần Phase 3 xong. T023 đến T028 cần T022.
+- T018 đến T021 đã bỏ (FE PR #187).
+- Phase 3 (BE) và Phase 4 (FE PR #188) đã xong.
 - BE (Phase 1 đến 3, T029 đến T031) đi một PR vào `dev` của `be/`. FE đi PR riêng vào `main` của `fe/`, merge sau khi BE đã lên `dev`.

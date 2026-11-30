@@ -5,6 +5,7 @@ import { readPublicTraceOrigin } from "../../config/env";
 import { Prisma } from "../../generated/prisma/client";
 import {
   blockchainProofService,
+  recordSeal,
   type BlockchainProofService,
   type ProofRef,
 } from "../blockchain-proof/blockchain-proof.service";
@@ -15,7 +16,10 @@ import {
   resolveSupplierDeliveryNextAction,
 } from "../../utils/delivery-status";
 import { HttpError } from "../../utils/http-error";
-import { sealedError } from "../blockchain-proof/sealed-record";
+import {
+  isDeclarationSealed,
+  sealedError,
+} from "../blockchain-proof/sealed-record";
 import { convertQuantity } from "../../utils/quantity-conversion";
 import { listWindow, readListPage } from "../../utils/list-query";
 import {
@@ -185,6 +189,11 @@ function mapSupplierOrderDetail(
 ): SupplierOrderDetailDTO {
   return {
     ...mapSupplierOrderSummary(row, principal),
+    declarationSeal: recordSeal(
+      isDeclarationSealed(row.status),
+      row.blockchainProofs,
+      "DELIVERY_DECLARATION",
+    ),
     items: row.deliveryItems.map(mapSupplierOrderItem),
   };
 }
