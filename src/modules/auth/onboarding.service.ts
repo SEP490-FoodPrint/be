@@ -387,6 +387,7 @@ export function createOnboardingService(
       {
         id,
         expectedReviewVersion: expectedVersion,
+        schoolCode,
       }: RegistrationApproveRequestDTO,
     ): Promise<ReviewDecisionResponseDTO> {
       const db = await connect();
@@ -422,9 +423,12 @@ export function createOnboardingService(
         );
         const membership: { schoolId?: string; supplierId?: string } = {};
         if (profile.requestType === "SCHOOL") {
+          const code = schoolCode?.trim();
+          if (!code)
+            throw new HttpError(400, "Nhập mã trường trước khi phê duyệt.");
           membership.schoolId = (
             await createOrganization(() =>
-              onboardingRepository.createSchool(tx, profile.profileData),
+              onboardingRepository.createSchool(tx, profile.profileData, code),
             )
           ).id;
         } else {

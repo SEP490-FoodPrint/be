@@ -219,8 +219,15 @@ const versionSchema = z
   .regex(/^[a-f0-9]{64}$/, { error: "Phiên bản hồ sơ không hợp lệ" });
 export const approveBodySchema = z.strictObject({
   expectedReviewVersion: versionSchema,
+  schoolCode: z
+    .string({ error: "Trường phải là văn bản" })
+    .trim()
+    .min(1, { error: "Nhập mã trường trước khi phê duyệt." })
+    .max(80, { error: "Trường chỉ nhận tối đa 80 ký tự" })
+    .optional(),
 });
-export const rejectBodySchema = approveBodySchema.extend({
+export const rejectBodySchema = z.strictObject({
+  expectedReviewVersion: versionSchema,
   rejectionReason: requiredText(4000),
 });
 export const approveRequestSchema = registrationParamsSchema.extend(
