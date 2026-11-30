@@ -111,6 +111,32 @@ export const EVENT_TITLES: Record<string, string> = {
   MEAL_DISTRIBUTED: "Phát suất ăn",
 };
 
+/** One place an ingredient lot was used: a dish of a batch, or shared seasoning of a meal. */
+export type LotUsage = {
+  ingredientLotId: string;
+  dish: string | null;
+  batchCode: string | null;
+  mealType: string;
+  /** YYYY-MM-DD of the menu day. */
+  date: string;
+};
+
+const MAX_USED_BY = 20;
+
+const usageLabel = (usage: LotUsage): string =>
+  `${usage.dish ? `${usage.dish} · mẻ ${usage.batchCode ?? "—"}` : "Gia vị dùng chung"} · ${MEAL_LABELS[usage.mealType] ?? usage.mealType} ${dateOnly(usage.date) ?? ""}`.trim();
+
+/** Ids of the lots a delivery snapshot lists; the usage query is run on these. */
+export function lotIdsOf(snapshot: Snapshot): string[] {
+  const ids = new Set<string>();
+  for (const item of list(snapshot.items))
+    for (const lot of list(item.lots)) {
+      const id = text(lot.id);
+      if (id) ids.add(id);
+    }
+  return [...ids];
+}
+
 const quantity = (value: unknown, unit: unknown): string => {
   const amount = num(value);
   return amount === null
@@ -136,8 +162,27 @@ const facts = (
 ): BlockchainProofLookupFactDTO[] =>
   items.filter((item): item is BlockchainProofLookupFactDTO => item !== null);
 
-function deliveryItems(snapshot: Snapshot, names: Names) {
+function deliveryItems(
+  snapshot: Snapshot,
+  names: Names,
+  usage: LotUsage[] | null,
+) {
   const rows = list(snapshot.items).map((item) => {
+    const lotIds = new Set(
+      list(item.lots).flatMap((lot) => {
+        const id = text(lot.id);
+        return id ? [id] : [];
+      }),
+    );
+    const usedBy = usage
+      ? [
+          ...new Set(
+            usage
+              .filter((entry) => lotIds.has(entry.ingredientLotId))
+              .map(usageLabel),
+          ),
+        ].slice(0, MAX_USED_BY)
+      : null;
     const lots = list(item.lots).map((lot) => {
       const expiry = dateOnly(lot.expiryDate);
       return `Lô ${text(lot.lotCode) ?? "—"} (${quantity(lot.receivedQuantity ?? lot.quantity, lot.unit)}${expiry ? `, HSD ${expiry}` : ""})`;
@@ -145,15 +190,35 @@ function deliveryItems(snapshot: Snapshot, names: Names) {
     return {
       primary: `${nameOf(names.ingredients, item.ingredientId)} — ${quantity(item.actualQuantity ?? item.quantity, item.unit)}`,
       secondary: lots.length ? lots.join("; ") : null,
+      ...(usedBy ? { usedBy } : {}),
     };
   });
   return rows.length ? [{ title: "Mặt hàng và lô", rows }] : [];
 }
 
-/** A readable summary of what was sealed; ids become names, raw ids never leave. */
+/** "7 mặt hàng · 5 đã dùng · 2 chưa dùng"; null when usage was not looked up. */
+function usageOverview(
+  snapshot: Snapshot,
+  usage: LotUsage[] | null,
+): string | null {
+  if (!usage) return null;
+  const items = list(snapshot.items);
+  if (!items.length) return null;
+  const used = new Set(usage.map((entry) => entry.ingredientLotId));
+  const usedCount = items.filter((item) =>
+    list(item.lots).some((lot) => used.has(text(lot.id) ?? "")),
+  ).length;
+  return `${items.length} mặt hàng · ${usedCount} đã dùng · ${items.length - usedCount} chưa dùng`;
+}
+
+/**
+ * A readable summary of what was sealed; ids become names, raw ids never leave.
+ * `usage` (delivery proofs) says where each item's lots went; null leaves it out.
+ */
 export function summarize(
   snapshot: Snapshot,
   names: Names,
+  usage: LotUsage[] | null = null,
 ): BlockchainProofLookupSummaryDTO {
   const type = text(snapshot.type) ?? "";
   const base = EVENT_TITLES[type] ?? "Bước niêm phong";
@@ -162,6 +227,7 @@ export function summarize(
       return {
         title: `${base} ${text(snapshot.deliveryNo) ?? ""}`.trim(),
         subtitle: `${nameOf(names.suppliers, snapshot.supplierId)} → ${nameOf(names.schools, snapshot.schoolId)}`,
+        overview: usageOverview(snapshot, usage),
         facts: facts(
           fact("Nhà cung cấp", nameOf(names.suppliers, snapshot.supplierId)),
           fact("Trường nhận", nameOf(names.schools, snapshot.schoolId)),
@@ -173,7 +239,7 @@ export function summarize(
             nameOf(names.users, snapshot.declaredByUserId),
           ),
         ),
-        sections: deliveryItems(snapshot, names),
+        sections: deliveryItems(snapshot, names, usage),
       };
     case "DELIVERY_INSPECTED": {
       const approvals = list(snapshot.approvals).map((approval) => {
@@ -187,6 +253,7 @@ export function summarize(
       return {
         title: `${base} ${text(snapshot.deliveryNo) ?? ""}`.trim(),
         subtitle: `${nameOf(names.suppliers, snapshot.supplierId)} → ${nameOf(names.schools, snapshot.schoolId)}`,
+        overview: usageOverview(snapshot, usage),
         facts: facts(
           fact("Kết quả", OUTCOME_LABELS[text(snapshot.outcome) ?? ""] ?? null),
           fact("Nhà cung cấp", nameOf(names.suppliers, snapshot.supplierId)),
@@ -196,7 +263,7 @@ export function summarize(
           fact("Người nhận", nameOf(names.users, snapshot.receivedByUserId)),
         ),
         sections: [
-          ...deliveryItems(snapshot, names),
+          ...deliveryItems(snapshot, names, usage),
           ...(approvals.length
             ? [{ title: "Phiếu duyệt", rows: approvals }]
             : []),

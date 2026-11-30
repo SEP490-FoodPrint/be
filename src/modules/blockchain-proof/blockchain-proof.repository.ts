@@ -1,6 +1,7 @@
 import { portionsOrNull } from "../../utils/portions";
 import {
   emptyNames,
+  type LotUsage,
   type NameIds,
   type Names,
   type RelatedRefs,
@@ -1231,6 +1232,55 @@ export function createBlockchainProofRepository() {
         );
       for (const row of batches) names.batches.set(row.id, row.batchCode);
       return names;
+    },
+    /**
+     * Where the given lots were used: dishes of cooking batches, and the shared seasoning of
+     * a meal. The ids come from a proof the caller may already see, so no scope filter is added.
+     */
+    async lotUsage(db: Db, lotIds: string[]): Promise<LotUsage[]> {
+      if (!lotIds.length) return [];
+      const [batchLots, seasoningLots] = await Promise.all([
+        db.cookingBatchLot.findMany({
+          where: { ingredientLotId: { in: lotIds } },
+          select: {
+            ingredientLotId: true,
+            CookingBatchDish: { select: { Dish: { select: { name: true } } } },
+            CookingBatch: {
+              select: {
+                batchCode: true,
+                mealType: true,
+                MenuDay: { select: { menuDate: true } },
+              },
+            },
+          },
+          take: 500,
+        }),
+        db.menuMealSeasoningLot.findMany({
+          where: { ingredientLotId: { in: lotIds } },
+          select: {
+            ingredientLotId: true,
+            mealType: true,
+            seasoning: { select: { menuDay: { select: { menuDate: true } } } },
+          },
+          take: 500,
+        }),
+      ]);
+      return [
+        ...batchLots.map((row) => ({
+          ingredientLotId: row.ingredientLotId,
+          dish: row.CookingBatchDish.Dish.name,
+          batchCode: row.CookingBatch.batchCode,
+          mealType: row.CookingBatch.mealType,
+          date: day(row.CookingBatch.MenuDay.menuDate),
+        })),
+        ...seasoningLots.map((row) => ({
+          ingredientLotId: row.ingredientLotId,
+          dish: null,
+          batchCode: null,
+          mealType: row.mealType,
+          date: day(row.seasoning.menuDay.menuDate),
+        })),
+      ].sort((a, b) => a.date.localeCompare(b.date));
     },
     /** Neighbours of a proof inside the scope: pointed-at hashes, the same record, batch samples. */
     async relatedProofs(

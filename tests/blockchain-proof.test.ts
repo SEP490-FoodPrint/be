@@ -26,7 +26,10 @@ import {
   safeError,
   type ProofChain,
 } from "../src/modules/blockchain-proof/blockchain-proof.service";
-import { emptyNames } from "../src/modules/blockchain-proof/blockchain-proof.lookup";
+import {
+  emptyNames,
+  type LotUsage,
+} from "../src/modules/blockchain-proof/blockchain-proof.lookup";
 import {
   mealStatus,
   type VersionRow,
@@ -425,6 +428,7 @@ function proofHarness(
       return Promise.resolve(id);
     }
   };
+  const usage: LotUsage[] = [];
   const find = (id: string) => versions.find((v) => v.id === id) ?? null;
   const repository = {
     readDelivery: () => Promise.resolve(deliveryRow),
@@ -515,6 +519,7 @@ function proofHarness(
       );
     },
     lookupNames: () => Promise.resolve(emptyNames()),
+    lotUsage: () => Promise.resolve(usage),
     relatedProofs: (_db: unknown, _refs: unknown, selfId: string) =>
       Promise.resolve(versions.filter((v) => v.id !== selfId)),
     markSubmitted: (
@@ -622,6 +627,7 @@ function proofHarness(
     onChain,
     txStates,
     sampleRow,
+    usage,
     deliveryRow,
     distribution,
   };
@@ -1862,4 +1868,38 @@ void test("lookup links a cooking batch up to its delivery inspection", async ()
   );
   assert.match(upstream[0].title, /DL-1/);
   assert.ok(upstream[0].transactionHash);
+});
+
+void test("lookup of a delivery shows which items were used, and where", async () => {
+  const h = proofHarness();
+  const ref = (await h.service.prepareDeliveryInspected(tx, A, B))!;
+  await h.service.anchorVersion(ref);
+  const sent = h.versions[0].transactionHash!;
+
+  const unused = await h.service.lookup({ hash: sent }, verifier);
+  assert.match(
+    unused.summary.overview ?? "",
+    /1 mặt hàng · 0 đã dùng · 1 chưa dùng/,
+  );
+  const items = unused.summary.sections[0].rows;
+  assert.deepEqual(
+    items.map((row) => row.usedBy),
+    [[]],
+  );
+
+  h.usage.push({
+    ingredientLotId: C,
+    dish: "Canh bí",
+    batchCode: "B-9",
+    mealType: "LUNCH",
+    date: "2026-11-18",
+  });
+  const used = await h.service.lookup({ hash: sent }, verifier);
+  assert.match(
+    used.summary.overview ?? "",
+    /1 mặt hàng · 1 đã dùng · 0 chưa dùng/,
+  );
+  assert.deepEqual(used.summary.sections[0].rows[0].usedBy, [
+    "Canh bí · mẻ B-9 · Bữa trưa 18/11/2026",
+  ]);
 });

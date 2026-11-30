@@ -26,6 +26,7 @@ import {
 } from "../../utils/resource-access";
 import {
   collectNameIds,
+  lotIdsOf,
   relatedRefs,
   relatedTitle,
   summarize,
@@ -1279,9 +1280,12 @@ export function createBlockchainProofService(
 
       const { checks, unchecked } = await lookupChecks(row);
       const refs = relatedRefs(snapshot);
-      const [names, neighbours] = await Promise.all([
+      const lotIds = lotIdsOf(snapshot);
+      const [names, neighbours, usage] = await Promise.all([
         repo.lookupNames(db, collectNameIds(snapshot)),
         repo.relatedProofs(db, refs, row.id, scope),
+        // Delivery proofs list every item of the delivery; show which ones went into a dish.
+        lotIds.length ? repo.lotUsage(db, lotIds) : null,
       ]);
       const pointedAt = new Set(refs.hashes);
       const rank = { UPSTREAM: 0, SAME_RECORD: 1, DOWNSTREAM: 2 } as const;
@@ -1327,7 +1331,7 @@ export function createBlockchainProofService(
           unchecked,
         }),
         checks,
-        summary: summarize(snapshot, names),
+        summary: summarize(snapshot, names, usage),
         related,
       };
     },

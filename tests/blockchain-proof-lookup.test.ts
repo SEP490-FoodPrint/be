@@ -3,6 +3,7 @@ import { test } from "node:test";
 import {
   collectNameIds,
   emptyNames,
+  lotIdsOf,
   relatedRefs,
   relatedTitle,
   summarize,
@@ -265,5 +266,110 @@ void test("verdictOf: a failed layer wins, then not-on-chain, then unchecked", (
   assert.equal(
     verdictOf([check("SKIPPED")], { confirmed: true, unchecked: true }),
     "UNCHECKED",
+  );
+});
+
+const withLots = {
+  type: "DELIVERY_INSPECTED",
+  deliveryNo: "DL-8",
+  items: [
+    {
+      ingredientId: "i1",
+      actualQuantity: "5",
+      unit: "kg",
+      lots: [
+        { id: "lot-rice", lotCode: "L-1", receivedQuantity: "5", unit: "kg" },
+      ],
+    },
+    {
+      ingredientId: "i2",
+      actualQuantity: "1",
+      unit: "kg",
+      lots: [
+        { id: "lot-salt", lotCode: "L-2", receivedQuantity: "1", unit: "kg" },
+      ],
+    },
+    {
+      ingredientId: "i3",
+      actualQuantity: "2",
+      unit: "l",
+      lots: [
+        { id: "lot-oil", lotCode: "L-3", receivedQuantity: "2", unit: "l" },
+      ],
+    },
+  ],
+};
+
+void test("lotIdsOf lists each lot of a delivery once", () => {
+  assert.deepEqual(lotIdsOf(withLots), ["lot-rice", "lot-salt", "lot-oil"]);
+  assert.deepEqual(
+    lotIdsOf({ type: "COOKING_COMPLETED", lots: [{ ingredientLotId: "x" }] }),
+    [],
+  );
+});
+
+void test("a delivery summary says where each item went, and counts the unused ones", () => {
+  const summary = summarize(withLots, emptyNames(), [
+    {
+      ingredientLotId: "lot-rice",
+      dish: "Cơm trắng",
+      batchCode: "B-1",
+      mealType: "LUNCH",
+      date: "2026-11-18",
+    },
+    {
+      ingredientLotId: "lot-rice",
+      dish: "Cơm trắng",
+      batchCode: "B-1",
+      mealType: "LUNCH",
+      date: "2026-11-18",
+    },
+    {
+      ingredientLotId: "lot-rice",
+      dish: "Cơm rau củ",
+      batchCode: "B-2",
+      mealType: "LUNCH",
+      date: "2026-11-18",
+    },
+    {
+      ingredientLotId: "lot-salt",
+      dish: null,
+      batchCode: null,
+      mealType: "AFTERNOON",
+      date: "2026-11-19",
+    },
+  ]);
+  assert.equal(summary.overview, "3 mặt hàng · 2 đã dùng · 1 chưa dùng");
+  const [rice, salt, oil] = summary.sections[0].rows;
+  assert.deepEqual(rice.usedBy, [
+    "Cơm trắng · mẻ B-1 · Bữa trưa 18/11/2026",
+    "Cơm rau củ · mẻ B-2 · Bữa trưa 18/11/2026",
+  ]);
+  assert.deepEqual(salt.usedBy, ["Gia vị dùng chung · Bữa xế 19/11/2026"]);
+  assert.deepEqual(oil.usedBy, []);
+});
+
+void test("without usage data a delivery summary has no usage fields", () => {
+  const summary = summarize(withLots, emptyNames());
+  assert.equal(summary.overview, null);
+  for (const row of summary.sections[0].rows)
+    assert.equal("usedBy" in row, false);
+  assert.equal(
+    summarize({ type: "SAMPLE_DISPOSED" }, emptyNames(), []).overview,
+    undefined,
+  );
+});
+
+void test("usage lists are capped so one lot used everywhere stays readable", () => {
+  const many = Array.from({ length: 40 }, (_, index) => ({
+    ingredientLotId: "lot-rice",
+    dish: `Món ${index}`,
+    batchCode: `B-${index}`,
+    mealType: "LUNCH",
+    date: "2026-11-18",
+  }));
+  assert.equal(
+    summarize(withLots, emptyNames(), many).sections[0].rows[0].usedBy?.length,
+    20,
   );
 });

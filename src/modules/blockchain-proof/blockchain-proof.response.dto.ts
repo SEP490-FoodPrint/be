@@ -168,12 +168,22 @@ export interface BlockchainProofLookupFactDTO {
 
 export interface BlockchainProofLookupSectionDTO {
   title: string;
-  rows: { primary: string; secondary: string | null }[];
+  rows: {
+    primary: string;
+    secondary: string | null;
+    /**
+     * Delivery items only: where the item's lots went (dish, batch, meal, date).
+     * An empty list means not used yet; omitted when usage does not apply.
+     */
+    usedBy?: string[];
+  }[];
 }
 
 export interface BlockchainProofLookupSummaryDTO {
   title: string;
   subtitle: string | null;
+  /** Delivery proofs only: how many items were used, e.g. "7 mặt hàng · 5 đã dùng · 2 chưa dùng". */
+  overview?: string | null;
   facts: BlockchainProofLookupFactDTO[];
   sections: BlockchainProofLookupSectionDTO[];
 }
