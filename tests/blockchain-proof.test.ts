@@ -15,10 +15,14 @@ import {
   type DeliveryInspectedInput,
 } from "../src/modules/blockchain-proof/blockchain-proof.payload";
 import {
+  ANCHOR_MAX_ATTEMPTS,
+  NONCE_CONFLICT_MESSAGE,
+  anchorError,
   createBlockchainProofService,
   linkChecks,
   explorerUrl,
   proofRecordId,
+  retryDelayMs,
   safeError,
   type ProofChain,
 } from "../src/modules/blockchain-proof/blockchain-proof.service";
@@ -529,6 +533,12 @@ function proofHarness(
       });
       return Promise.resolve(true);
     },
+    requeue: (_db: unknown, id: string) => {
+      const row = find(id);
+      if (row?.transactionStatus !== "FAILED") return Promise.resolve(false);
+      row.transactionStatus = "PREPARED";
+      return Promise.resolve(true);
+    },
     setVerification: (
       _db: unknown,
       _kind: string,
@@ -738,37 +748,56 @@ void test("a receipt timeout keeps the sent tx hash and is reconciled without re
   assert.equal(confirmed?.lastError, null);
 });
 
-void test("scheduleAnchor runs sends one at a time and swallows failures", async () => {
-  const h = proofHarness({ failAnchor: true });
+void test("scheduleAnchor only wakes the dispatcher and never sends", async () => {
+  const h = proofHarness();
   const first = (await h.service.prepareDeliveryInspected(tx, A, B))!;
+  let wakes = 0;
+  const unsubscribe = h.service.onAnchorScheduled(() => {
+    wakes++;
+  });
+  h.service.onAnchorScheduled(() => {
+    throw new Error("listener down");
+  });
   h.service.scheduleAnchor(first);
   h.service.scheduleAnchor(null);
-  const settled = await h.service.anchorVersion(first);
-  assert.equal(settled?.transactionStatus, "FAILED");
-  assert.match(settled?.lastError ?? "", /NotWriter/);
+  await Promise.resolve();
+  assert.equal(wakes, 1);
+  assert.equal(h.anchored.length, 0);
+  assert.equal(h.versions[0].transactionStatus, "PREPARED");
+  unsubscribe();
+  h.service.scheduleAnchor(first);
+  assert.equal(wakes, 1);
 });
 
-void test("anchor API resends failed versions and refuses confirmed ones", async () => {
+void test("anchor API queues a failed version, answers at once and refuses confirmed ones", async () => {
   const h = proofHarness({ failAnchor: true });
   const ref = (await h.service.prepareDeliveryInspected(tx, A, B))!;
   await h.service.anchorVersion(ref);
+  assert.equal(h.versions[0].transactionStatus, "FAILED");
   const params = { kind: "deliveries" as const, versionId: ref.id };
-  const retry = proofHarness();
-  // Same version id in a healthy harness to show the retry path.
-  const healthy = (await retry.service.prepareDeliveryInspected(tx, A, B))!;
-  const result = await retry.service.anchor(
-    { kind: "deliveries", versionId: healthy.id },
-    verifier,
-  );
-  assert.equal(result.transactionStatus, "CONFIRMED");
+  let wakes = 0;
+  h.service.onAnchorScheduled(() => {
+    wakes++;
+  });
+
+  const queued = await h.service.anchor(params, verifier);
+  assert.equal(queued.transactionStatus, "PREPARED");
+  assert.match(queued.lastError ?? "", /NotWriter/);
+  assert.equal(wakes, 1);
+  assert.equal(h.anchored.length, 0);
+  // Already waiting: answered as is, nothing changes.
   assert.equal(
-    result.explorerUrl,
-    `https://sepolia.etherscan.io/tx/${hashOf("1")}`,
+    (await h.service.anchor(params, verifier)).transactionStatus,
+    "PREPARED",
   );
+
+  const healthy = proofHarness();
+  const sent = (await healthy.service.prepareDeliveryInspected(tx, A, B))!;
+  await healthy.service.anchorVersion(sent);
   await assert.rejects(
     () =>
-      retry.service.anchor(
-        { kind: "deliveries", versionId: healthy.id },
+      healthy.service.anchor(
+        { kind: "deliveries", versionId: sent.id },
         verifier,
       ),
     { statusCode: 409 },
@@ -780,6 +809,108 @@ void test("anchor API resends failed versions and refuses confirmed ones", async
         permissions: ["traceability.view"],
       }),
     { statusCode: 403 },
+  );
+});
+
+void test("automatic resends wait 1, 2, 4, 8, 16 then 30 minutes and stop at the cap", () => {
+  assert.deepEqual(
+    [1, 2, 3, 4, 5, 6, 7].map((n) => retryDelayMs(n) / 60_000),
+    [1, 2, 4, 8, 16, 30, 30],
+  );
+  assert.equal(retryDelayMs(0), 60_000);
+  assert.equal(ANCHOR_MAX_ATTEMPTS, 6);
+});
+
+void test("dueAnchors picks prepared, backed-off failed and stuck submitted proofs", async () => {
+  const minute = 60_000;
+  const now = new Date("2026-12-14T08:00:00.000Z");
+  const ago = (minutes: number) => new Date(now.getTime() - minutes * minute);
+  const row = (
+    id: string,
+    transactionStatus: string,
+    attemptCount: number,
+    updatedAt: Date,
+  ) => ({ id, kind: "deliveries", transactionStatus, attemptCount, updatedAt });
+  const rows = [
+    row("prepared", "PREPARED", 0, now),
+    row("failed-1-early", "FAILED", 1, ago(0.5)),
+    row("failed-1-due", "FAILED", 1, ago(1)),
+    row("failed-3-early", "FAILED", 3, ago(3)),
+    row("failed-3-due", "FAILED", 3, ago(4)),
+    row("failed-5-due", "FAILED", 5, ago(16)),
+    row("failed-6", "FAILED", 6, ago(600)),
+    row("submitted-fresh", "SUBMITTED", 0, ago(2)),
+    row("submitted-stuck", "SUBMITTED", 0, ago(4)),
+  ];
+  let query: Record<string, unknown> | undefined;
+  // Mirrors the repository's coarse filter; the service applies the exact backoff.
+  const repository = {
+    listDueAnchors: (_db: unknown, q: Record<string, unknown>) => {
+      query = q;
+      const failedBefore = (q.failedBefore as Date).getTime();
+      const submittedBefore = (q.submittedBefore as Date).getTime();
+      return Promise.resolve(
+        rows.filter(
+          (r) =>
+            r.transactionStatus === "PREPARED" ||
+            (r.transactionStatus === "FAILED" &&
+              r.attemptCount < (q.maxAttempts as number) &&
+              r.updatedAt.getTime() <= failedBefore) ||
+            (r.transactionStatus === "SUBMITTED" &&
+              r.updatedAt.getTime() <= submittedBefore),
+        ),
+      );
+    },
+  };
+  const service = createBlockchainProofService({
+    connect: () => Promise.resolve({} as never),
+    repository: repository as never,
+    enabled: () => true,
+    now: () => now,
+  });
+  const due = await service.dueAnchors();
+  assert.deepEqual(
+    due.map((ref) => ref.id),
+    [
+      "prepared",
+      "failed-1-due",
+      "failed-3-due",
+      "failed-5-due",
+      "submitted-stuck",
+    ],
+  );
+  assert.equal(query?.maxAttempts, 6);
+  // Default receipt wait (120 s) plus one minute.
+  assert.equal(
+    (query?.submittedBefore as Date).getTime(),
+    now.getTime() - 3 * minute,
+  );
+  assert.deepEqual(await service.dueAnchors(now, 2).then((r) => r.length), 2);
+
+  const off = createBlockchainProofService({
+    repository: repository as never,
+    enabled: () => false,
+  });
+  assert.deepEqual(await off.dueAnchors(), []);
+});
+
+void test("a nonce clash is recorded with its cause; other errors keep their text", () => {
+  for (const error of [
+    Object.assign(new Error("nonce has already been used"), {
+      code: "NONCE_EXPIRED",
+    }),
+    Object.assign(new Error("replacement fee too low"), {
+      code: "REPLACEMENT_UNDERPRICED",
+    }),
+    new Error(
+      'could not coalesce error (error={ "message": "nonce too low" })',
+    ),
+    { shortMessage: "Nonce too low: next nonce 12, tx nonce 11" },
+  ])
+    assert.equal(anchorError(error), NONCE_CONFLICT_MESSAGE);
+  assert.equal(
+    anchorError(new Error("RPC down at https://rpc.example/key")),
+    "RPC down at [url]",
   );
 });
 
@@ -826,6 +957,8 @@ void test("verify reports VERIFIED, each MISMATCH cause, FAILED and scope errors
   );
 });
 
+// SC-002 (specs/sealed-record-lock): the writes still allowed after sealing touch only fields
+// outside the hashed payload, so the rebuilt payload keeps the anchored data_hash.
 void test("verify returns FAILED when the chain is unreachable", async () => {
   const h = proofHarness();
   const ref = (await h.service.prepareDeliveryInspected(tx, A, B))!;

@@ -105,7 +105,7 @@ export type ProofChain = {
 };
 
 /** Sepolia blocks are ~12s apart; the shared helper's 15s wait is too short. */
-function receiptTimeoutMs(): number {
+export function receiptTimeoutMs(): number {
   const value = Number(process.env.BLOCKCHAIN_RECEIPT_TIMEOUT_MS);
   return Number.isInteger(value) && value > 0 ? value : 120_000;
 }
@@ -279,6 +279,38 @@ export function safeError(error: unknown): string {
   return raw.replace(/(?:https?|wss?):\/\/\S+/g, "[url]").slice(0, 500);
 }
 
+/** Automatic resends stop after this many failed sends; a manual resend still works. */
+export const ANCHOR_MAX_ATTEMPTS = 6;
+const MINUTE_MS = 60_000;
+
+/** Wait after the n-th failed send: 1, 2, 4, 8, 16, then 30 minutes. */
+export function retryDelayMs(attempts: number): number {
+  return Math.min(2 ** Math.max(attempts - 1, 0), 30) * MINUTE_MS;
+}
+
+export const NONCE_CONFLICT_MESSAGE =
+  "Ví ghi blockchain đang được dùng ở nơi khác (trùng nonce). Hệ thống sẽ tự gửi lại.";
+const NONCE_CODES = new Set(["NONCE_EXPIRED", "REPLACEMENT_UNDERPRICED"]);
+
+/** `last_error` of a failed send; a nonce clash names its usual cause (a shared writer key). */
+export function anchorError(error: unknown): string {
+  const detail = error as {
+    code?: unknown;
+    shortMessage?: unknown;
+    message?: unknown;
+  } | null;
+  const text = [detail?.shortMessage, detail?.message]
+    .filter((value): value is string => typeof value === "string")
+    .join(" ")
+    .toLowerCase();
+  if (
+    (typeof detail?.code === "string" && NONCE_CODES.has(detail.code)) ||
+    /nonce too low|nonce has already been used/.test(text)
+  )
+    return NONCE_CONFLICT_MESSAGE;
+  return safeError(error);
+}
+
 const same = (a: string | null, b: string | null) =>
   a !== null && b !== null && a.toLowerCase() === b.toLowerCase();
 
@@ -340,12 +372,17 @@ export function createBlockchainProofService(
   const warn = options.warn ?? ((message: string) => console.warn(message));
   const readDocument = options.readDocument ?? fetchDocument;
 
-  // One sender per process, so consecutive transactions never share a nonce.
-  let tail: Promise<unknown> = Promise.resolve();
-  function enqueue<T>(task: () => Promise<T>): Promise<T> {
-    const run = tail.then(task, task);
-    tail = run.catch(() => undefined);
-    return run;
+  // Sending runs in the BullMQ anchor worker (one job at a time across processes, so
+  // transactions never share a nonce). This process only wakes its own dispatcher.
+  const wakeListeners = new Set<() => void>();
+  function wake() {
+    for (const listener of wakeListeners) {
+      try {
+        listener();
+      } catch {
+        warn("[BlockchainProof] Không đánh thức được hàng đợi gửi blockchain.");
+      }
+    }
   }
 
   function newVersion(
@@ -565,7 +602,7 @@ export function createBlockchainProofService(
         });
       }
     } catch (error) {
-      await repo.markFailed(db, ref.kind, ref.id, safeError(error));
+      await repo.markFailed(db, ref.kind, ref.id, anchorError(error));
     }
     return repo.findVersion(db, ref.kind, ref.id, null);
   }
@@ -975,16 +1012,46 @@ export function createBlockchainProofService(
       );
       return { kind: "registrations", id };
     },
-    /** Fire-and-forget after commit; blockchain failures never reach the business response. */
+    /**
+     * After commit: the proof is already PREPARED in the database, so only wake this
+     * process's anchor dispatcher. Never sends and never throws into the business flow.
+     */
     scheduleAnchor(ref: ProofRef | null) {
-      if (!ref) return;
-      void enqueue(() => anchorVersion(ref)).catch((error: unknown) =>
-        warn(
-          `[BlockchainProof] Không ghi được bằng chứng ${ref.kind}/${ref.id}: ${safeError(error)}`,
-        ),
-      );
+      if (ref) wake();
     },
-    anchorVersion: (ref: ProofRef) => enqueue(() => anchorVersion(ref)),
+    /** Sends one proof. Only the anchor worker calls this (specs/blockchain-anchor-worker). */
+    anchorVersion,
+    /** The anchor runtime of this process listens here; returns an unsubscribe. */
+    onAnchorScheduled(listener: () => void): () => void {
+      wakeListeners.add(listener);
+      return () => {
+        wakeListeners.delete(listener);
+      };
+    },
+    /**
+     * Proofs the worker should send now: PREPARED ones, FAILED ones whose backoff has
+     * passed (under the attempt cap) and SUBMITTED ones stuck past the receipt wait.
+     */
+    async dueAnchors(at: Date = now(), limit = 50): Promise<ProofRef[]> {
+      if (!enabled()) return [];
+      const rows = await repo.listDueAnchors(await connect(), {
+        maxAttempts: ANCHOR_MAX_ATTEMPTS,
+        failedBefore: new Date(at.getTime() - retryDelayMs(1)),
+        submittedBefore: new Date(
+          at.getTime() - receiptTimeoutMs() - MINUTE_MS,
+        ),
+        take: limit * 4,
+      });
+      return rows
+        .filter(
+          (row) =>
+            row.transactionStatus !== "FAILED" ||
+            row.updatedAt.getTime() + retryDelayMs(row.attemptCount) <=
+              at.getTime(),
+        )
+        .slice(0, limit)
+        .map(({ kind, id }) => ({ kind, id }));
+    },
 
     /**
      * Proofs behind the `seal` of detail views. The caller has already scope-checked every id
@@ -1047,13 +1114,15 @@ export function createBlockchainProofService(
       principal: AuthPrincipal,
     ): Promise<BlockchainProofVersionResponseDTO> {
       requireEnabled();
-      const { row } = await scopedVersion(params, principal, "anchor");
+      const { db, row } = await scopedVersion(params, principal, "anchor");
       if (row.transactionStatus === "CONFIRMED")
         throw new HttpError(409, "Bằng chứng đã được xác nhận trên blockchain");
-      const result = await enqueue(() =>
-        anchorVersion({ kind: params.kind, id: row.id }),
+      // Queue it and answer at once; the worker sends and the card polls PREPARED.
+      if (row.transactionStatus === "FAILED") await repo.requeue(db, row.id);
+      wake();
+      return toDTO(
+        (await repo.findVersion(db, params.kind, row.id, null)) ?? row,
       );
-      return toDTO(result ?? row);
     },
     async verify(
       params: BlockchainProofVersionParamsDTO,
