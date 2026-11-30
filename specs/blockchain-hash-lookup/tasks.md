@@ -27,4 +27,6 @@
 - [x] T010 Service `lookup` gọi `lotUsage` cho đơn giao hàng.
 - [x] T011 [P] Test thuần (`usedBy`, `overview`, giới hạn 20, không có dữ liệu) và test service (SC-006).
 
+- [x] T012 `children` cho đơn giao hàng (lô) và mẻ nấu (nguyên liệu theo món) để giao diện cho mở từng dòng (FR-012).
+
 **Checkpoint**: `npm run validate`, `npm run test:unit`.
