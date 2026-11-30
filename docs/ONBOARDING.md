@@ -5,11 +5,11 @@ Hợp đồng theo hai form Figma đã được xác nhận: [nhà trường](ht
 ## Trạng thái
 
 1. Signup tạo tài khoản UNVERIFIED, chưa tạo RegistrationRequest; xác minh mã email rồi login với quyền truy cập giới hạn, không phải chờ System Admin duyệt ở bước này.
-2. Frontend giữ dữ liệu đang soạn. Gửi hồ sơ hợp lệ tạo RegistrationRequest PENDING, tài khoản vẫn UNVERIFIED. Cùng transaction tạo email xác nhận tiếp nhận gửi tới email tài khoản hiện hành. Nộp lại sau REJECTED tạo xác nhận mới; sửa hồ sơ đang PENDING không tạo thêm email. Chưa tạo School/Supplier/SupplierCertification.
+2. Frontend giữ dữ liệu đang soạn. Gửi hồ sơ hợp lệ tạo RegistrationRequest PENDING, tài khoản vẫn UNVERIFIED. Cùng transaction tạo email xác nhận tiếp nhận gửi tới email tài khoản hiện hành. Nộp lại sau REJECTED tạo xác nhận mới. Chưa tạo School/Supplier/SupplierCertification.
 3. System Admin duyệt: một transaction tạo tổ chức, chuyển các chứng nhận sang SupplierCertification, gắn tài khoản vào tổ chức và đổi tài khoản thành ACTIVE, hồ sơ thành APPROVED.
 4. System Admin từ chối: hồ sơ REJECTED với lý do, tài khoản vẫn UNVERIFIED. Người dùng sửa và gửi lại cùng hồ sơ; backend xóa kết quả duyệt trước và chuyển lại PENDING.
 
-Người nộp được sửa hồ sơ PENDING hoặc gửi lại hồ sơ REJECTED; cả hai giữ cùng ID và trạng thái sau ghi là PENDING. Hồ sơ APPROVED chỉ đọc, không tự kích hoạt sau khi nộp. Không nhận ID tổ chức, role, status, applicantUserId, reviewedByUserId hoặc URL tài liệu từ client. Mỗi tài khoản dùng một hồ sơ theo UNIQUE hiện có. Các phiên đang đăng nhập nhận trạng thái/quyền mới ở request kế tiếp, không cần phát JWT chứa quyền.
+Người nộp chỉ được chỉnh sửa và gửi lại hồ sơ REJECTED. Hồ sơ nộp lại giữ cùng ID và chuyển sang PENDING. Nộp lại hồ sơ PENDING trả `409 REGISTRATION_PENDING_LOCKED`. Hồ sơ APPROVED chỉ đọc, không tự kích hoạt sau khi nộp. Không nhận ID tổ chức, role, status, applicantUserId, reviewedByUserId hoặc URL tài liệu từ client. Mỗi tài khoản dùng một hồ sơ theo UNIQUE hiện có. Các phiên đang đăng nhập nhận trạng thái/quyền mới ở request kế tiếp, không cần phát JWT chứa quyền.
 
 ## Trường dữ liệu
 
@@ -18,13 +18,14 @@ Người nộp được sửa hồ sơ PENDING hoặc gửi lại hồ sơ REJEC
 | Trường         | Nhà trường | Nhà cung cấp          | Giới hạn                |
 | -------------- | ---------- | --------------------- | ----------------------- |
 | name           | Bắt buộc   | Bắt buộc              | 255 ký tự               |
-| code           | Tùy chọn   | Không nhận            | 80 ký tự                |
 | taxCode        | Không nhận | Tùy chọn              | 80 ký tự                |
 | email          | Tùy chọn   | Tùy chọn              | Email hợp lệ, 254 ký tự |
 | phone          | Tùy chọn   | Tùy chọn              | 30 ký tự                |
 | address        | Tùy chọn   | Tùy chọn              | 4000 ký tự              |
 | locationId     | Bắt buộc   | Bắt buộc              | UUID phường/xã          |
 | certifications | Không nhận | Tùy chọn, mặc định [] | Tối đa 20 mục           |
+
+Mã trường do System Admin nhập vào `schoolCode` khi duyệt hồ sơ trường. Gửi `code` khi nộp hồ sơ trường trả 400.
 
 `locationId` là `Location` cấp phường/xã (`level = 2`) đang hoạt động, lấy từ danh mục `GET /api/schools/public/locations` (có `level`, `parentId`); sai hoặc ngừng hoạt động → `400` theo trường `locationId` ([specs/authority-officer-accounts](../specs/authority-officer-accounts/spec.md) FR-007). Response hồ sơ (người nộp và System Admin) trả thêm `location {id, code, name}`. Khi duyệt, trường/NCC được tạo với `location_id` này; nhờ đó trường tự thuộc địa bàn đơn vị ATTP của phường/xã. Hồ sơ nộp trước tính năng (chưa có `locationId`) vẫn duyệt được và tổ chức chưa có phường/xã (System Admin gắn sau qua `PUT /api/schools/:schoolId/location` hoặc `PUT /api/suppliers/:supplierId/location`); phường/xã đã chọn nhưng nay ngừng hoạt động → duyệt trả `409 REGISTRATION_LOCATION_INACTIVE`.
 
@@ -62,7 +63,7 @@ Khi có tệp, gửi multipart/form-data với trường `profile` chứa JSON n
 
 Mỗi lần sửa/nộp lại gửi toàn bộ trường/chứng nhận. Để giữ tệp đã lưu, gửi thêm `retainedDocuments: [{ id, field }]` từ kết quả GET (không gửi URL/publicId). `field` là `legalDocument` hoặc index `certificate_N` sau khi bỏ/sắp xếp chứng nhận. Backend chỉ nhận ID thuộc hồ sơ của chính tài khoản. Mỗi trường có thể giữ nhiều tệp và thêm tệp mới đồng thời, với tổng tối đa 20 tệp/hồ sơ. Khi thay một tệp, bỏ đúng ID đó khỏi danh sách giữ lại; các tệp khác trong nhóm không bị thay thế. Tệp không nằm trong danh sách giữ lại sẽ được dọn sau commit. Bỏ `retainedDocuments` tương đương [] để tương thích bản thay thế cũ.
 
-Frontend gửi `expectedUpdatedAt` từ GET khi chỉnh sửa. Hồ sơ đổi phiên bản hoặc được duyệt trong khi sửa trả 409; không ghi đè. Backend kiểm tra lại ownership/trạng thái/phiên bản trong transaction sau upload, chỉ bù trừ tệp vừa tải lên nếu có xung đột. Không đổi schema/migration hoặc ghi database thật khi kiểm thử đơn vị.
+Frontend gửi `expectedUpdatedAt` từ GET khi nộp lại hồ sơ REJECTED. Hồ sơ đổi phiên bản hoặc được duyệt trong khi sửa trả 409; không ghi đè. Backend kiểm tra lại ownership/trạng thái/phiên bản trong transaction sau upload, chỉ bù trừ tệp vừa tải lên nếu có xung đột. Không đổi schema/migration hoặc ghi database thật khi kiểm thử đơn vị.
 
 ```ts
 const form = new FormData();

@@ -133,13 +133,24 @@ export const onboardingRepository = {
   },
   updateSubmission(
     tx: AuthorizationClient,
-    id: string,
+    current: Pick<Application, "id" | "profileData">,
     applicantUserId: string,
     input: SubmissionWrite,
   ) {
+    const data = submissionData(input);
+    const previous = current.profileData;
+    if (
+      input.profile.requestType === "SCHOOL" &&
+      previous &&
+      typeof previous === "object" &&
+      !Array.isArray(previous) &&
+      previous.code !== undefined
+    ) {
+      data.profileData = { ...data.profileData, code: previous.code };
+    }
     return tx.registrationRequest.update({
-      where: { id, applicantUserId },
-      data: submissionData(input),
+      where: { id: current.id, applicantUserId },
+      data,
       select: applicationSelect,
     });
   },

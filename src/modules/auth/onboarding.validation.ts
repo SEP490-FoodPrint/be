@@ -71,9 +71,9 @@ const common = {
   /** Phường/xã (`Location.level = 2`); bắt buộc khi nộp, hồ sơ cũ đã lưu có thể thiếu (`null`). */
   locationId: requestUuidSchema.nullish().transform((value) => value ?? null),
 };
-export const schoolProfileSchema = z.strictObject({
-  ...common,
-  code: optionalText(80),
+export const schoolProfileSchema = z.strictObject(common);
+const storedSchoolProfileSchema = schoolProfileSchema.extend({
+  code: z.unknown().optional(),
 });
 export const supplierProfileSchema = z.strictObject({
   ...common,
@@ -98,6 +98,19 @@ export function validateOnboarding(
   return requestType === "SCHOOL"
     ? { requestType, profileData: parseRequest(schoolProfileSchema, value) }
     : { requestType, profileData: parseRequest(supplierProfileSchema, value) };
+}
+
+export function readStoredOnboarding(
+  value: unknown,
+  requestType: "SCHOOL" | "SUPPLIER",
+): OnboardingProfile {
+  if (requestType === "SCHOOL") {
+    const profileData = parseRequest(storedSchoolProfileSchema, value);
+    // Mã trường cũ chỉ được giữ trong dữ liệu lưu trữ.
+    delete profileData.code;
+    return { requestType, profileData };
+  }
+  return validateOnboarding(value, requestType);
 }
 
 export const retainedDocumentSchema = z.strictObject({

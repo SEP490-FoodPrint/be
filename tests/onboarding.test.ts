@@ -113,13 +113,11 @@ void test("school onboarding requires only name and rejects fields absent from t
       phone: null,
       address: null,
       locationId: null,
-      code: null,
     },
   });
   const full = validateOnboarding(
     {
       name: "A",
-      code: "S01",
       email: " CONTACT@EXAMPLE.TEST ",
       phone: "0123",
       address: "Địa chỉ",
@@ -131,6 +129,7 @@ void test("school onboarding requires only name and rejects fields absent from t
     {},
     { name: " " },
     { name: "A", websiteUrl: "https://example.test" },
+    { name: "A", code: "S01" },
     { name: "A", schoolId: randomUUID() },
     { name: "A", status: "ACTIVE" },
     { name: "A", supportingDocuments: ["https://attacker.test/file"] },
@@ -828,6 +827,7 @@ function editFixture(
     storage,
     proofEvents,
     writes: () => writes,
+    writtenProfile: () => lastWrite?.profileData,
     // Service thật (không bọc readSubmission) để gắn vào controller HTTP trong các test UTCID.
     onboarding: createOnboardingService(
       () => Promise.resolve(db),
@@ -865,8 +865,8 @@ const retainedBody = (fixture: ReturnType<typeof editFixture>) => ({
   expectedUpdatedAt: fixture.row.updatedAt.toISOString(),
 });
 
-void test("pending edits keep the same application and remap retained certificate documents without reuploading", async () => {
-  const fixture = editFixture();
+void test("rejected edits keep the same application and remap retained certificate documents without reuploading", async () => {
+  const fixture = editFixture("REJECTED");
   const result = await fixture.service.submit(
     fixture.user,
     retainedBody(fixture),
@@ -882,7 +882,7 @@ void test("pending edits keep the same application and remap retained certificat
   assert.equal(fixture.writes(), 1);
   assert.deepEqual(fixture.removed, []);
   assert.deepEqual(fixture.uploaded, []);
-  assert.equal(fixture.notifications.length, 0);
+  assert.equal(fixture.notifications.length, 1);
 });
 
 void test("rejected edits still clear review outcomes and preserve selected stored files", async () => {
@@ -946,13 +946,33 @@ void test("school first submission also queues a pending confirmation without cr
   assert.equal(fixture.notifications[0]?.recipientEmail, fixture.user.email);
 });
 
+void test("resubmitting a rejected school application preserves its legacy code in storage", async () => {
+  const fixture = editFixture("REJECTED");
+  fixture.user.orgType = "SCHOOL";
+  fixture.user.role = "SCHOOL_ADMINISTRATION";
+  Object.assign(fixture.row, {
+    requestType: "SCHOOL",
+    profileData: { name: "School", code: "LEGACY" },
+  });
+  const result = await fixture.service.submit(fixture.user, {
+    name: "Updated school",
+    expectedUpdatedAt: fixture.row.updatedAt.toISOString(),
+  });
+  assert.equal(result.status, "PENDING");
+  assert.equal(result.profileData.name, "Updated school");
+  assert.equal(Object.hasOwn(result.profileData, "code"), false);
+  assert.partialDeepStrictEqual(fixture.writtenProfile(), {
+    name: "Updated school",
+    code: "LEGACY",
+  });
+});
+
 void test("foreign document IDs and stale form versions fail before any upload or write", async () => {
   for (const mutation of [
     { retainedDocuments: [{ id: randomUUID(), field: "certificate_0" }] },
     { expectedUpdatedAt: "2026-10-30T08:00:00.000Z" },
-    { expectedUpdatedAt: undefined },
   ]) {
-    const fixture = editFixture();
+    const fixture = editFixture("REJECTED");
     await assert.rejects(
       fixture.service.submit(fixture.user, {
         ...retainedBody(fixture),
@@ -967,30 +987,30 @@ void test("foreign document IDs and stale form versions fail before any upload o
   }
 });
 
-void test("approved applications remain immutable and pending edits append multiple files alongside retained files", async () => {
+void test("approved applications remain immutable and rejected edits append multiple files alongside retained files", async () => {
   const fixture = editFixture("APPROVED");
   await assert.rejects(
     fixture.service.submit(fixture.user, retainedBody(fixture)),
     (error: unknown) => error instanceof HttpError && error.statusCode === 409,
   );
   assert.equal(fixture.writes(), 0);
-  const pending = editFixture();
-  const result = await pending.service.submit(
-    pending.user,
-    retainedBody(pending),
+  const rejected = editFixture("REJECTED");
+  const result = await rejected.service.submit(
+    rejected.user,
+    retainedBody(rejected),
     [file("certificate_0"), file("certificate_0")],
   );
   assert.equal(result.documents.length, 3);
   assert(
-    result.documents.some((document) => document.id === pending.document.id),
+    result.documents.some((document) => document.id === rejected.document.id),
   );
-  assert.equal(pending.writes(), 1);
-  assert.equal(pending.uploaded.length, 2);
-  assert.deepEqual(pending.removed, []);
+  assert.equal(rejected.writes(), 1);
+  assert.equal(rejected.uploaded.length, 2);
+  assert.deepEqual(rejected.removed, []);
 });
 
 void test("submissions store each new file's SHA-256 and anchor the proof only after commit", async () => {
-  const pending = editFixture();
+  const pending = editFixture("REJECTED");
   const upload = file("certificate_0");
   await pending.service.submit(pending.user, retainedBody(pending), [upload]);
   const [prepared, scheduled] = pending.proofEvents;
@@ -1016,7 +1036,7 @@ void test("submissions store each new file's SHA-256 and anchor the proof only a
 });
 
 void test("retained plus new document limits are checked before uploads or writes", async () => {
-  const fixture = editFixture();
+  const fixture = editFixture("REJECTED");
   await assert.rejects(
     () =>
       fixture.service.submit(
@@ -1048,7 +1068,7 @@ void test("several distinct retained files can share a certificate field", () =>
 });
 
 void test("explicitly removed documents are cleaned after the replacement commits", async () => {
-  const fixture = editFixture();
+  const fixture = editFixture("REJECTED");
   const result = await fixture.service.submit(fixture.user, {
     name: "Updated",
     certifications: [],
@@ -1061,7 +1081,7 @@ void test("explicitly removed documents are cleaned after the replacement commit
 });
 
 void test("a concurrent update during upload rejects the edit and cleans only its newly uploaded asset", async () => {
-  const fixture = editFixture();
+  const fixture = editFixture("REJECTED");
   const upload = fixture.storage.upload.bind(fixture.storage);
   fixture.storage.upload = async (...args) => {
     const result = await upload(...args);
@@ -1341,7 +1361,7 @@ type SubmitEnvelope = {
       certifications?: unknown[];
     };
   };
-  error?: { fields: { field: string; message: string }[] };
+  error?: { code?: string; fields?: { field: string; message: string }[] };
 };
 const SUBMITTED = "Đã gửi hồ sơ; tài khoản chờ System Admin duyệt";
 const INVALID_INPUT = "Thông tin chưa đúng. Kiểm tra lại.";
@@ -1412,13 +1432,14 @@ function expectBusinessError(
   response: Awaited<ReturnType<typeof submitHttp>>,
   statusCode: number,
   message: string,
+  code?: string,
 ) {
   assert.equal(response.status, statusCode);
   assert.equal(response.body.success, false);
   assert.equal(response.body.statusCode, statusCode);
   assert.equal(response.body.message, message);
   assert.equal(response.body.data, undefined);
-  assert.equal(response.body.error, undefined);
+  assert.deepEqual(response.body.error, code ? { code } : undefined);
 }
 
 void test("UTCID01 [N] submit: nhà cung cấp nộp lần đầu hợp lệ → 201 PENDING, cấp mã FP-RG, gửi 1 email", async (context) => {
@@ -1440,10 +1461,18 @@ void test("UTCID02 [N] submit: trường học nộp lần đầu hợp lệ →
   fixture.user.orgType = "SCHOOL";
   fixture.user.role = "SCHOOL_ADMINISTRATION";
   fixture.row.requestType = "SCHOOL";
-  const data = expectCreated(
+  expectFieldError(
     await submitHttp(context, fixture, {
       name: "Trường Tiểu học A",
       code: "TH-A",
+    }),
+    "code",
+    "Thông tin không hợp lệ",
+  );
+  assert.equal(fixture.writes(), 0);
+  const data = expectCreated(
+    await submitHttp(context, fixture, {
+      name: "Trường Tiểu học A",
     }),
   );
   assert.equal(data.requestType, "SCHOOL");
@@ -1601,7 +1630,8 @@ void test("UTCID15 [A] submit: đã có hồ sơ PENDING nhưng không gửi exp
   expectBusinessError(
     await submitHttp(context, fixture, supplierBody()),
     409,
-    "Hồ sơ đã thay đổi; tải lại trước khi chỉnh sửa",
+    "Hồ sơ đang chờ xét duyệt và không thể chỉnh sửa",
+    "REGISTRATION_PENDING_LOCKED",
   );
   assert.equal(fixture.writes(), 0);
   assert.equal(fixture.notifications.length, 0);
@@ -1624,7 +1654,11 @@ void test("UTCID16 [A] submit: hồ sơ đã APPROVED → 409 không được ch
 void test("UTCID17 [N] submit: hồ sơ REJECTED nộp lại hợp lệ → 201 về PENDING, giữ mã hồ sơ, gửi lại 1 email", async (context) => {
   const fixture = editFixture("REJECTED");
   const data = expectCreated(
-    await submitHttp(context, fixture, supplierBody()),
+    await submitHttp(
+      context,
+      fixture,
+      supplierBody({ expectedUpdatedAt: fixture.row.updatedAt.toISOString() }),
+    ),
   );
   assert.equal(data.id, fixture.row.id);
   assert.equal(data.registrationID, fixture.row.code);
@@ -1635,25 +1669,26 @@ void test("UTCID17 [N] submit: hồ sơ REJECTED nộp lại hợp lệ → 201 
   assert.equal(fixture.notifications[0]?.registrationId, fixture.row.id);
 });
 
-void test("UTCID18 [N] submit: hồ sơ PENDING sửa với expectedUpdatedAt đúng → 201 vẫn PENDING, không gửi email mới", async (context) => {
+void test("UTCID18 [A] submit: hồ sơ PENDING bị khóa trước khi tải tệp hoặc ghi dù expectedUpdatedAt đúng", async () => {
   const fixture = editFixture("PENDING");
-  const data = expectCreated(
-    await submitHttp(
-      context,
-      fixture,
-      supplierBody({ expectedUpdatedAt: fixture.row.updatedAt.toISOString() }),
-    ),
+  await assert.rejects(
+    fixture.service.submit(fixture.user, retainedBody(fixture), [
+      file("certificate_0"),
+    ]),
+    (error: unknown) =>
+      error instanceof HttpError &&
+      error.statusCode === 409 &&
+      error.code === "REGISTRATION_PENDING_LOCKED" &&
+      error.message === "Hồ sơ đang chờ xét duyệt và không thể chỉnh sửa",
   );
-  assert.equal(data.id, fixture.row.id);
-  assert.equal(data.registrationID, fixture.row.code);
-  assert.equal(data.status, "PENDING");
-  assert.equal(data.profileData.name, "Công ty Thực phẩm ABC");
-  assert.equal(fixture.writes(), 1);
+  assert.equal(fixture.writes(), 0);
+  assert.deepEqual(fixture.uploaded, []);
+  assert.deepEqual(fixture.removed, []);
   assert.equal(fixture.notifications.length, 0);
 });
 
-void test("UTCID19 [A] submit: hồ sơ PENDING với expectedUpdatedAt cũ hơn bản hiện tại → 409", async (context) => {
-  const fixture = editFixture("PENDING");
+void test("UTCID19 [A] submit: hồ sơ REJECTED với expectedUpdatedAt cũ hơn bản hiện tại → 409", async (context) => {
+  const fixture = editFixture("REJECTED");
   const stale = new Date(fixture.row.updatedAt.getTime() - 60_000);
   expectBusinessError(
     await submitHttp(

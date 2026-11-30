@@ -233,7 +233,7 @@ void test("registration numbers are unique across concurrent real submissions an
     },
   );
   await context.test(
-    "UUID, number, outbox and all public summaries remain consistent over edit/reject/resubmit/approve",
+    "UUID, number, outbox and all public summaries remain consistent over reject/resubmit/approve",
     async () => {
       const applicant = principals[103];
       const submitted = await service.submit(
@@ -278,17 +278,19 @@ void test("registration numbers are unique across concurrent real submissions an
           "SELECT last_value FROM foodprint.registration_requests_registration_number_seq",
         )
       ).rows[0].last_value;
-      const edited = await service.submit(
-        applicant,
-        submission(
-          {
-            name: "Edited",
-            expectedUpdatedAt: submitted.updatedAt,
-          },
-          "SUPPLIER",
+      await assert.rejects(
+        service.submit(
+          applicant,
+          submission(
+            { name: "Edited", expectedUpdatedAt: submitted.updatedAt },
+            "SUPPLIER",
+          ),
         ),
+        (error: unknown) =>
+          error instanceof HttpError &&
+          error.statusCode === 409 &&
+          error.code === "REGISTRATION_PENDING_LOCKED",
       );
-      assert.equal(edited.registrationID, submitted.registrationID);
       const rejected = await service.reject(actor, {
         id: submitted.id,
         expectedReviewVersion: (await detail()).reviewVersion,
@@ -297,7 +299,10 @@ void test("registration numbers are unique across concurrent real submissions an
       assert.equal(rejected.registrationID, submitted.registrationID);
       const resubmitted = await service.submit(
         applicant,
-        submission({ name: "Resubmitted" }, "SUPPLIER"),
+        submission(
+          { name: "Resubmitted", expectedUpdatedAt: rejected.updatedAt },
+          "SUPPLIER",
+        ),
       );
       assert.equal(resubmitted.registrationID, submitted.registrationID);
       const approved = await service.approve(actor, {

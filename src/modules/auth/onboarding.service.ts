@@ -21,7 +21,7 @@ import {
   type OnboardingDocument,
 } from "../../utils/onboarding-documents";
 import {
-  validateOnboarding,
+  readStoredOnboarding,
   type OnboardingProfile,
 } from "./onboarding.validation";
 import {
@@ -79,7 +79,7 @@ function view(
     applicantUserId: row.applicantUserId,
     requestType: row.requestType,
     status: row.status,
-    profileData: validateOnboarding(row.profileData, row.requestType)
+    profileData: readStoredOnboarding(row.profileData, row.requestType)
       .profileData,
     location,
     submittedAt: row.submittedAt.toISOString(),
@@ -124,7 +124,7 @@ async function locationOf(
   client: AuthorizationClient,
   row: Pick<Application, "profileData" | "requestType">,
 ): Promise<WardLocationDTO | null> {
-  const { locationId } = validateOnboarding(
+  const { locationId } = readStoredOnboarding(
     row.profileData,
     row.requestType,
   ).profileData;
@@ -166,12 +166,19 @@ async function editable(tx: AuthorizationClient, userId: string) {
   const user = await lockApplicant(tx, userId);
   const requestType = applicant(user);
   const current = await onboardingRepository.findOwn(tx, userId);
-  if (
-    current &&
-    (current.requestType !== requestType ||
-      !["PENDING", "REJECTED"].includes(current.status))
-  )
-    throw new HttpError(409, "Hồ sơ đã được duyệt và không còn được chỉnh sửa");
+  if (current) {
+    if (current.requestType === requestType && current.status === "PENDING")
+      throw new HttpError(
+        409,
+        "Hồ sơ đang chờ xét duyệt và không thể chỉnh sửa",
+        "REGISTRATION_PENDING_LOCKED",
+      );
+    if (current.requestType !== requestType || current.status !== "REJECTED")
+      throw new HttpError(
+        409,
+        "Hồ sơ đã được duyệt và không còn được chỉnh sửa",
+      );
+  }
   return { requestType, current, user };
 }
 
@@ -251,10 +258,7 @@ export function createOnboardingService(
       const db = await connect();
       const snapshot = await authorizationTransaction(db, async (tx) => {
         const { current } = await editable(tx, user.id);
-        if (
-          (current?.status === "PENDING" && !expected) ||
-          (expected && current?.updatedAt.getTime() !== expected.getTime())
-        )
+        if (expected && current?.updatedAt.getTime() !== expected.getTime())
           throw new HttpError(
             409,
             "Hồ sơ đã thay đổi; tải lại trước khi chỉnh sửa",
@@ -307,7 +311,7 @@ export function createOnboardingService(
           const row = current
             ? await onboardingRepository.updateSubmission(
                 tx,
-                current.id,
+                current,
                 user.id,
                 submission,
               )
@@ -320,13 +324,11 @@ export function createOnboardingService(
                 ),
                 submission,
               );
-          if (!current || current.status === "REJECTED") {
-            await onboardingRepository.queueRegistrationEmail(
-              tx,
-              row.id,
-              submissionEmail(row, currentUser),
-            );
-          }
+          await onboardingRepository.queueRegistrationEmail(
+            tx,
+            row.id,
+            submissionEmail(row, currentUser),
+          );
           proof = await proofs.prepareRegistrationSubmitted(
             tx,
             row.id,
@@ -400,7 +402,7 @@ export function createOnboardingService(
           "registration.approve",
           expectedVersion,
         );
-        const profile = validateOnboarding(row.profileData, row.requestType);
+        const profile = readStoredOnboarding(row.profileData, row.requestType);
         // Hồ sơ cũ chưa chọn phường/xã vẫn duyệt được (tổ chức chưa có địa bàn, System Admin gắn sau);
         // phường/xã đã chọn nhưng nay ngừng hoạt động → 409 để người nộp chọn lại.
         let location: WardLocationDTO | null = null;
