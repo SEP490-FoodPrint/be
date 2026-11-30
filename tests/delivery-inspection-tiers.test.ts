@@ -17,7 +17,12 @@ import {
   validateDeliveryInspectionRoles,
   OrganizationValidationError,
 } from "../src/modules/organization/organization.validation";
-import { createDeliveryInspectionService } from "../src/modules/delivery/delivery.service";
+import { createDeliveryInspectionService as createInspectionServiceBase } from "../src/modules/delivery/delivery.service";
+import { withInspectionPhoto } from "./helpers/inspection-photo";
+
+const createDeliveryInspectionService = (
+  ...args: Parameters<typeof createInspectionServiceBase>
+) => withInspectionPhoto(createInspectionServiceBase(...args));
 
 const isHttp = (status: number) => (error: unknown) =>
   error instanceof HttpError && error.statusCode === status;
@@ -988,4 +993,60 @@ void test("T16: Xe chưa đến trường hoặc đã hủy tính tiến độ t
     )[ROLES.SCHOOL_NUTRITION_OFFICER],
     "PRIMARY",
   );
+});
+
+// ==========================================
+// Ảnh kiểm nhận: người duyệt chính và "Không đạt" bắt buộc ảnh, còn lại tùy chọn
+// ==========================================
+void test("Ảnh kiểm nhận: duyệt chính và Không đạt bắt buộc ảnh, bộ phận khác Đạt thì tùy chọn", async () => {
+  const tiers = [
+    { roleCode: ROLES.SCHOOL_KITCHEN_STAFF, tier: "PRIMARY" as const },
+    { roleCode: ROLES.INGREDIENT_MANAGEMENT, tier: "REQUIRED" as const },
+    { roleCode: ROLES.SCHOOL_NUTRITION_OFFICER, tier: "REQUIRED" as const },
+    { roleCode: ROLES.PARENTS_COMMITTEE, tier: "OPTIONAL" as const },
+  ];
+  const f = createInspectionFixture({
+    status: "ARRIVED",
+    deliverySnapshotTiers: tiers,
+  });
+
+  await assert.rejects(
+    f.service.decide(f.deliveryId, approveDecision, kitchenPrincipal, null),
+    (error: unknown) =>
+      isHttp(400)(error) &&
+      (error as Error).message ===
+        "Người duyệt chính phải kèm ảnh nguyên liệu.",
+  );
+  await assert.rejects(
+    f.service.decide(
+      f.deliveryId,
+      { decision: "REJECT", reason: "Rau dập" },
+      parentsPrincipal,
+      null,
+    ),
+    (error: unknown) =>
+      isHttp(400)(error) &&
+      (error as Error).message === "Chọn Không đạt phải kèm ảnh nguyên liệu.",
+  );
+
+  const warehouse = await f.service.decide(
+    f.deliveryId,
+    approveDecision,
+    warehousePrincipal,
+    null,
+  );
+  assert.equal(warehouse.status, "PENDING_APPROVAL");
+  const parents = await f.service.decide(
+    f.deliveryId,
+    approveDecision,
+    parentsPrincipal,
+    null,
+  );
+  assert.equal(parents.status, "PENDING_APPROVAL");
+  const kitchen = await f.service.decide(
+    f.deliveryId,
+    approveDecision,
+    kitchenPrincipal,
+  );
+  assert.equal(kitchen.status, "PENDING_APPROVAL");
 });

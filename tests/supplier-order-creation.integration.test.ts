@@ -1468,10 +1468,11 @@ void test("supplier order creation end-to-end integration on disposable PostgreS
     inspectorUsers[0].id,
     { method: "POST", body: { decision: "APPROVE" } },
   );
-  assert.equal(missingPhotoInspect.status, 400);
-  assert.match(
-    (missingPhotoInspect.body as { message: string }).message,
-    /Cần gửi ảnh/,
+  // Ảnh tùy chọn ở controller; đơn chưa đến trường bị chặn trước khi xét ảnh.
+  assert.equal(
+    missingPhotoInspect.status,
+    409,
+    JSON.stringify(missingPhotoInspect.body),
   );
   const preArrivalInspect = await apiRequest(
     `/api/deliveries/${standaloneOrder.id}/inspection`,

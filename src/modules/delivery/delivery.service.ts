@@ -267,6 +267,19 @@ function inspectionScope(principal: AuthPrincipal) {
   return principal.schoolId;
 }
 
+/** Người duyệt chính và mọi quyết định "Không đạt" phải kèm ảnh; bộ phận khác bấm "Đạt" thì ảnh tùy chọn. */
+export function assertInspectionPhoto(
+  tier: DeliveryInspectionTierCode | undefined,
+  decision: DeliveryInspectionDecisionDTO["decision"],
+  photo: RecordPhoto | null,
+) {
+  if (photo) return;
+  if (decision === "REJECT")
+    throw new HttpError(400, "Chọn Không đạt phải kèm ảnh nguyên liệu.");
+  if (tier === "PRIMARY")
+    throw new HttpError(400, "Người duyệt chính phải kèm ảnh nguyên liệu.");
+}
+
 const TIER_ORDER: Record<DeliveryInspectionTierCode, number> = {
   PRIMARY: 1,
   REQUIRED: 2,
@@ -1032,6 +1045,7 @@ export function createDeliveryInspectionService(
               403,
               "Đồ lưu kho do Ban quản lý nguyên liệu kiểm tra.",
             );
+          assertInspectionPhoto(actorTier, input.decision, photo);
           if (input.decision === "APPROVE") {
             // Chặn ngay chữ ký "Đạt" khi dữ liệu không thể tiếp nhận, không đợi bộ phận bắt buộc cuối.
             const issue = await receiptIssue(tx, row, schoolId, now());
