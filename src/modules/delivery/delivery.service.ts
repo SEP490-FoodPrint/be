@@ -8,6 +8,10 @@ import {
 } from "../../utils/authorization";
 import { HttpError } from "../../utils/http-error";
 import {
+  assertNotSealed,
+  isInspectionSealed,
+} from "../blockchain-proof/sealed-record";
+import {
   logSupplyRoundHookFailure,
   supplyRoundService,
 } from "../supply-round/supply-round.service";
@@ -965,6 +969,8 @@ export function createDeliveryInspectionService(
             return approverTier === "PRIMARY" || approverTier === "REQUIRED";
           });
 
+          // Kiểm nhận đã xong (nhận hoặc từ chối) là đã niêm phong (specs/sealed-record-lock).
+          assertNotSealed(isInspectionSealed(row.status));
           if (
             row.SupplyRequest?.status === "CANCELLED" ||
             (row.SupplyRequest?._count?.deliveries ?? 0) > 2 ||

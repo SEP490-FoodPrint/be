@@ -2,6 +2,7 @@ import { addPortion } from "../../utils/portions";
 import { Prisma } from "../../generated/prisma/client";
 import { convertQuantity } from "../../utils/quantity-conversion";
 import { HttpError } from "../../utils/http-error";
+import { sealedError } from "../blockchain-proof/sealed-record";
 import { summarizeAttendance } from "../../utils/meal-attendance-day";
 import { kitchenDetailSelect } from "../kitchen/kitchen.repository";
 import {
@@ -71,13 +72,15 @@ export const supplyRoundRepository = {
     at: Date,
   ) {
     const dish = { cookingBatchId: part.cookingBatchId, dishId: part.dishId };
+    // Mẻ đã hoàn thành đã niêm phong: không gộp thêm vào (specs/sealed-record-lock).
+    const target = await tx.cookingBatch.updateMany({
+      where: { id: part.cookingBatchId, status: { not: "COMPLETED" } },
+      data: { plannedPortions: { increment: part.plannedPortions } },
+    });
+    if (target.count !== 1) throw sealedError();
     // Nấu chung: phần mẫu đặt ở Đợt 2 đi theo dòng lô của phần gộp (TASK-10 v8, V14).
     await tx.cookingBatchDish.update({
       where: { cookingBatchId_dishId: dish },
-      data: { plannedPortions: { increment: part.plannedPortions } },
-    });
-    await tx.cookingBatch.update({
-      where: { id: part.cookingBatchId },
       data: { plannedPortions: { increment: part.plannedPortions } },
     });
     for (const lot of part.lots) {
