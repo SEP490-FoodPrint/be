@@ -62,6 +62,15 @@ Mỗi loại payload (`DELIVERY_DECLARED`, `DELIVERY_INSPECTED`, `COOKING_COMPLE
 - Bước sau: với mẻ nấu, các bằng chứng mẫu lưu có `RetainedFoodSample.cookingBatchId` bằng mẻ đó.
 - Loại trùng theo `id`, cắt còn 30.
 
+### R6. Một đơn giao hàng chứa nhiều mặt hàng
+
+Mã giao dịch của khai báo hoặc kiểm nhận là mã của **cả đơn**, nên bản tóm tắt liệt kê mọi mặt hàng, kể cả những lô món đang xem không dùng. Để người dùng không phải tự đối chiếu:
+
+- `lotIdsOf(snapshot)` lấy id các lô trong đơn.
+- Repository `lotUsage(db, lotIds)` đọc `cooking_batch_lots` (món, mẻ, bữa, ngày) và `menu_meal_seasoning_lots` (gia vị dùng chung của bữa, ngày). Hai truy vấn chạy song song, mỗi truy vấn tối đa 500 dòng, kết quả sắp theo ngày.
+- `summarize(snapshot, names, usage)` gắn `usedBy` cho từng mặt hàng (không trùng, tối đa 20) và `overview`. `usage = null` (loại bằng chứng khác) thì không có hai trường này.
+- Dùng cùng các bảng với `specs/lot-forward-trace` nên sau này có thể gộp truy vấn; spec này không tính số suất hay lớp ảnh hưởng.
+
 ## Thiết kế
 
 ```
@@ -72,6 +81,7 @@ GET /blockchain-proofs/lookup?hash=0x…
     ├─ repo.findByHash(hash, scope)         → row, matchedBy | 404
     ├─ checks(row)                          → snapshot / chain / transaction (R3)
     ├─ repo.lookupNames(ids)                → names
+    ├─ repo.lotUsage(lotIds)                → món, mẻ, bữa đã dùng lô (đơn giao hàng)
     ├─ summarize(row.snapshot, names)       → summary (R4)
     └─ repo.relatedProofs(refs, scope)      → related (R5)
 ```

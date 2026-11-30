@@ -21,4 +21,10 @@
 - [x] T007 [P] `tests/blockchain-proof-lookup.test.ts` cho T003; thêm vào `test:unit` (SC-001, SC-002).
 - [x] T008 [P] Cập nhật `tests/blockchain-proof.test.ts` cho T004 và T005 (SC-002, SC-003, SC-004).
 
+## Phase 4: Lô đã dùng cho món nào (FR-011)
+
+- [x] T009 Repository `lotUsage` và hàm thuần `lotIdsOf`, `usedBy`, `overview` trong `summarize`; DTO `usedBy`, `overview`.
+- [x] T010 Service `lookup` gọi `lotUsage` cho đơn giao hàng.
+- [x] T011 [P] Test thuần (`usedBy`, `overview`, giới hạn 20, không có dữ liệu) và test service (SC-006).
+
 **Checkpoint**: `npm run validate`, `npm run test:unit`.

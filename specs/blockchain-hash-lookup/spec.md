@@ -30,6 +30,7 @@ Sau `specs/sealed-record-lock`, dữ liệu đã niêm phong không sửa đư�
   3. giao dịch có trên chain, thành công, đúng block đã lưu.
 - **RPC lỗi?** Kết quả là "Chưa kiểm tra được", không bao giờ là "Không khớp".
 - **Dữ liệu thô?** API không trả `snapshot` nguyên bản. Trả bản **tóm tắt đọc được** (tên NCC, nguyên liệu, món, lô, số lượng…) dựng từ `snapshot`.
+- **Mã của một đơn giao hàng ra cả đơn, món nào dùng gì?** Bản ghi kiểm nhận và khai báo chứa **mọi** mặt hàng của đơn, nên tra bằng mã đó thấy cả những lô món đang xem không dùng. Với loại này, mỗi mặt hàng kèm **"đã dùng cho"**: món, mẻ, bữa, ngày (từ `cooking_batch_lots`), hoặc "Gia vị dùng chung" của bữa (từ `menu_meal_seasoning_lots`). Mặt hàng chưa vào món nào có danh sách rỗng. Đây là phần truy xuôi theo lô của `specs/lot-forward-trace`, nhưng chỉ lấy tên món, mẻ, bữa và ngày; không tính số suất hay lớp ảnh hưởng.
 - **Bước liên quan?** Trả các bằng chứng trước đó (theo hash trong `snapshot`), cùng bản ghi (các phiên bản khác) và, với mẻ nấu, các mẫu lưu của mẻ. Mỗi bước kèm mã giao dịch để tra tiếp.
 - **Cache?** Không cache trong spec này. API chỉ cho người đã đăng nhập, nằm dưới rate limit chung của `/api`.
 
@@ -44,7 +45,7 @@ Sau `specs/sealed-record-lock`, dữ liệu đã niêm phong không sửa đư�
   - API công khai.
   - Tra theo `data_hash`.
   - Cache kết quả.
-  - Truy xuôi từ lô sang các lớp (thuộc `specs/lot-forward-trace`).
+  - Truy xuôi từ lô sang khối, lớp và số suất ảnh hưởng (thuộc `specs/lot-forward-trace`). Spec này chỉ cho biết lô đã vào món, mẻ, bữa nào.
   - Giải mã input giao dịch.
   - Đổi contract, migration, đổi cách tạo payload hay hash.
   - Đổi API `verify`.
@@ -69,6 +70,8 @@ BGH dán mã giao dịch lấy từ Etherscan hoặc từ nhãn "Đã niêm phon
 6. **Given** mã không đúng dạng `0x` + 64 hex, **Then** 400 với thông điệp tiếng Việt.
 7. **Given** mã không có, thuộc trường khác, hoặc thuộc hồ sơ đăng ký, **Then** 404 "Không tìm thấy mã này trong hệ thống".
 8. **Given** người dùng không có quyền `traceability.view`, **Then** 403 như các API truy xuất khác.
+9. **Given** bằng chứng khai báo hoặc kiểm nhận của một đơn có nhiều mặt hàng, **Then** mỗi mặt hàng có `usedBy` (món, mẻ, bữa, ngày; gia vị dùng chung ghi "Gia vị dùng chung") và `summary.overview` đếm số mặt hàng đã dùng và chưa dùng. Mặt hàng chưa dùng có `usedBy = []`.
+10. Các loại bằng chứng khác (mẻ nấu, mẫu lưu, phát suất) không có `usedBy` và `overview`.
 
 ---
 
@@ -144,6 +147,7 @@ Từ một bước, BGH thấy các bước liên quan và bấm sang tra tiếp
 - **FR-006**: `verdict` được tính: có lớp `FAIL` → `MISMATCH`; bằng chứng chưa `CONFIRMED` → `NOT_ON_CHAIN`; lỗi RPC hoặc khác hệ thống → `UNCHECKED`; còn lại → `MATCH`. Lớp `FAIL` luôn thắng.
 - **FR-007**: `summary` MUST dựng từ `snapshot` bằng hàm thuần (không truy vấn Prisma), cùng bảng tên do repository trả (NCC, trường, nguyên liệu, món, lớp, người thực hiện). Không có `snapshot` thô, id người dùng, hay biển số nào ngoài các trường được chọn trong tóm tắt.
 - **FR-008**: `related` MUST gồm tối đa 30 mục, sắp xếp: bước trước, cùng bản ghi, bước sau; trong mỗi nhóm theo thời gian. Bước trước tìm theo hash nằm trong `snapshot` (`declarationHash`, `deliveryInspectionHash`, `cookingCompletedHash`, `previousHash`); cùng bản ghi tìm theo cùng đơn, mẻ, mẫu hoặc trường-ngày; bước sau của mẻ nấu là các mẫu lưu của mẻ. Mọi mục chịu cùng phạm vi FR-001.
+- **FR-011**: Với bằng chứng `DELIVERY_DECLARED` và `DELIVERY_INSPECTED`, `summary` MUST kèm `overview` (dạng "7 mặt hàng · 5 đã dùng · 2 chưa dùng") và mỗi dòng mặt hàng MUST có `usedBy` (tối đa 20 mục, không trùng, theo ngày). Dữ liệu lấy bằng một truy vấn `lotUsage` ở repository theo các id lô trong `snapshot`. Id lô thuộc bằng chứng người dùng đã được phép xem nên không cần thêm bộ lọc phạm vi. Truy vấn không đổi dữ liệu và bị giới hạn 500 dòng mỗi nguồn.
 - **FR-009**: API này MUST NOT thay đổi dữ liệu và MUST NOT ghi `verification_*`.
 - **FR-010**: Khi blockchain tắt, API MUST NOT gọi RPC hay đọc file deployment.
 
@@ -160,6 +164,7 @@ Không có thực thể mới, không migration.
 - **SC-003**: Test phạm vi: mã của trường khác, hồ sơ đăng ký, mã không tồn tại, đều 404; thiếu quyền 403; mã sai dạng 400.
 - **SC-004**: Phản hồi không chứa `snapshot`, `createdByUserId`, `lastError`, hay id người dùng.
 - **SC-005**: `npm run validate`, `test:unit` pass. Không migration, contract không đổi.
+- **SC-006**: Test với đơn gồm lô dùng ở nhiều món, lô chỉ là gia vị dùng chung, và lô chưa dùng: `usedBy` và `overview` đúng; loại bằng chứng khác không có hai trường này; danh sách bị cắt ở 20.
 
 ## Assumptions
 
