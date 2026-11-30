@@ -7874,7 +7874,7 @@ void test("authorization with real PostgreSQL, scoped HTTP APIs and concurrent a
           `/api/registration-requests/${id}/approve`,
           system.id,
           "POST",
-          { expectedReviewVersion: await reviewVersion(id) },
+          { expectedReviewVersion: await reviewVersion(id), schoolCode: code },
         );
         assert.equal(organizationConflict.status, 409);
         assert.equal(
@@ -7920,13 +7920,19 @@ void test("authorization with real PostgreSQL, scoped HTTP APIs and concurrent a
             `/api/registration-requests/${id}/approve`,
             system.id,
             "POST",
-            { expectedReviewVersion: await reviewVersion(id) },
+            {
+              expectedReviewVersion: await reviewVersion(id),
+              ...(type === "SCHOOL" ? { schoolCode: `T15-${id}` } : {}),
+            },
           ),
           request(
             `/api/registration-requests/${id}/approve`,
             system.id,
             "POST",
-            { expectedReviewVersion: await reviewVersion(id) },
+            {
+              expectedReviewVersion: await reviewVersion(id),
+              ...(type === "SCHOOL" ? { schoolCode: `T15-${id}` } : {}),
+            },
           ),
         ]);
         assert.deepEqual(

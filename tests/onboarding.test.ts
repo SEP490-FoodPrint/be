@@ -1,4 +1,8 @@
 import { createOnboardingController } from "../src/modules/auth/onboarding.controller";
+import {
+  reviewVersion,
+  type ReviewRow,
+} from "../src/modules/auth/registration-review";
 import { RequestValidationError } from "../src/utils/request-validation";
 import assert from "node:assert/strict";
 import { test } from "node:test";
@@ -22,7 +26,7 @@ import { onboardingUpload } from "../src/middlewares/onboarding-upload.middlewar
 import { globalErrorHandler } from "../src/middlewares/error.middleware";
 import { createCsrfProtection } from "../src/middlewares/csrf.middleware";
 import { startHttp } from "./helpers/http";
-import "./helpers/authorization";
+import { testAdmin } from "./helpers/authorization";
 
 const invalid = (error: unknown) =>
   error instanceof HttpError && error.statusCode === 400;
@@ -389,6 +393,255 @@ import type {
   OnboardingDocument,
   DocumentStorage,
 } from "../src/utils/onboarding-documents";
+
+async function approvalFixture(
+  context: TestContext,
+  requestType: "SCHOOL" | "SUPPLIER" = "SCHOOL",
+  profileData: ReviewRow["profileData"] = { name: "Minh Khai" },
+  existingCode?: string,
+) {
+  const actor = { ...testAdmin, permissions: ["registration.approve"] };
+  const at = new Date("2026-10-31T08:00:00.000Z");
+  const applicantUser = {
+    id: randomUUID(),
+    username: "applicant",
+    fullName: "Applicant",
+    email: "applicant@example.test",
+    phone: null,
+    status: "UNVERIFIED" as const,
+    emailVerifiedAt: at,
+  };
+  const row: ReviewRow = {
+    id: randomUUID(),
+    code: "FP-REG-00001",
+    requestType,
+    status: "PENDING",
+    applicantUserId: applicantUser.id,
+    applicantUser,
+    profileData,
+    supportingDocuments: [],
+    submittedAt: at,
+    updatedAt: at,
+    reviewedAt: null,
+    reviewedByUserId: null,
+    reviewedByUser: null,
+    rejectionReason: null,
+  };
+  const createSchool = context.mock.fn(
+    ({ data }: { data: { code: string } }) => {
+      if (data.code === existingCode)
+        return Promise.reject(
+          Object.assign(new Error("Duplicate school code"), { code: "P2002" }),
+        );
+      return Promise.resolve({ id: randomUUID() });
+    },
+  );
+  const supplierId = randomUUID();
+  const createSupplier = context.mock.fn(() =>
+    Promise.resolve({ id: supplierId }),
+  );
+  const tx = {
+    $queryRaw: () => Promise.resolve([]),
+    user: {
+      findUnique: ({ where }: { where: { id: string } }) =>
+        Promise.resolve(
+          where.id === actor.id
+            ? {
+                ...actor,
+                status: "ACTIVE",
+                Role: {
+                  code: actor.role,
+                  type: actor.orgType,
+                  rolePermissions: actor.permissions.map((code) => ({
+                    permission: { code, isActive: true },
+                  })),
+                },
+                permissionDenials: [],
+              }
+            : {
+                ...applicantUser,
+                roleId: randomUUID(),
+                schoolId: null,
+                supplierId: null,
+                communeFoodSafetyUnitId: null,
+                RegistrationRequestAsApplicantUser: null,
+                Role: {
+                  type: requestType,
+                  code:
+                    requestType === "SCHOOL"
+                      ? "SCHOOL_ADMINISTRATION"
+                      : "INGREDIENT_SUPPLIER_ADMIN",
+                },
+              },
+        ),
+      update: context.mock.fn(() => Promise.resolve({ id: applicantUser.id })),
+    },
+    registrationRequest: {
+      findUnique: () => Promise.resolve(row),
+      update: ({ data }: { data: Partial<ReviewRow> }) =>
+        Promise.resolve(Object.assign(row, data)),
+    },
+    school: { create: createSchool },
+    supplier: { create: createSupplier },
+    emailOutbox: {
+      create: () => Promise.resolve({ id: randomUUID(), status: "PENDING" }),
+    },
+  };
+  const db = {
+    $transaction: (operation: (client: typeof tx) => Promise<unknown>) =>
+      operation(tx),
+  } as unknown as PrismaClient;
+  const controller = createOnboardingController(
+    createOnboardingService(() => Promise.resolve(db), documentStorage, {
+      prepareRegistrationSubmitted: () => Promise.resolve(null),
+      prepareRegistrationApproved: () => Promise.resolve(null),
+      scheduleAnchor: () => undefined,
+    }),
+  );
+  const app = express();
+  app.use(express.json(), (req, _res, next) => {
+    req.auth = actor;
+    next();
+  });
+  app.post("/:id/approve", controller.approve);
+  app.post("/:id/reject", controller.reject);
+  app.use(globalErrorHandler);
+  context.mock.method(console, "error", () => undefined);
+  const http = await startHttp(app);
+  context.after(() => http.close());
+  return {
+    row,
+    createSchool,
+    createSupplier,
+    supplierId,
+    activateApplicant: tx.user.update,
+    review(
+      decision: "approve" | "reject",
+      fields: Record<string, unknown> = {},
+    ) {
+      return http.request(`/${row.id}/${decision}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          expectedReviewVersion: reviewVersion(row),
+          ...fields,
+        }),
+      });
+    },
+  };
+}
+
+void test("T15 TC1: approval trims the school code before creating the school", async (context) => {
+  const fixture = await approvalFixture(context);
+  const response = await fixture.review("approve", {
+    schoolCode: "  thminhkhai  ",
+  });
+  assert.equal(response.status, 200);
+  assert.equal(
+    fixture.createSchool.mock.calls[0]?.arguments[0].data.code,
+    "thminhkhai",
+  );
+  assert.equal(fixture.row.status, "APPROVED");
+});
+
+void test("T15 TC2: missing and blank school codes leave the application pending", async (context) => {
+  const fixture = await approvalFixture(context);
+  const missing = await fixture.review("approve");
+  assert.equal(missing.status, 400);
+  assert.partialDeepStrictEqual(missing.body, {
+    message: "Nhập mã trường trước khi phê duyệt.",
+  });
+  const blank = await fixture.review("approve", { schoolCode: "   " });
+  assert.equal(blank.status, 400);
+  assert.partialDeepStrictEqual(blank.body, {
+    error: {
+      fields: [
+        { field: "schoolCode", message: "Nhập mã trường trước khi phê duyệt." },
+      ],
+    },
+  });
+  assert.equal(fixture.createSchool.mock.callCount(), 0);
+  assert.equal(fixture.activateApplicant.mock.callCount(), 0);
+  assert.equal(fixture.row.status, "PENDING");
+});
+
+void test("T15 TC3: a duplicate school code returns ORGANIZATION_CONFLICT", async (context) => {
+  const fixture = await approvalFixture(
+    context,
+    "SCHOOL",
+    { name: "Minh Khai" },
+    "duplicate",
+  );
+  const response = await fixture.review("approve", { schoolCode: "duplicate" });
+  assert.equal(response.status, 409);
+  assert.partialDeepStrictEqual(response.body, {
+    error: { code: "ORGANIZATION_CONFLICT" },
+  });
+  assert.equal(fixture.activateApplicant.mock.callCount(), 0);
+  assert.equal(fixture.row.status, "PENDING");
+});
+
+void test("T15 TC4: approval uses the administrator's code for a legacy school application", async (context) => {
+  const fixture = await approvalFixture(context, "SCHOOL", {
+    name: "Minh Khai",
+    code: "abc",
+  });
+  const response = await fixture.review("approve", { schoolCode: "xyz" });
+  assert.equal(response.status, 200);
+  assert.equal(
+    fixture.createSchool.mock.calls[0]?.arguments[0].data.code,
+    "xyz",
+  );
+});
+
+void test("T15 TC5: supplier approval succeeds without a school code and ignores a supplied code", async (context) => {
+  for (const fields of [{}, { schoolCode: "unused" }]) {
+    const fixture = await approvalFixture(context, "SUPPLIER");
+    const response = await fixture.review("approve", fields);
+    assert.equal(response.status, 200);
+    assert.partialDeepStrictEqual(response.body, {
+      data: { supplierId: fixture.supplierId, accountStatus: "ACTIVE" },
+    });
+    assert.equal(fixture.createSupplier.mock.callCount(), 1);
+    assert.equal(fixture.createSchool.mock.callCount(), 0);
+  }
+});
+
+void test("T15 TC6: approve validation rejects school codes longer than 80 characters after trimming", async (context) => {
+  const fixture = await approvalFixture(context);
+  const response = await fixture.review("approve", {
+    schoolCode: "a".repeat(81),
+  });
+  assert.equal(response.status, 400);
+  assert.partialDeepStrictEqual(response.body, {
+    error: {
+      fields: [
+        { field: "schoolCode", message: "Trường chỉ nhận tối đa 80 ký tự" },
+      ],
+    },
+  });
+  assert.equal(fixture.createSchool.mock.callCount(), 0);
+  assert.equal(
+    (await fixture.review("approve", { schoolCode: ` ${"a".repeat(80)} ` }))
+      .status,
+    200,
+  );
+});
+
+void test("T15: reject validation rejects the schoolCode field", async (context) => {
+  const fixture = await approvalFixture(context);
+  const response = await fixture.review("reject", {
+    schoolCode: "xyz",
+    rejectionReason: "Bổ sung thông tin",
+  });
+  assert.equal(response.status, 400);
+  assert.partialDeepStrictEqual(response.body, {
+    error: {
+      fields: [{ field: "schoolCode", message: "Thông tin không hợp lệ" }],
+    },
+  });
+  assert.equal(fixture.row.status, "PENDING");
+});
 
 function editFixture(
   status: "PENDING" | "REJECTED" | "APPROVED" | null = "PENDING",
