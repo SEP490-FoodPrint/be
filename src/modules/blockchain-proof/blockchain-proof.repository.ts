@@ -1109,7 +1109,11 @@ export function createBlockchainProofRepository() {
     ) {
       const result = await db.blockchainProof.updateMany({
         where: { id, transactionStatus: { in: ["PREPARED", "FAILED"] } },
-        data: { ...data, transactionStatus: "SUBMITTED" },
+        data: {
+          ...data,
+          transactionStatus: "SUBMITTED",
+          updatedAt: new Date(),
+        },
       });
       return result.count === 1;
     },
@@ -1145,9 +1149,62 @@ export function createBlockchainProofRepository() {
           transactionStatus: "FAILED",
           lastError,
           attemptCount: { increment: 1 },
+          updatedAt: new Date(),
         },
       });
       return result.count === 1;
+    },
+    /** A manual resend puts a failed proof back in line for the anchor worker. */
+    async requeue(db: Db, id: string) {
+      const result = await db.blockchainProof.updateMany({
+        where: { id, transactionStatus: "FAILED" },
+        data: { transactionStatus: "PREPARED", updatedAt: new Date() },
+      });
+      return result.count === 1;
+    },
+    /**
+     * Candidates for the anchor worker, oldest first: every PREPARED proof, FAILED ones
+     * under the attempt cap that waited at least `failedBefore`, and SUBMITTED ones stuck
+     * since `submittedBefore`. The service applies the exact backoff.
+     */
+    async listDueAnchors(
+      db: Db,
+      query: {
+        maxAttempts: number;
+        failedBefore: Date;
+        submittedBefore: Date;
+        take: number;
+      },
+    ) {
+      const rows = await db.blockchainProof.findMany({
+        where: {
+          OR: [
+            { transactionStatus: "PREPARED" },
+            {
+              transactionStatus: "FAILED",
+              attemptCount: { lt: query.maxAttempts },
+              updatedAt: { lte: query.failedBefore },
+            },
+            {
+              transactionStatus: "SUBMITTED",
+              updatedAt: { lte: query.submittedBefore },
+            },
+          ],
+        },
+        select: {
+          id: true,
+          entityType: true,
+          transactionStatus: true,
+          attemptCount: true,
+          updatedAt: true,
+        },
+        orderBy: [{ createdAt: "asc" }, { id: "asc" }],
+        take: query.take,
+      });
+      return rows.map(({ entityType, ...row }) => ({
+        ...row,
+        kind: KINDS[entityType],
+      }));
     },
     async setVerification(
       db: Db,
