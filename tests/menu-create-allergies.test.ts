@@ -79,6 +79,7 @@ void test("single/group submits notify changed versions only and resubmit uses t
       return Promise.resolve(input.menuIds.length);
     },
   );
+  f.menu.status = "PENDING_APPROVAL";
   await service.submit(f.menu.id, f.principal);
   assert.equal(notices.length, 0);
   f.menu.status = "DRAFT";
@@ -89,6 +90,10 @@ void test("single/group submits notify changed versions only and resubmit uses t
   f.menu.status = "REVISION_REQUIRED";
   await service.submitGroup({ menuIds: [f.menu.id] }, f.principal);
   assert.equal(notices.length, 2);
+  f.menu.status = "REVISION_REQUIRED";
+  f.menu.menuDays.forEach((day) => {
+    day.approvalStatus = "REVISION_REQUIRED";
+  });
   await service.reviseAndSubmit(f.menu.id, f.input, f.principal);
   assert.deepEqual(notices.at(-1), { menuIds: [f.menu.id], resubmitted: true });
 });
@@ -924,11 +929,13 @@ void test("an allergy database failure rolls back the create transaction", async
   assert.deepEqual(f.counts(), { committedWrites: 0, allergyReads: 1 });
 });
 
-void test("approved days and approved weeks are immutable; pending days remain editable", () => {
-  for (const status of ["DRAFT", "PENDING_APPROVAL", "REVISION_REQUIRED"]) {
-    assert.equal(canEditMenuDay(status, "PENDING_APPROVAL"), true);
+void test("only draft and returned weeks are editable; pending and approved weeks are read-only", () => {
+  for (const status of ["DRAFT", "REVISION_REQUIRED"]) {
+    assert.equal(canEditMenuDay(status, status), true);
+    assert.equal(canEditMenuDay(status, "PENDING_APPROVAL"), false);
     assert.equal(canEditMenuDay(status, "APPROVED"), false);
   }
+  assert.equal(canEditMenuDay("PENDING_APPROVAL", "PENDING_APPROVAL"), false);
   assert.equal(canEditMenuDay("APPROVED", "DRAFT"), false);
   assert.equal(canEditMenuDay("UNKNOWN", "DRAFT"), false);
 });
@@ -936,9 +943,9 @@ void test("approved days and approved weeks are immutable; pending days remain e
 function pendingRevision(t: TestContext) {
   const f = fixture(t, true);
   f.allergyRows.splice(0);
-  f.menu.status = "PENDING_APPROVAL";
+  f.menu.status = "REVISION_REQUIRED";
   f.menu.submittedAt = new Date("2026-11-09T01:00:00Z");
-  f.menu.menuDays[0].approvalStatus = "PENDING_APPROVAL";
+  f.menu.menuDays[0].approvalStatus = "REVISION_REQUIRED";
   t.mock.method(repository, "menuEditHeader", () => Promise.resolve(f.menu));
   t.mock.method(repository, "resetForEditing", () => {
     f.menu.status = "DRAFT";
@@ -966,7 +973,24 @@ function pendingRevision(t: TestContext) {
   return { ...f, submission };
 }
 
-void test("explicit draft save updates the same pending week and clears its submission", async (t) => {
+void test("a week waiting for approval cannot be edited or resubmitted", async (t) => {
+  const f = pendingRevision(t);
+  f.menu.status = "PENDING_APPROVAL";
+  f.menu.menuDays[0].approvalStatus = "PENDING_APPROVAL";
+  for (const write of [
+    () => f.service.update(f.menu.id, f.input, f.principal),
+    () => f.service.reviseAndSubmit(f.menu.id, f.input, f.principal),
+  ])
+    await assert.rejects(write, {
+      statusCode: 409,
+      message: "Thực đơn đang chờ duyệt, không sửa được.",
+    });
+  assert.equal(f.counts().committedWrites, 0);
+  assert.equal(f.menu.status, "PENDING_APPROVAL");
+  assert.equal(f.submission.mock.callCount(), 0);
+});
+
+void test("explicit draft save updates the same returned week and clears its submission", async (t) => {
   const f = pendingRevision(t);
   const result = await f.service.update(f.menu.id, f.input, f.principal);
   assert.equal(result.id, f.menu.id);
@@ -1020,7 +1044,7 @@ void test("incomplete resubmission rolls back writes rather than committing a dr
     { statusCode: 422 },
   );
   assert.equal(f.counts().committedWrites, 0);
-  assert.equal(f.menu.status, "PENDING_APPROVAL");
+  assert.equal(f.menu.status, "REVISION_REQUIRED");
   assert.equal(f.menu.submittedAt?.toISOString(), "2026-11-09T01:00:00.000Z");
   assert.equal(f.submission.mock.callCount(), 0);
 });
@@ -1038,6 +1062,9 @@ void test("five saved weekdays with lunch only cannot be submitted or approved",
     statusCode: 422,
   });
   f.menu.status = "PENDING_APPROVAL";
+  f.menu.menuDays.forEach((day) => {
+    day.approvalStatus = "PENDING_APPROVAL";
+  });
   const identity = await f.tx.user.findUnique();
   assert(identity);
   identity.Role.rolePermissions.push({
