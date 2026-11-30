@@ -25,7 +25,7 @@ Không làm: khai báo NCC, phân phối suất ăn (nhánh `feat/blockchain-mod
 - Q: Mạng nào? → A: Ethereum Sepolia (`11155111`); local Hardhat (`31337`). Không dùng Polygon Amoy như `BLOCKCHAIN_GLOBAL.md` mục 5.
 - Q: Lưu bằng chứng ở đâu? → A: Mỗi nghiệp vụ một bảng version riêng theo `BLOCKCHAIN_GLOBAL.md` mục 3.1 (nhóm A, B, C). Không mở rộng `traceability_anchors`; bảng đó giữ nguyên cho module phân phối suất ăn.
 - Q: Hạ tầng hash? → A: Dùng chung `src/utils/canonical-hash.ts` của nhánh `feat/blockchain-modules` (`canonicalizeJson` + `computeCanonicalHash`, Keccak-256). File được đưa vào nguyên văn để hai nhánh merge không xung đột.
-- Q: Cách gửi giao dịch? → A: Theo nhánh `feat/blockchain-modules`. Dùng nguyên văn `src/utils/blockchain.ts` (`anchorHashOnChain`, `readHashFromChain`) và gửi ngầm sau khi transaction DB commit. Không có worker, outbox hay BullMQ. Code cũ trong `stash@{0}` bị bỏ.
+- Q: Cách gửi giao dịch? → A: Theo nhánh `feat/blockchain-modules`. Dùng nguyên văn `src/utils/blockchain.ts` (`anchorHashOnChain`, `readHashFromChain`) và gửi ngầm sau khi transaction DB commit. Không có worker, outbox hay BullMQ. Code cũ trong `stash@{0}` bị bỏ. _(Đã thay bởi `specs/blockchain-anchor-worker`: gửi qua hàng đợi BullMQ một job tại một thời điểm, tự gửi lại.)_
 - Q: Ai được xác minh? → A: Quyền mới `traceability.verify` cấp cho `SCHOOL_MANAGEMENT_BOARD` và `SCHOOL_NUTRITION_OFFICER`.
 - `RetainedFoodSample` không có cột người tiêu huỷ. `disposedByUserId` trong payload lấy từ `created_by_user_id` của version tiêu huỷ; không thêm cột vào bảng nghiệp vụ.
 
@@ -149,6 +149,6 @@ Mỗi lần gửi, `blockchain.ts` kiểm tra chain ID khớp file deployment v�
 - Kiểm nhận kết thúc (`RECEIVED` hoặc `REJECTED`) tạo đúng một version 1 trong cùng transaction. Rollback thì không còn version. Còn `PENDING_APPROVAL` hoặc ký lặp lại thì không tạo.
 - Hoàn thành mẻ tạo một version 1, chứa hash kiểm nhận của từng lô (lô cũ thì `null`). Gọi lại trên mẻ đã hoàn thành không tạo thêm.
 - Lưu mẫu tạo version 1 `STORED`. Tiêu huỷ tạo version 2 `DISPOSED` trỏ về version 1. Gọi lặp lại không tạo thêm.
-- Sau khi commit, version được gửi ngầm và chuyển `CONFIRMED`, có `transaction_hash`, `block_number`, `recorded_at`. RPC lỗi thì nghiệp vụ vẫn thành công, version `FAILED` và gửi lại được qua API `anchor` mà không ghi trùng lên chain.
+- Sau khi commit, version được gửi ngầm (qua hàng đợi, xem `specs/blockchain-anchor-worker`) và chuyển `CONFIRMED`, có `transaction_hash`, `block_number`, `recorded_at`. RPC lỗi thì nghiệp vụ vẫn thành công, version `FAILED` và gửi lại được qua API `anchor` mà không ghi trùng lên chain.
 - Verify trả `VERIFIED` khi dữ liệu không đổi, và `MISMATCH` kèm tên trường khi dữ liệu đã neo bị sửa.
 - Tắt blockchain thì nghiệp vụ không thay đổi.
