@@ -97,6 +97,12 @@ Kết quả xác nhận khi làm Phase 2 (30/11/2026):
 - Hàm thuần `sealView(sealedByStatus, proof)`: có bằng chứng thì `sealed = true` dù trạng thái chưa qua mốc (ví dụ phiếu bị hủy khi đang giao); không có bằng chứng thì theo trạng thái.
 - Lỗi khóa dùng `code = "SEALED_RECORD"` để FE nhận diện, không phải so chuỗi thông điệp.
 
+Đã làm (Phase 3):
+
+- Phiếu giao, đơn NCC, mẻ nấu, mẫu lưu: đọc bằng chứng qua quan hệ lồng `blockchainProofs: recordSealProofsSelect` ngay trong select chi tiết (không thêm truy vấn), rồi gọi hàm thuần `recordSeal(sealedByStatus, proofs, entityType)` chọn bằng chứng mới nhất đúng loại.
+- Kiểu record để `blockchainProofs` là tùy chọn, nên dữ liệu giả trong unit test không có trường này được hiểu là "chưa có bằng chứng".
+- Phân phối suất: `getToday` chỉ gọi `sealProofs({ distributions })` khi có bữa đã phát; `SealProofs.meals` gán bằng chứng theo `mealType` trong `snapshot.allocations`.
+
 ## Thiết kế mã
 
 ### Backend
@@ -106,8 +112,8 @@ Kết quả xác nhận khi làm Phase 2 (30/11/2026):
   - `SEALED_MESSAGE = "Dữ liệu đã niêm phong, không thể sửa."`;
   - `assertNotSealed(sealed: boolean)`, ném `HttpError(409, SEALED_MESSAGE)`.
 - `blockchain-proof.repository.ts`: `sealProofs`.
-- `blockchain-proof.service.ts`: `sealViews(db, subjects)` trả `SealViewDto`.
-- `blockchain-proof.response.dto.ts`: kiểu `SealViewDto`.
+- `blockchain-proof.service.ts`: `sealProofs(query, db?)`, `sealView`, `recordSeal`.
+- `blockchain-proof.response.dto.ts`: kiểu `SealViewDTO`.
 - Gắn `seal` vào DTO chi tiết:
 
   | API                                       | Trường thêm                         |

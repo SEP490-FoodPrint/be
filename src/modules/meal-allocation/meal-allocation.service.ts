@@ -17,6 +17,7 @@ import { withReadTransaction } from "../../utils/read-transaction";
 import type { AuthPrincipal } from "../../types/auth";
 import {
   blockchainProofService,
+  sealView,
   type BlockchainProofService,
   type ProofRef,
 } from "../blockchain-proof/blockchain-proof.service";
@@ -1301,26 +1302,43 @@ export function createMealAllocationService(
     BlockchainProofService,
     "prepareMealDistributed" | "scheduleAnchor"
   > = blockchainProofService,
+  /** Seal of each distributed meal for the lock state (specs/sealed-record-lock). */
+  seals: Pick<BlockchainProofService, "sealProofs"> = blockchainProofService,
 ) {
   return {
     getToday(principal: AuthPrincipal, query: AllocationQueryRequest = {}) {
       assertPermission(principal, "meal_allocation.view");
       const schoolId = schoolIdFor(principal);
       const date = dateFormatter.format(now());
-      return withReadTransaction(
-        async (tx) =>
-          projectAllocationDay(
-            await readAllocationDay(
-              tx,
-              schoolId,
-              new Date(date),
-              query.mealType === "LUNCH" ? query.mealType : undefined,
-            ),
-            date,
-            query.mealType,
+      return withReadTransaction(async (tx) => {
+        const day = projectAllocationDay(
+          await readAllocationDay(
+            tx,
+            schoolId,
+            new Date(date),
+            query.mealType === "LUNCH" ? query.mealType : undefined,
           ),
-        connect,
-      );
+          date,
+          query.mealType,
+        );
+        // Only a handed-out meal is sealed; skip the lookup until one is.
+        if (!day.mealDistribution.some((meal) => meal.status === "DISTRIBUTED"))
+          return day;
+        const { meals } = await seals.sealProofs(
+          { distributions: [{ schoolId, date }] },
+          tx,
+        );
+        return {
+          ...day,
+          mealDistribution: day.mealDistribution.map((meal) => ({
+            ...meal,
+            seal: sealView(
+              meal.status === "DISTRIBUTED",
+              meals.get(meal.mealType),
+            ),
+          })),
+        };
+      }, connect);
     },
     async apply(input: ApplyAllocationRequest, principal: AuthPrincipal) {
       assertPermission(principal, "meal_allocation.update");

@@ -14,6 +14,7 @@ import {
 } from "../src/modules/blockchain-proof/sealed-record";
 import {
   createBlockchainProofService,
+  recordSeal,
   sealView,
   type SealProof,
 } from "../src/modules/blockchain-proof/blockchain-proof.service";
@@ -174,12 +175,17 @@ void test("sealProofs keeps the newest proof per record and maps allocations", a
         distributions: [
           {
             ...row({ entityType: "MEAL_DISTRIBUTION", createdAt: later }),
-            snapshot: { allocations: [{ mealAllocationId: B }] },
+            snapshot: {
+              allocations: [{ mealAllocationId: B, mealType: "AFTERNOON" }],
+            },
           },
           {
             ...row({ entityType: "MEAL_DISTRIBUTION" }),
             snapshot: {
-              allocations: [{ mealAllocationId: A }, { mealAllocationId: B }],
+              allocations: [
+                { mealAllocationId: A, mealType: "LUNCH" },
+                { mealAllocationId: B, mealType: "AFTERNOON" },
+              ],
             },
           },
           { ...row({ entityType: "MEAL_DISTRIBUTION" }), snapshot: null },
@@ -210,6 +216,8 @@ void test("sealProofs keeps the newest proof per record and maps allocations", a
   assert.equal(proofs.allocations.get(B)?.createdAt, later);
   assert.equal(proofs.allocations.get(A)?.createdAt, at);
   assert.equal(proofs.allocations.size, 2);
+  assert.equal(proofs.meals.get("AFTERNOON")?.createdAt, later);
+  assert.equal(proofs.meals.get("LUNCH")?.createdAt, at);
 });
 
 void test("merging a round-2 part into a completed batch is rejected before any write", async () => {
@@ -285,4 +293,27 @@ void test("cutting a sample from a completed batch is rejected before any write"
     () => applyBatchSample(tx as never, A, B, { fresh: "CUT", stock: "STOCK" }),
     { statusCode: 409, message: SEALED_MESSAGE, code: SEALED_CODE },
   );
+});
+
+void test("recordSeal picks the newest proof of the asked step", () => {
+  const proofs = [
+    { entityType: "DELIVERY_INSPECTION", ...proof({ createdAt: later }) },
+    { entityType: "DELIVERY_DECLARATION", ...proof() },
+  ];
+  assert.equal(
+    recordSeal(true, proofs, "DELIVERY_INSPECTION").sealedAt,
+    later.toISOString(),
+  );
+  assert.equal(
+    recordSeal(true, proofs, "DELIVERY_DECLARATION").sealedAt,
+    at.toISOString(),
+  );
+  // In-memory rows without the relation read as "no proof yet".
+  assert.deepEqual(recordSeal(false, undefined, "COOKING_BATCH"), {
+    sealed: false,
+    sealedAt: null,
+    transactionStatus: null,
+    transactionHash: null,
+    explorerUrl: null,
+  });
 });

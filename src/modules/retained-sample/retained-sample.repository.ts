@@ -1,6 +1,8 @@
 import type { Prisma } from "../../generated/prisma/client";
+import { recordSealProofsSelect } from "../blockchain-proof/blockchain-proof.repository";
 export const retainedSampleSelect = {
   id: true,
+  blockchainProofs: recordSealProofsSelect,
   cookingBatchId: true,
   dishId: true,
   CookingBatchDish: {
@@ -29,9 +31,14 @@ export const retainedSampleSelect = {
     },
   },
 } as const satisfies Prisma.RetainedFoodSampleSelect;
-export type SampleRow = Prisma.RetainedFoodSampleGetPayload<{
+type SamplePayload = Prisma.RetainedFoodSampleGetPayload<{
   select: typeof retainedSampleSelect;
 }>;
+
+/** Proofs are optional so rows built in memory read as "no proof yet". */
+export type SampleRow = Omit<SamplePayload, "blockchainProofs"> & {
+  blockchainProofs?: SamplePayload["blockchainProofs"];
+};
 type ListArguments = Pick<
   Prisma.RetainedFoodSampleFindManyArgs,
   "skip" | "take" | "orderBy" | "where"

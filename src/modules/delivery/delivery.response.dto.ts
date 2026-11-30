@@ -4,6 +4,7 @@ import type {
   DeliveryStatus,
   IngredientLotStatus,
 } from "../../generated/prisma/enums";
+import type { SealViewDTO } from "../blockchain-proof/blockchain-proof.response.dto";
 
 export interface DeliveryInspectionDTO {
   id: string;
@@ -24,6 +25,10 @@ export interface DeliveryInspectionDTO {
   receivedAt: string | null;
   vehiclePlate: string | null;
   note: string | null;
+  /** Detail only: lock state of the supplier's declaration (specs/sealed-record-lock). */
+  declarationSeal?: SealViewDTO;
+  /** Detail only: lock state of the school's inspection. */
+  inspectionSeal?: SealViewDTO;
   currentRole: string;
   currentTier?: "PRIMARY" | "REQUIRED" | "OPTIONAL" | null;
   canConfirmArrival?: boolean;

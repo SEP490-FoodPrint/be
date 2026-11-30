@@ -3,6 +3,7 @@ import type {
   DeliveryStatus,
 } from "../../generated/prisma/client";
 import type { SupplierDeliveryNextAction } from "../../utils/delivery-status";
+import type { SealViewDTO } from "../blockchain-proof/blockchain-proof.response.dto";
 
 export type SupplierOrderSourceType = "REQUEST" | "STANDALONE";
 
@@ -56,6 +57,8 @@ export interface SupplierOrderSummaryDTO {
 }
 
 export interface SupplierOrderDetailDTO extends SupplierOrderSummaryDTO {
+  /** Lock state of the declaration once dispatched (specs/sealed-record-lock). */
+  declarationSeal: SealViewDTO;
   items: SupplierOrderItemDTO[];
   topUpLots?: {
     ingredientLotId: string;
