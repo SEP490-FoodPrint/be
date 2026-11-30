@@ -105,7 +105,7 @@ Tệp:
 - `blockchain-proof.repository.ts`: `listDueAnchors`, `requeue`; gán `updatedAt` trong `markSubmitted`/`markFailed`.
 - `src/server.ts`: khởi động và đóng runtime.
 - `src/scripts/blockchain-worker.ts`, script `worker:blockchain` trong `package.json`.
-- Tài liệu: `blockchain/README.md`, `.env.example`, `specs/blockchain-anchoring/spec.md` (ghi chú phần gửi ngầm).
+- Tài liệu: `blockchain/README.md`, `.env.example`. Spec `blockchain-anchoring` giữ nguyên; spec này thay phần "gửi ngầm sau khi commit" của nó.
 
 ## Test
 

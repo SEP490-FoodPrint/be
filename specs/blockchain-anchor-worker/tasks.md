@@ -24,6 +24,6 @@
 
 ## Phase 4: Tài liệu
 
-- [x] T010 [P] `blockchain/README.md`, `.env.example`: mỗi môi trường một ví writer, cần Redis, lịch tự gửi lại (FR-009). Ghi chú phần gửi ngầm trong `specs/blockchain-anchoring/spec.md` trỏ sang spec này.
+- [x] T010 [P] `blockchain/README.md`, `.env.example`: mỗi môi trường một ví writer, cần Redis, lịch tự gửi lại (FR-009). Spec `blockchain-anchoring` giữ nguyên (spec gate chỉ cho sửa spec của nhánh); phần gửi ngầm ở đó được spec này thay thế.
 
 **Checkpoint**: `npm run validate`, `npm run test:unit`.
