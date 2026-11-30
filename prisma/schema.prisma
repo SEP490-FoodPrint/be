@@ -974,6 +974,7 @@ model IngredientLot {
   ingredientQualityFeedback IngredientQualityFeedback[] @relation("ingredient_quality_feedback_ingredient_lot_id__ingredient_lots")
   foodAnalysisResults       FoodAnalysisResult[]        @relation("food_analysis_results_ingredient_lot_id__ingredient_lots")
   roundPartLots             CookingBatchRoundPartLot[]
+  expiryAlertDispatch       LotExpiryAlertDispatch?
 
   @@unique([qrToken])
   supplyRoundLeftovers SupplyRoundLeftover[]
@@ -1485,6 +1486,7 @@ model Role {
   complaintStatusHistories      ComplaintStatusHistory[]       @relation("complaint_status_histories_actor_role_code__roles")
   foodSafetyIncidentsAsReporter FoodSafetyIncident[]           @relation("food_safety_incidents_reported_role")
   foodSafetyIncidentHistories   FoodSafetyIncidentStatusHistory[] @relation("food_safety_incident_status_histories_actor_role")
+  processReminderRoles          ProcessReminderRole[]          @relation("process_reminder_roles_role_code__roles")
 
   @@unique([code])
   @@unique([id, code], map: "uq_roles_id_code")
@@ -1575,6 +1577,8 @@ model School {
   lunchTime                   DateTime?                    @map("lunch_time") @db.Time(6)
   /// School local time for afternoon meal; setup before afternoon batch creation.
   afternoonMealTime           DateTime?                    @map("afternoon_meal_time") @db.Time(6)
+  /// specs/school-time-windows: hạn dùng tối thiểu (ngày) khi tiếp nhận đồ lưu kho; NULL = mặc định 7. CHECK 1–365 trong migration SQL.
+  dryStockMinShelfDays        Int?                         @map("dry_stock_min_shelf_days") @db.SmallInt
   status                      EntityStatus                 @default(ACTIVE)
   intakeState                 IntakeState                  @default(ACTIVE) @map("intake_state")
   createdAt                   DateTime                     @default(now()) @map("created_at") @db.Timestamptz(6)
@@ -1601,6 +1605,8 @@ model School {
   authorityComplaints         AuthorityComplaint[]         @relation("authority_complaints_school")
   samplePolicy                SchoolSamplePolicy?
   supplyRounds                SupplyRound[]
+  processWindows              SchoolProcessWindow[]
+  processReminderDispatches   ProcessReminderDispatch[]
 
   blockchainProofs BlockchainProof[] @relation("blockchain_proofs_school_id__schools")
 
@@ -1885,6 +1891,7 @@ model User {
   receivedFoodSafetyReports                    FoodSafetyReportForwarding[] @relation("food_safety_forwarding_recipient_user")
   updatedSchoolDeliveryInspectionRoles         SchoolDeliveryInspectionRole[] @relation("school_delivery_inspection_roles_updated_by__users")
   updatedSchoolSamplePolicies                  SchoolSamplePolicy[]         @relation("school_sample_policies_updated_by__users")
+  updatedSchoolProcessWindows                  SchoolProcessWindow[]        @relation("school_process_windows_updated_by__users")
   approvedSupplyRoundDishPlans                 SupplyRoundDishPlan[]        @relation("supply_round_dish_plans_approved_by__users")
   approvedCookingBatchRoundParts               CookingBatchRoundPart[]      @relation("cooking_batch_round_parts_approved_by__users")
   topUpConfirmedDeliveries                     Delivery[]                   @relation("deliveries_top_up_confirmed_by_user_id__users")
@@ -2502,6 +2509,21 @@ enum DryStockKind {
   @@schema("foodprint")
 }
 
+/// specs/school-time-windows: quy trình hằng ngày/tuần của trường có mốc thời gian để cảnh báo.
+enum SchoolProcess {
+  MENU_SUBMISSION
+  SUPPLY_REQUEST_BATCH_1
+  DELIVERY_RECEIPT_BATCH_1
+  MEAL_ATTENDANCE
+  SUPPLY_REQUEST_BATCH_2
+  DELIVERY_RECEIPT_BATCH_2
+  LUNCH
+  AFTERNOON_MEAL
+
+  @@map("school_process")
+  @@schema("foodprint")
+}
+
 enum IngredientLotStatus {
   AVAILABLE
   DEPLETED
@@ -3040,5 +3062,85 @@ model SupplyRoundLeftover {
   @@index([supplyRoundId], map: "idx_supply_round_leftovers_round")
   @@index([ingredientLotId], map: "idx_supply_round_leftovers_lot")
   @@map("supply_round_leftovers")
+  @@schema("foodprint")
+}
+
+/// specs/school-time-windows: mốc (giờ bắt đầu) của một quy trình do BGH cấu hình; chỉ dùng để cảnh báo, không chặn nghiệp vụ.
+/// LUNCH/AFTERNOON_MEAL nằm ở School.lunchTime/afternoonMealTime, không lưu ở đây. CHECK constraints are defined in the migration SQL.
+model SchoolProcessWindow {
+  id              String        @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  schoolId        String        @map("school_id") @db.Uuid
+  process         SchoolProcess
+  /// 1 = Thứ Hai … 7 = Chủ nhật; chỉ và bắt buộc với MENU_SUBMISSION (thuộc tuần liền trước tuần áp dụng).
+  dayOfWeek       Int?          @map("day_of_week") @db.SmallInt
+  /// Giờ Việt Nam của mốc (HH:mm).
+  timeOfDay       DateTime      @map("time_of_day") @db.Time(6)
+  updatedByUserId String        @map("updated_by_user_id") @db.Uuid
+  createdAt       DateTime      @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt       DateTime      @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+  school          School        @relation(fields: [schoolId], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  updatedByUser   User          @relation("school_process_windows_updated_by__users", fields: [updatedByUserId], references: [id], onDelete: Restrict, onUpdate: NoAction)
+
+  @@unique([schoolId, process], map: "uq_school_process_windows_school_process")
+  @@map("school_process_windows")
+  @@schema("foodprint")
+}
+
+/// specs/school-time-windows: cảnh báo "X phút trước mốc" theo quy trình, System Admin cấu hình (toàn hệ thống).
+/// CHECK constraints are defined in the migration SQL.
+model ProcessReminderRule {
+  id            String        @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  process       SchoolProcess
+  minutesBefore Int           @map("minutes_before")
+  isActive      Boolean       @default(true) @map("is_active")
+  createdAt     DateTime      @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt     DateTime      @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  @@unique([process, minutesBefore], map: "uq_process_reminder_rules_process_minutes")
+  @@map("process_reminder_rules")
+  @@schema("foodprint")
+}
+
+/// specs/school-time-windows: vai trò trường nhận cảnh báo theo quy trình; không có dòng nào thì dùng vai trò mặc định trong code.
+/// Không chứa hai quy trình nhận hàng (CHECK trong migration SQL).
+model ProcessReminderRole {
+  id        String        @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  process   SchoolProcess
+  roleCode  String        @map("role_code") @db.VarChar(60)
+  createdAt DateTime      @default(now()) @map("created_at") @db.Timestamptz(6)
+  role      Role          @relation("process_reminder_roles_role_code__roles", fields: [roleCode], references: [code], onDelete: Restrict, onUpdate: NoAction)
+
+  @@unique([process, roleCode], map: "uq_process_reminder_roles_process_role")
+  @@index([roleCode], map: "idx_process_reminder_roles_role_code")
+  @@map("process_reminder_roles")
+  @@schema("foodprint")
+}
+
+/// specs/school-time-windows: nhật ký chống gửi trùng cảnh báo theo giờ. minutes_before là số thường (không FK tới rule)
+/// để xoá rule không làm mất nhật ký. CHECK constraints are defined in the migration SQL.
+model ProcessReminderDispatch {
+  id             String        @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  schoolId       String        @map("school_id") @db.Uuid
+  process        SchoolProcess
+  /// Ngày (giờ Việt Nam) của mốc được cảnh báo.
+  occurrenceDate DateTime      @map("occurrence_date") @db.Date
+  minutesBefore  Int           @map("minutes_before")
+  createdAt      DateTime      @default(now()) @map("created_at") @db.Timestamptz(6)
+  school         School        @relation(fields: [schoolId], references: [id], onDelete: Restrict, onUpdate: NoAction)
+
+  @@unique([schoolId, process, occurrenceDate, minutesBefore], map: "uq_process_reminder_dispatches_occurrence")
+  @@map("process_reminder_dispatches")
+  @@schema("foodprint")
+}
+
+/// specs/school-time-windows: mỗi lô chỉ được cảnh báo sắp hết hạn một lần.
+model LotExpiryAlertDispatch {
+  id              String        @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  ingredientLotId String        @map("ingredient_lot_id") @db.Uuid
+  createdAt       DateTime      @default(now()) @map("created_at") @db.Timestamptz(6)
+  ingredientLot   IngredientLot @relation(fields: [ingredientLotId], references: [id], onDelete: Restrict, onUpdate: NoAction)
+
+  @@unique([ingredientLotId], map: "uq_lot_expiry_alert_dispatches_lot")
+  @@map("lot_expiry_alert_dispatches")
   @@schema("foodprint")
 }

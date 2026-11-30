@@ -58,6 +58,10 @@ import { createMenuReviewRouter } from "../modules/menu-review/menu-review.route
 import { createSchoolOverviewRouter } from "../modules/school-overview/school-overview.routes";
 import { createSupplierOnboardingRouter } from "../modules/supplier-onboarding/supplier-onboarding.routes";
 import { createSchoolAcademicYearRouter } from "../modules/school-academic-year/school-academic-year.routes";
+import {
+  createProcessReminderRouter,
+  createSchoolTimeWindowRouter,
+} from "../modules/school-time-window/school-time-window.routes";
 import { createSampleStorageRouter } from "../modules/sample-storage/sample-storage.routes";
 import { createDeliveryTraceRouter } from "../modules/delivery-trace/delivery-trace.routes";
 import { createMealTraceabilityRouter } from "../modules/meal-traceability/meal-traceability.routes";
@@ -129,6 +133,14 @@ export function createApiRouter(
   router.use(
     "/schools/me/academic-years",
     createSchoolAcademicYearRouter(undefined, authHandler),
+  );
+  router.use(
+    "/school-time-windows",
+    createSchoolTimeWindowRouter(undefined, authHandler),
+  );
+  router.use(
+    "/process-reminders",
+    createProcessReminderRouter(undefined, authHandler),
   );
   router.use("/ingredients", createIngredientRouter(undefined, authHandler));
   router.use("/menus", createMenuRouter(undefined, authHandler));

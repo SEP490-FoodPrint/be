@@ -36,6 +36,7 @@ import {
   supplierOrderSourceOptionScope,
 } from "../../utils/resource-access";
 import { createIntakeAccessService } from "../account-lifecycle/intake-access.service";
+import { DEFAULT_DRY_STOCK_MIN_SHELF_DAYS } from "../school-time-window/school-process";
 import {
   supplierOrderRepository,
   supplierTopUpRepository,
@@ -301,21 +302,20 @@ function lotDatesFingerprint(line: {
   };
 }
 
+interface LotDateLine {
+  name: string;
+  handlingType: string | null;
+  manufactureDate?: string | null;
+  expiryDate?: string | null;
+}
+
 /**
  * Ngày của lô khi NCC tạo chuyến giao: đồ lưu kho (DRY_STOCK) bắt buộc có ngày sản xuất và hạn dùng;
  * ngày sản xuất không được sau hôm nay (giờ VN). Đồ tươi không bắt buộc.
+ * Đồ lưu kho phải còn hạn ít nhất `dryStockMinShelfDays` ngày — ngưỡng của trường nhận hàng
+ * (specs/school-time-windows FR-011).
  */
-/** Đồ lưu kho phải còn hạn sử dụng ít nhất số ngày này khi NCC giao. */
-const DRY_MIN_SHELF_DAYS = 7;
-
-function assertLotDates(
-  lines: {
-    name: string;
-    handlingType: string | null;
-    manufactureDate?: string | null;
-    expiryDate?: string | null;
-  }[],
-) {
+function assertLotDates(lines: LotDateLine[], dryStockMinShelfDays: number) {
   const missing = lines
     .filter(
       (line) =>
@@ -359,7 +359,7 @@ function assertLotDates(
       `Đã hết hạn dùng: ${shortList([...new Set(expired)])}`,
     );
   const dryMinimumExpiry = new Date(
-    Date.parse(`${today}T00:00:00.000Z`) + DRY_MIN_SHELF_DAYS * 86400000,
+    Date.parse(`${today}T00:00:00.000Z`) + dryStockMinShelfDays * 86400000,
   )
     .toISOString()
     .slice(0, 10);
@@ -374,7 +374,7 @@ function assertLotDates(
   if (shortShelfLife.length)
     throw new HttpError(
       422,
-      `Hạn dùng phải còn ${DRY_MIN_SHELF_DAYS} ngày: ${shortList([...new Set(shortShelfLife)])}`,
+      `Hạn dùng phải còn ${dryStockMinShelfDays} ngày: ${shortList([...new Set(shortShelfLife)])}`,
     );
 }
 
@@ -724,18 +724,18 @@ export function createSupplierOrderService(
       }
     }
 
+    const lotLines = body.sources.map((allocation): LotDateLine => {
+      const requestItem = requestItemById.get(allocation.supplyRequestItemId)!;
+      return {
+        name: requestItem.IngredientEntry.Ingredient.name,
+        handlingType: requestItem.IngredientEntry.handlingType,
+        manufactureDate: allocation.manufactureDate,
+        expiryDate: allocation.expiryDate,
+      };
+    });
     assertLotDates(
-      body.sources.map((allocation) => {
-        const requestItem = requestItemById.get(
-          allocation.supplyRequestItemId,
-        )!;
-        return {
-          name: requestItem.IngredientEntry.Ingredient.name,
-          handlingType: requestItem.IngredientEntry.handlingType,
-          manufactureDate: allocation.manufactureDate,
-          expiryDate: allocation.expiryDate,
-        };
-      }),
+      lotLines,
+      await dryStockMinShelfDaysFor(tx, requestRow.schoolId, lotLines),
     );
     const facilityById = await resolveAndValidateSourceFacilities(
       tx,
@@ -817,6 +817,25 @@ export function createSupplierOrderService(
     return { ...mapSupplierOrderDetail(created, actor), created: true };
   }
 
+  /**
+   * Ngưỡng hạn dùng của trường nhận chuyến giao: `School.dryStockMinShelfDays`, chưa cấu hình thì mặc định.
+   * Chỉ đọc khi có lô đồ lưu kho ghi hạn dùng; `schoolId` là trường của đơn/chuyến đã qua kiểm quyền.
+   */
+  async function dryStockMinShelfDaysFor(
+    tx: Prisma.TransactionClient,
+    schoolId: string,
+    lines: readonly LotDateLine[],
+  ): Promise<number> {
+    const checksDryStockExpiry = lines.some(
+      (line) => line.handlingType === "DRY_STOCK" && line.expiryDate,
+    );
+    if (!checksDryStockExpiry) return DEFAULT_DRY_STOCK_MIN_SHELF_DAYS;
+    return (
+      (await repository.findSchoolDryStockMinShelfDays(tx, schoolId)) ??
+      DEFAULT_DRY_STOCK_MIN_SHELF_DAYS
+    );
+  }
+
   async function createStandalone(
     tx: Prisma.TransactionClient,
     principal: AuthPrincipal,
@@ -886,13 +905,16 @@ export function createSupplierOrderService(
     const handlingByIngredientId = new Map(
       activeEntries.map((entry) => [entry.ingredientId, entry.handlingType]),
     );
+    const lotLines = body.items.map((item): LotDateLine => ({
+      name: ingredientById.get(item.ingredientId)!.name,
+      handlingType: handlingByIngredientId.get(item.ingredientId) ?? null,
+      manufactureDate: item.manufactureDate,
+      expiryDate: item.expiryDate,
+    }));
+    // Trường nhận chuyến độc lập là schoolId đã qua guard SUPPLIER_CREATE_STANDALONE_DELIVERY.
     assertLotDates(
-      body.items.map((item) => ({
-        name: ingredientById.get(item.ingredientId)!.name,
-        handlingType: handlingByIngredientId.get(item.ingredientId) ?? null,
-        manufactureDate: item.manufactureDate,
-        expiryDate: item.expiryDate,
-      })),
+      lotLines,
+      await dryStockMinShelfDaysFor(tx, body.schoolId, lotLines),
     );
     const deliveryNo = await reserveNextDeliveryNo(tx);
 

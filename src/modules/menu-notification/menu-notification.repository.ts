@@ -108,13 +108,6 @@ export const menuNotificationRepository = {
       },
     });
   },
-  grades(db: MenuNotificationDb, schoolId: string) {
-    return db.schoolGrade.findMany({
-      where: { schoolId },
-      select: { id: true, name: true },
-      orderBy: { name: "asc" },
-    });
-  },
   weekMenus(db: MenuNotificationDb, schoolId: string, weekStartDate: Date) {
     return db.weeklyMenu.findMany({
       where: { schoolId, weekStartDate },

@@ -2,10 +2,7 @@ import { createHash } from "node:crypto";
 import { readEmailConfig } from "../../config/email";
 import { readPublicTraceOrigin } from "../../config/env";
 import { getPrisma } from "../../utils/database";
-import {
-  calculateAcademicWeekNumber,
-  getSchoolMonday,
-} from "../../utils/date-time";
+import { getSchoolMonday } from "../../utils/date-time";
 import { expandMenuHolidays } from "../../utils/menu-week";
 import {
   menuNotificationRepository as repository,
@@ -372,8 +369,10 @@ function isFullWeekHoliday(
 }
 
 /**
- * Nhắc thực đơn tuần tới vào Thứ Sáu–Chủ nhật (sau 8h ICT) cho dinh dưỡng và Ban Giám hiệu,
- * đồng thời nhắc hằng ngày (sau 8h ICT) nếu thực đơn chờ duyệt lâu hoặc đã vào tuần áp dụng.
+ * Nhắc Ban Giám hiệu duyệt thực đơn tuần tới đang chờ duyệt vào Thứ Sáu–Chủ nhật (sau 8h ICT), đồng thời
+ * nhắc hằng ngày (sau 8h ICT) nếu thực đơn chờ duyệt lâu hoặc đã vào tuần áp dụng. Không còn email nhắc
+ * dinh dưỡng tạo/hoàn thành thực đơn; việc đó do cảnh báo theo mốc `MENU_SUBMISSION` đảm nhận
+ * (specs/school-time-windows, FR-015).
  */
 export async function runMenuDeadlineReminders(
   now: Date = new Date(),
@@ -390,10 +389,6 @@ export async function runMenuDeadlineReminders(
   let sent = 0;
 
   if ([5, 6, 0].includes(weekday)) {
-    const deadline = addDays(nextMonday, -1);
-    const daysLeft = Math.round(
-      (deadline.getTime() - today.getTime()) / DAY_MS,
-    );
     const years = await repository.academicYears(
       db,
       nextMonday,
@@ -410,100 +405,23 @@ export async function runMenuDeadlineReminders(
         closedWeeks.add(weekKey);
         continue; // Cả tuần nghỉ: không cần thực đơn
       }
-      const [grades, menus, school] = await Promise.all([
-        repository.grades(db, year.schoolId),
+      const [menus, school] = await Promise.all([
         repository.weekMenus(db, year.schoolId, nextMonday),
         repository.school(db, year.schoolId),
       ]);
-      const covered = new Set(
-        menus.flatMap((menu) => menu.grades.map((row) => row.gradeId)),
-      );
-      const missing = menus.some((menu) => menu.isSchoolWide)
-        ? []
-        : grades
-            .filter((grade) => !covered.has(grade.id))
-            .map((grade) => grade.name);
-      const unfinished = menus
-        .filter(
-          (menu) =>
-            menu.status === "DRAFT" || menu.status === "REVISION_REQUIRED",
-        )
-        .map(
-          (menu) =>
-            `${menu.title || "Thực đơn"} (${menuScope(menu)}) – ${menu.status === "DRAFT" ? "bản nháp chưa gửi duyệt" : "cần chỉnh sửa theo BGH"}`,
-        );
-      const needCreate = menus.length === 0 || missing.length > 0;
       const pending = menus.filter(
         (menu) => menu.status === "PENDING_APPROVAL",
       );
-      if (pending.length) {
-        remindedBoardWeeks.add(weekKey);
-        sent += await queueBoardPendingReminder(db, {
-          schoolId: year.schoolId,
-          schoolName: school?.name || "",
-          weekStartDate: nextMonday,
-          pending,
-          today,
-          overdue: false,
-        });
-      }
-      if (!needCreate && !unfinished.length) continue;
-
-      const weekNumber = calculateAcademicWeekNumber(
-        nextMonday,
-        year.startDate,
-      );
-      const week = `${dmy(nextMonday)} – ${dmy(addDays(nextMonday, 4))}`;
-      const remaining =
-        daysLeft <= 0 ? "hôm nay là hạn chót" : `còn ${daysLeft} ngày`;
-      const recipients = await menuRecipients(db, year.schoolId);
-      const subject = needCreate
-        ? `[FoodPrint] Nhắc tạo thực đơn dinh dưỡng tuần ${weekNumber} (${remaining})`
-        : `[FoodPrint] Nhắc hoàn thành và gửi duyệt thực đơn tuần ${weekNumber} (${remaining})`;
-      const bullets = [
-        ...(menus.length === 0
-          ? ["Chưa có thực đơn nào cho tuần này"]
-          : missing.map((name) => `${name}: chưa tạo thực đơn`)),
-        ...unfinished,
-      ];
-      const link = appLink(
-        `/school/menu-planning/create?week=${isoDate(nextMonday)}&mode=${needCreate ? "create" : "complete"}`,
-      );
-      sent += await queueToEach(
-        recipients,
-        subject,
-        (fullName) => ({
-          title: subject,
-          preheader: `Thực đơn tuần ${week} cần tạo và gửi duyệt trước hết Chủ nhật ${dmy(deadline)}.`,
-          greeting: `Kính gửi ${fullName},`,
-          intro: [
-            needCreate
-              ? "Thực đơn của tuần tới chưa được tạo đầy đủ. Vui lòng tạo thực đơn và gửi Ban Giám hiệu duyệt trước hạn chót."
-              : "Thực đơn của tuần tới chưa được gửi duyệt. Vui lòng hoàn thành và gửi Ban Giám hiệu duyệt trước hạn chót.",
-          ],
-          fields: [
-            { label: "Tuần", value: `Tuần ${weekNumber} (${week})` },
-            { label: "Trường", value: school?.name || "" },
-            {
-              label: "Hạn chót",
-              value: `Hết Chủ nhật ${dmy(deadline)} (${remaining})`,
-            },
-          ],
-          bullets,
-          note: "Sau hạn chót, thực đơn tuần sẽ bị khoá chỉnh sửa trừ khi Ban Giám hiệu yêu cầu chỉnh sửa.",
-          ...(link
-            ? {
-                action: {
-                  label: needCreate ? "Tạo thực đơn" : "Hoàn thành thực đơn",
-                  url: link,
-                },
-              }
-            : {}),
-        }),
-        (email) =>
-          `menu-reminder/${year.schoolId}/${isoDate(nextMonday)}/nutrition/${isoDate(today)}/${email}`,
-        db,
-      );
+      if (!pending.length) continue;
+      remindedBoardWeeks.add(weekKey);
+      sent += await queueBoardPendingReminder(db, {
+        schoolId: year.schoolId,
+        schoolName: school?.name || "",
+        weekStartDate: nextMonday,
+        pending,
+        today,
+        overdue: false,
+      });
     }
   }
 

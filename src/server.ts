@@ -11,11 +11,17 @@ import { createApiRateLimiter } from "./middlewares/rate-limit.middleware";
 import { startEmailRuntime } from "./utils/email-runtime";
 import { startMenuReminderScheduler } from "./modules/menu-notification/menu-notification.service";
 import { startComplaintAutoCloseRuntime } from "./utils/complaint-auto-close";
+import { startProcessReminderRuntime } from "./modules/school-time-window/process-reminder.runtime";
+import { startLotExpiryAlertRuntime } from "./modules/warehouse/lot-expiry-alert";
 
 const PORT = Number(process.env.PORT || 5000);
 let emailRuntime: Awaited<ReturnType<typeof startEmailRuntime>> | undefined;
 let autoCloseRuntime:
   ReturnType<typeof startComplaintAutoCloseRuntime> | undefined;
+let processReminderRuntime:
+  ReturnType<typeof startProcessReminderRuntime> | undefined;
+let lotExpiryAlertRuntime:
+  ReturnType<typeof startLotExpiryAlertRuntime> | undefined;
 let stopMenuReminders: (() => void) | undefined;
 let stopAllocationDrafts: (() => Promise<void>) | undefined;
 let closing: Promise<void> | undefined;
@@ -27,6 +33,8 @@ const closeConnections = (): Promise<void> => {
       stopAllocationDrafts?.(),
       emailRuntime?.stop(),
       autoCloseRuntime?.stop(),
+      processReminderRuntime?.stop(),
+      lotExpiryAlertRuntime?.stop(),
     ]);
     const results = await Promise.allSettled([
       prisma.$disconnect(),
@@ -56,7 +64,10 @@ const startServer = async () => {
   emailRuntime = await startEmailRuntime(prisma);
   stopAllocationDrafts = startAllocationDraftRuntime(prisma);
   autoCloseRuntime = startComplaintAutoCloseRuntime(prisma);
-  // Nhắc tạo / hoàn thành thực đơn tuần tới (T6-CN) và nhắc thực đơn chờ duyệt lâu (hằng ngày sau 8h sáng)
+  // Cảnh báo trước mốc thời gian quy trình của trường và cảnh báo lô sắp hết hạn (specs/school-time-windows)
+  processReminderRuntime = startProcessReminderRuntime(prisma);
+  lotExpiryAlertRuntime = startLotExpiryAlertRuntime(prisma);
+  // Nhắc Ban Giám hiệu duyệt thực đơn tuần tới (T6-CN) và thực đơn chờ duyệt lâu (hằng ngày sau 8h sáng)
   stopMenuReminders = startMenuReminderScheduler();
 
   // 2. Khởi chạy HTTP Server
