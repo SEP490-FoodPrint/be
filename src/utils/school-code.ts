@@ -94,8 +94,9 @@ export function pickUniqueSchoolCode(
 type SchoolCodeReader = Pick<Prisma.TransactionClient, "school">;
 
 /**
- * Cấp mã trường duy nhất khi tạo trường mới:
- * ưu tiên `requestedCode` nếu hợp lệ (nếu chưa trùng), ngược lại tự sinh từ `schoolName`.
+ * Cấp mã trường khi tạo trường mới:
+ * - Nếu người dùng/hồ sơ chủ động truyền `requestedCode` thì giữ nguyên (để DB bắt trùng nếu có).
+ * - Nếu không truyền `requestedCode` thì tự sinh từ `schoolName` và tránh trùng bằng hậu tố tuần tự.
  */
 export async function resolveSchoolCodeForCreate(
   db: SchoolCodeReader,
@@ -104,8 +105,11 @@ export async function resolveSchoolCodeForCreate(
 ): Promise<string> {
   const requested =
     typeof requestedCode === "string" ? requestedCode.trim() : "";
-  const baseCode = requested || generateBaseSchoolCode(schoolName);
+  if (requested) {
+    return requested;
+  }
 
+  const baseCode = generateBaseSchoolCode(schoolName);
   const existing = await db.school.findMany({
     where: { code: { not: null } },
     select: { code: true },

@@ -3,6 +3,7 @@ import { test } from "node:test";
 import {
   generateBaseSchoolCode,
   pickUniqueSchoolCode,
+  resolveSchoolCodeForCreate,
 } from "../src/utils/school-code";
 
 void test("sinh mã trường chuẩn theo cấp học và tên tiếng Việt", () => {
@@ -41,5 +42,27 @@ void test("tránh trùng mã trường không phân biệt hoa/thường bằng 
   assert.equal(
     pickUniqueSchoolCode("thminhkhai-01", ["thminhkhai-01"]),
     "thminhkhai-02",
+  );
+});
+
+void test("giữ nguyên requestedCode khi người dùng nhập sẵn và chỉ tự sinh khi để trống", async () => {
+  const fakeDb = {
+    school: {
+      findMany: () =>
+        Promise.resolve([{ code: "thminhkhai" }, { code: "DUP-CODE" }]),
+    },
+  } as unknown as Parameters<typeof resolveSchoolCodeForCreate>[0];
+
+  assert.equal(
+    await resolveSchoolCodeForCreate(
+      fakeDb,
+      "Trường Tiểu học Minh Khai",
+      "  DUP-CODE  ",
+    ),
+    "DUP-CODE",
+  );
+  assert.equal(
+    await resolveSchoolCodeForCreate(fakeDb, "Trường Tiểu học Minh Khai", null),
+    "thminhkhai-01",
   );
 });
