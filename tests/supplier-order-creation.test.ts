@@ -1,6 +1,10 @@
 import express from "express";
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import {
+  SEALED_CODE,
+  SEALED_MESSAGE,
+} from "../src/modules/blockchain-proof/sealed-record";
 import { Prisma } from "../src/generated/prisma/client";
 import { ROLES } from "../src/constants/roles";
 import type { AuthPrincipal } from "../src/types/auth";
@@ -5643,7 +5647,7 @@ void test("US6 dispatch service handles continuation policy, all-state replay/40
           }),
           actor,
         ),
-      { statusCode: 409 },
+      { statusCode: 409, message: SEALED_MESSAGE, code: SEALED_CODE },
     );
     await assert.rejects(
       () =>
@@ -5655,7 +5659,7 @@ void test("US6 dispatch service handles continuation policy, all-state replay/40
           }),
           actor,
         ),
-      { statusCode: 409 },
+      { statusCode: 409, message: SEALED_MESSAGE, code: SEALED_CODE },
     );
 
     // Denied permission / org mismatch blocks replay too -> 403

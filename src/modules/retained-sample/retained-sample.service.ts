@@ -13,6 +13,7 @@ import {
   type ProofRef,
 } from "../blockchain-proof/blockchain-proof.service";
 import { HttpError } from "../../utils/http-error";
+import { sealedError } from "../blockchain-proof/sealed-record";
 import { listScopes } from "../../utils/resource-access";
 import type {
   FoodSampleInput,
@@ -154,7 +155,8 @@ export function createRetainedSampleService(
               +existing.sampledAt !== +input.sampledAt ||
               (existing.photoHash ?? null) !== (photo?.photoHash ?? null)
             ) {
-              throw new HttpError(409, "Mẻ đã có mẫu lưu.");
+              // Mẫu đã lưu là đã niêm phong (specs/sealed-record-lock).
+              throw sealedError();
             }
             return { ...mapSample(existing), created: false };
           }

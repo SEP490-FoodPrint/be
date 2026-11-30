@@ -6,6 +6,10 @@ import { convertQuantity } from "../../utils/quantity-conversion";
 import { directUseWasteRate, grossFromNet } from "../../utils/waste-rate";
 import { kitchenRepository } from "../kitchen/kitchen.repository";
 import {
+  assertNotSealed,
+  isCookingBatchSealed,
+} from "../blockchain-proof/sealed-record";
+import {
   readPlanningStock,
   reservedQuantities,
   reserveMealSeasonings,
@@ -285,6 +289,7 @@ export async function applyBatchSample(
   const batch = await tx.cookingBatch.findUniqueOrThrow({
     where: { id: batchId },
     select: {
+      status: true,
       batchCode: true,
       menuDayId: true,
       mealType: true,
@@ -337,6 +342,8 @@ export async function applyBatchSample(
       },
     },
   });
+  // Mẻ đã hoàn thành đã niêm phong: không cắt hay đổi lô mẫu nữa (specs/sealed-record-lock).
+  assertNotSealed(isCookingBatchSealed(batch.status));
   const shared = new Set(
     (
       await tx.menuMealSeasoning.findMany({

@@ -46,6 +46,8 @@ import {
   type NewVersion,
   type ProofKind,
   type ProofScope,
+  type SealProofRow,
+  type SealQuery,
   type VersionRow,
 } from "./blockchain-proof.repository";
 import type {
@@ -67,6 +69,7 @@ import type {
   BlockchainProofVersionResponseDTO,
   ProofLinkCheckDTO,
   RegistrationDocumentCheckDTO,
+  SealViewDTO,
 } from "./blockchain-proof.response.dto";
 
 type Tx = Prisma.TransactionClient;
@@ -188,6 +191,57 @@ export function explorerUrl(
   return networkName === "sepolia" && transactionHash
     ? `https://sepolia.etherscan.io/tx/${transactionHash}`
     : null;
+}
+
+/** Proof fields a seal view reads. */
+export type SealProof = Pick<
+  SealProofRow,
+  "transactionStatus" | "transactionHash" | "networkName" | "createdAt"
+>;
+
+/**
+ * Seal view of one record. A proof is created at the milestone, so having one also means sealed
+ * (for example a delivery cancelled while in transit).
+ */
+export function sealView(
+  sealedByStatus: boolean,
+  proof: SealProof | null | undefined,
+): SealViewDTO {
+  if (!proof)
+    return {
+      sealed: sealedByStatus,
+      sealedAt: null,
+      transactionStatus: null,
+      transactionHash: null,
+      explorerUrl: null,
+    };
+  return {
+    sealed: true,
+    sealedAt: proof.createdAt.toISOString(),
+    transactionStatus: proof.transactionStatus,
+    transactionHash: proof.transactionHash,
+    explorerUrl: explorerUrl(proof.networkName, proof.transactionHash),
+  };
+}
+
+/** Newest proof of each record, keyed by its id; rows arrive newest version first. */
+export type SealProofs = {
+  declarations: Map<string, SealProof>;
+  inspections: Map<string, SealProof>;
+  cookingBatches: Map<string, SealProof>;
+  samples: Map<string, SealProof>;
+  /** Keyed by meal allocation id: the newest distribution proof whose snapshot lists it. */
+  allocations: Map<string, SealProof>;
+};
+
+function allocationIdsOf(snapshot: unknown): string[] {
+  const list = (snapshot as { allocations?: unknown } | null)?.allocations;
+  if (!Array.isArray(list)) return [];
+  return list.flatMap((entry) => {
+    const id = (entry as { mealAllocationId?: unknown } | null)
+      ?.mealAllocationId;
+    return typeof id === "string" ? [id] : [];
+  });
 }
 
 /** Keep RPC URLs (which may carry API keys) out of stored errors. */
@@ -908,6 +962,45 @@ export function createBlockchainProofService(
       );
     },
     anchorVersion: (ref: ProofRef) => enqueue(() => anchorVersion(ref)),
+
+    /**
+     * Proofs behind the `seal` of detail views. The caller has already scope-checked every id
+     * and passes its own client when it reads inside a transaction.
+     */
+    async sealProofs(query: SealQuery, db?: Tx): Promise<SealProofs> {
+      const { records, distributions } = await repo.sealProofs(
+        db ?? (await connect()),
+        query,
+      );
+      const result: SealProofs = {
+        declarations: new Map(),
+        inspections: new Map(),
+        cookingBatches: new Map(),
+        samples: new Map(),
+        allocations: new Map(),
+      };
+      const keep = (
+        map: Map<string, SealProof>,
+        id: string | null,
+        row: SealProof,
+      ) => {
+        if (id && !map.has(id)) map.set(id, row);
+      };
+      for (const row of records) {
+        if (row.entityType === "DELIVERY_DECLARATION")
+          keep(result.declarations, row.deliveryId, row);
+        else if (row.entityType === "DELIVERY_INSPECTION")
+          keep(result.inspections, row.deliveryId, row);
+        else if (row.entityType === "COOKING_BATCH")
+          keep(result.cookingBatches, row.cookingBatchId, row);
+        else if (row.entityType === "RETAINED_SAMPLE")
+          keep(result.samples, row.retainedFoodSampleId, row);
+      }
+      for (const row of distributions)
+        for (const id of allocationIdsOf(row.snapshot))
+          keep(result.allocations, id, row);
+      return result;
+    },
 
     async listVersions(
       params: BlockchainProofRecordParamsDTO,
