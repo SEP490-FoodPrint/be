@@ -73,9 +73,10 @@ export function allergyDishDemand(
       id: row.ingredientId,
       name: row.ingredient.name,
     })) ?? [];
+  // Mẻ không tách theo khối: mẻ chung có thể gắn thực đơn của khối khác.
+  // data.batches đã giới hạn theo trường + ngày + bữa, nên chỉ cần khớp bữa và món.
   const batches = data.batches.filter(
     (batch) =>
-      batch.menuDayId === menu.id &&
       batch.mealType === demand.mealType &&
       batch.dishes.some((row) => row.dishId === dishId),
   );
