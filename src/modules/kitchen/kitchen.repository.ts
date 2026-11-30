@@ -297,7 +297,6 @@ export const kitchenRepository = {
       batch.dishId
         ? db.supplyRoundLeftover.findMany({
             where: {
-              menuDayId: batch.menuDayId,
               mealType: batch.mealType,
               dishId: batch.dishId,
               supplyRound: {
@@ -550,42 +549,76 @@ export const kitchenRepository = {
       },
     });
   },
-  /** Thực đơn đã duyệt của trường trong ngày, kèm món và các lô nấu/mẫu lưu của từng món. */
-  findDayProgress(client: Tx, schoolId: string, menuDate: Date) {
-    return client.menuDay.findMany({
-      where: {
-        menuDate,
-        approvalStatus: "APPROVED",
-        WeeklyMenu: { schoolId },
-      },
-      orderBy: [{ weeklyMenuId: "asc" }],
-      select: {
-        id: true,
-        WeeklyMenu: {
-          select: {
-            id: true,
-            isSchoolWide: true,
-            grades: {
-              select: { grade: { select: { id: true, name: true } } },
-            },
-          },
+  /** Thực đơn đã duyệt của trường trong ngày, kèm món và các lô nấu/mẫu lưu theo từng món trong ngày (không tách theo khối). */
+  async findDayProgress(client: Tx, schoolId: string, menuDate: Date) {
+    const [menuDays, dayBatches] = await Promise.all([
+      client.menuDay.findMany({
+        where: {
+          menuDate,
+          approvalStatus: "APPROVED",
+          WeeklyMenu: { schoolId },
         },
-        menuDayDishes: {
-          orderBy: [{ displayOrder: "asc" }, { dishId: "asc" }],
-          select: {
-            mealType: true,
-            dishId: true,
-            Dish: { select: { name: true } },
-            cookingBatchDishes: {
-              select: {
-                CookingBatch: { select: { status: true } },
-                retainedFoodSamples: { select: { id: true } },
+        orderBy: [{ weeklyMenuId: "asc" }],
+        select: {
+          id: true,
+          WeeklyMenu: {
+            select: {
+              id: true,
+              isSchoolWide: true,
+              grades: {
+                select: { grade: { select: { id: true, name: true } } },
               },
             },
           },
+          menuDayDishes: {
+            orderBy: [{ displayOrder: "asc" }, { dishId: "asc" }],
+            select: {
+              mealType: true,
+              dishId: true,
+              Dish: { select: { name: true } },
+            },
+          },
         },
-      },
-    });
+      }),
+      client.cookingBatchDish.findMany({
+        where: {
+          CookingBatch: {
+            status: { not: "CANCELLED" },
+            MenuDay: { menuDate, WeeklyMenu: { schoolId } },
+          },
+        },
+        select: {
+          mealType: true,
+          dishId: true,
+          CookingBatch: { select: { status: true } },
+          retainedFoodSamples: { select: { id: true } },
+        },
+      }),
+    ]);
+    const batchesByKey = new Map<
+      string,
+      {
+        CookingBatch: { status: string };
+        retainedFoodSamples: { id: string }[];
+      }[]
+    >();
+    for (const row of dayBatches) {
+      const key = `${row.mealType}:${row.dishId}`;
+      const list = batchesByKey.get(key) ?? [];
+      list.push({
+        CookingBatch: row.CookingBatch,
+        retainedFoodSamples: row.retainedFoodSamples,
+      });
+      batchesByKey.set(key, list);
+    }
+    return menuDays.map((day) => ({
+      ...day,
+      menuDayDishes: day.menuDayDishes.map((dish) => ({
+        ...dish,
+        cookingBatchDishes:
+          batchesByKey.get(`${dish.mealType}:${dish.dishId}`) ?? [],
+      })),
+    }));
   },
   findSchoolContext(client: Tx, schoolId: string) {
     return client.school.findFirst({

@@ -63,8 +63,8 @@ function mealKey(occurrence: RoundOccurrence): RoundMeal {
   return { menuDayId: occurrence.menuDayId, mealType: occurrence.mealType };
 }
 
-const consumerKey = (meal: RoundMeal, dishId: string) =>
-  `${meal.menuDayId}|${meal.mealType}|${dishId}`;
+const consumerKey = (mealType: RoundMeal["mealType"], dishId: string) =>
+  `${mealType}|${dishId}`;
 
 interface DemandContext {
   gradePortions: { gradeId: string; portions: number }[];
@@ -183,10 +183,20 @@ async function demandContext(
       : null;
   const round1Supply = new Map<string, { quantity: D; unit: string }[]>();
   for (const row of round1 ? await samples.round1Supply(tx, round1.id) : []) {
-    const id = `${row.menuDayId}|${row.mealType}|${row.dishId}|${row.ingredientEntryId}`;
+    const id = `${row.mealType}|${row.dishId}|${row.ingredientEntryId}`;
     round1Supply.set(id, [...(round1Supply.get(id) ?? []), row]);
   }
   const demands = new Map<string, Map<string, D>>();
+  const aggregatedNeeds = new Map<
+    string,
+    {
+      entryId: string;
+      key: string;
+      totalNeed: D;
+      totalRound1Need: D;
+      unit: string;
+    }
+  >();
   const meals = new Map<string, RoundMeal>();
   for (const occurrence of occurrences) {
     const meal = mealKey(occurrence);
@@ -215,27 +225,45 @@ async function demandContext(
     );
     for (const dish of menu.menuDayDishes) {
       if (!roundDishes.has(dish.dishId)) continue;
+      const key = consumerKey(meal.mealType, dish.dishId);
       for (const line of roundDishRecipeLines(dish)) {
         if (shared.has(line.ingredientEntryId)) continue;
-        const consumers =
-          demands.get(line.ingredientEntryId) ?? new Map<string, D>();
-        const key = consumerKey(meal, dish.dishId);
-        const deficit = round1
-          ? round1Deficit(
-              line.quantityPerPortion.mul(round1Portions),
-              round1Supply.get(`${key}|${line.ingredientEntryId}`) ?? [],
-              line.unit,
-            )
+        const aggKey = `${line.ingredientEntryId}|${key}`;
+        const prev = aggregatedNeeds.get(aggKey);
+        const addedNeed = line.quantityPerPortion.mul(portions);
+        const addedR1Need = round1
+          ? line.quantityPerPortion.mul(round1Portions)
           : new Decimal(0);
-        consumers.set(
-          key,
-          (consumers.get(key) ?? new Decimal(0)).add(
-            line.quantityPerPortion.mul(portions).add(deficit),
-          ),
-        );
-        demands.set(line.ingredientEntryId, consumers);
+        if (!prev) {
+          aggregatedNeeds.set(aggKey, {
+            entryId: line.ingredientEntryId,
+            key,
+            totalNeed: addedNeed,
+            totalRound1Need: addedR1Need,
+            unit: line.unit,
+          });
+        } else {
+          prev.totalNeed = prev.totalNeed.add(
+            convertQuantity(addedNeed, line.unit, prev.unit),
+          );
+          prev.totalRound1Need = prev.totalRound1Need.add(
+            convertQuantity(addedR1Need, line.unit, prev.unit),
+          );
+        }
       }
     }
+  }
+  for (const item of aggregatedNeeds.values()) {
+    const consumers = demands.get(item.entryId) ?? new Map<string, D>();
+    const deficit = round1
+      ? round1Deficit(
+          item.totalRound1Need,
+          round1Supply.get(`${item.key}|${item.entryId}`) ?? [],
+          item.unit,
+        )
+      : new Decimal(0);
+    consumers.set(item.key, item.totalNeed.add(deficit));
+    demands.set(item.entryId, consumers);
   }
   return { ...context, demands };
 }
@@ -696,22 +724,62 @@ async function extendMealSeasonings(
   });
 }
 
+interface MealParticipant {
+  meal: RoundMeal;
+  portions: number;
+  round1Portions: number;
+  menu: PlanMenu;
+  fallback: {
+    ingredientId: string;
+    quantityPerPortion: string;
+    unit: string;
+  }[];
+}
+
 interface MealPlan {
   meal: RoundMeal;
   dishId: string;
   dishName: string;
   portions: number;
   menu: PlanMenu;
+  participants: MealParticipant[];
   recipe: ReturnType<typeof roundDishRecipeLines>;
   lines: SampleLine[];
   standard: D;
   unit: string;
   ratio: ReturnType<typeof sampleRatio>;
+  profiles: {
+    gradeId: string;
+    lines: {
+      ingredientId: string;
+      quantityPerPortion: string;
+      unit: string;
+    }[];
+  }[];
   fallback: {
     ingredientId: string;
     quantityPerPortion: string;
     unit: string;
   }[];
+}
+
+function groupOccurrencesByMealDish(occurrences: readonly RoundOccurrence[]) {
+  const groups = new Map<
+    string,
+    { meal: RoundMeal; occurrence: RoundOccurrence }[]
+  >();
+  for (const occurrence of occurrences) {
+    const meal = mealKey(occurrence);
+    const key = consumerKey(meal.mealType, occurrence.dishId);
+    const list = groups.get(key) ?? [];
+    if (!list.some((item) => item.meal.menuDayId === meal.menuDayId)) {
+      list.push({ meal, occurrence });
+    }
+    groups.set(key, list);
+  }
+  return [...groups.values()].map((group) =>
+    group.sort((a, b) => a.meal.menuDayId.localeCompare(b.meal.menuDayId)),
+  );
 }
 
 /** The caller holds the round advisory lock. */
@@ -740,110 +808,197 @@ export async function planRoundDish(
     phase === "ROUND1_NO_FRESH",
   );
   const policy = await organizationRepository.findSamplePolicy(schoolId, tx);
+  const round1Context =
+    round.batchNo === 2
+      ? { gradePortions: context.gradePortions, actualByMeal: null }
+      : null;
+  const groupedOccurrences = groupOccurrencesByMealDish(occurrences);
   const plans: MealPlan[] = [];
-  for (const [index, meal] of meals.entries()) {
-    const occurrence = occurrences[index];
-    if (
-      !(meal.mealType === "LUNCH" ? school.lunchTime : school.afternoonMealTime)
-    )
+  for (const group of groupedOccurrences) {
+    const representative = group[0];
+    const mealType = representative.meal.mealType;
+    const dishOccurrence = representative.occurrence;
+    if (!(mealType === "LUNCH" ? school.lunchTime : school.afternoonMealTime))
       throw new HttpError(409, "Chưa có giờ phục vụ. Liên hệ BGH.");
-    const menu = await kitchenRepository.findPlanMeal(
-      tx,
-      meal.menuDayId,
-      meal.mealType,
-      schoolId,
-    );
-    const dish = menu?.menuDayDishes.find(
-      ({ dishId }) => dishId === occurrence.dishId,
-    );
-    if (
-      !menu ||
-      !dish ||
-      menu.approvalStatus !== "APPROVED" ||
-      dish.Dish.status !== "ACTIVE"
-    )
-      throw new HttpError(409, "Món không còn trong thực đơn đã duyệt");
-    const portions = mealPortions(round.batchNo, menu, context, meal.mealType);
-    if (!portions) continue;
-    if (round.batchNo === 1) {
-      const previous = await kitchenRepository.listMealBatches(tx, meal);
+    const participants: MealParticipant[] = [];
+    for (const { meal, occurrence } of group) {
+      const menu = await kitchenRepository.findPlanMeal(
+        tx,
+        meal.menuDayId,
+        meal.mealType,
+        schoolId,
+      );
+      const dish = menu?.menuDayDishes.find(
+        ({ dishId }) => dishId === occurrence.dishId,
+      );
       if (
-        previous.some(
-          (batch) =>
-            batch.status !== "CANCELLED" &&
-            batch.dishes.some(({ dishId }) => dishId === occurrence.dishId),
+        !menu ||
+        !dish ||
+        menu.approvalStatus !== "APPROVED" ||
+        dish.Dish.status !== "ACTIVE"
+      )
+        throw new HttpError(409, "Món không còn trong thực đơn đã duyệt");
+      const allLines = roundDishRecipeLines(dish);
+      if (!allLines.length)
+        throw new HttpError(
+          409,
+          "Thiếu định mức chính thức của món trong thực đơn",
+        );
+      if (
+        await kitchenRepository.hasRecipeAllergy(
+          tx,
+          deliveryDate,
+          meal.mealType,
+          schoolId,
+          allLines.map((line) => line.ingredientEntryId),
+          meal.menuDayId,
         )
       )
+        throw new HttpError(
+          409,
+          "Món có chất gây dị ứng. Cần thay món hoặc lập suất riêng.",
+        );
+      const portions = mealPortions(
+        round.batchNo,
+        menu,
+        context,
+        meal.mealType,
+      );
+      const round1Portions = round1Context
+        ? mealPortions(1, menu, round1Context, meal.mealType)
+        : 0;
+      participants.push({
+        meal,
+        portions,
+        round1Portions,
+        menu,
+        fallback: dish.ingredients.map((line) => ({
+          ingredientId: line.ingredientId,
+          quantityPerPortion: line.quantityPerPortion.toString(),
+          unit: line.unit,
+        })),
+      });
+    }
+    const totalPortions = participants.reduce((sum, p) => sum + p.portions, 0);
+    if (!totalPortions) continue;
+    if (round.batchNo === 1) {
+      const existingBatch = await tx.cookingBatch.findFirst({
+        where: {
+          mealType,
+          status: { not: "CANCELLED" },
+          MenuDay: { schoolId, menuDate: deliveryDate },
+          dishes: { some: { dishId: dishOccurrence.dishId } },
+        },
+        select: { id: true },
+      });
+      if (existingBatch)
         throw new HttpError(
           409,
           "Món đã có mẻ trong bữa ăn; cần đối chiếu trước khi lập mẻ theo đợt",
         );
     }
-    const shared = new Set(
-      menu.mealSeasonings.map(({ ingredientEntryId }) => ingredientEntryId),
+    const repParticipant = participants[0];
+    const repMenu = repParticipant.menu;
+    const repDish = repMenu.menuDayDishes.find(
+      ({ dishId }) => dishId === dishOccurrence.dishId,
+    )!;
+    const repShared = new Set(
+      repMenu.mealSeasonings.map(({ ingredientEntryId }) => ingredientEntryId),
     );
-    const allLines = roundDishRecipeLines(dish);
-    if (!allLines.length)
-      throw new HttpError(
-        409,
-        "Thiếu định mức chính thức của món trong thực đơn",
+    const repAllLines = roundDishRecipeLines(repDish);
+    // Khi nhiều thực đơn khối dùng chung 1 món trong bữa, gom nhu cầu sống chính xác theo từng khối.
+    const positiveParticipants = participants.filter((p) => p.portions > 0);
+    const activeParticipants = positiveParticipants.length
+      ? positiveParticipants
+      : [repParticipant];
+    const effectiveLines = repAllLines.map((repLine) => {
+      const participantLines = activeParticipants.flatMap((p) => {
+        const d = p.menu.menuDayDishes.find(
+          (row) => row.dishId === dishOccurrence.dishId,
+        );
+        const matched = d
+          ? roundDishRecipeLines(d).find(
+              (l) => l.ingredientEntryId === repLine.ingredientEntryId,
+            )
+          : undefined;
+        return matched ? [{ portions: p.portions, line: matched }] : [];
+      });
+      const allEqual =
+        participantLines.length === activeParticipants.length &&
+        participantLines.every(({ line }) =>
+          convertQuantity(line.quantityPerPortion, line.unit, repLine.unit).eq(
+            repLine.quantityPerPortion,
+          ),
+        );
+      if (allEqual || participantLines.length === 0) return repLine;
+      const totalRawNeed = participantLines.reduce(
+        (sum, { portions, line }) =>
+          sum.add(
+            convertQuantity(
+              line.quantityPerPortion,
+              line.unit,
+              repLine.unit,
+            ).mul(portions),
+          ),
+        new Decimal(0),
       );
-    if (
-      await kitchenRepository.hasRecipeAllergy(
-        tx,
-        deliveryDate,
-        meal.mealType,
-        schoolId,
-        allLines.map((line) => line.ingredientEntryId),
-        meal.menuDayId,
-      )
-    )
-      throw new HttpError(
-        409,
-        "Món có chất gây dị ứng. Cần thay món hoặc lập suất riêng.",
-      );
-    const recipe = allLines.filter(
-      (line) => !shared.has(line.ingredientEntryId),
-    );
-    const standardLines = occurrence.Dish.dishIngredientEntries.map((line) => {
-      if (line.IngredientEntry.schoolId !== schoolId)
-        throw new HttpError(409, "Nguyên liệu món không thuộc trường");
       return {
-        ingredientEntryId: line.ingredientEntryId,
-        ingredientName: line.IngredientEntry.Ingredient.name,
-        ingredientRole: line.ingredientRole,
-        requiredQuantity: line.requiredQuantity,
-        unit: line.unit,
-        handlingType: line.IngredientEntry.handlingType,
-        wasteRate: line.IngredientEntry.wasteRate,
+        ...repLine,
+        quantityPerPortion: totalRawNeed.div(totalPortions),
       };
     });
+    const recipe = effectiveLines.filter(
+      (line) => !repShared.has(line.ingredientEntryId),
+    );
+    const standardLines = dishOccurrence.Dish.dishIngredientEntries.map(
+      (line) => {
+        if (line.IngredientEntry.schoolId !== schoolId)
+          throw new HttpError(409, "Nguyên liệu món không thuộc trường");
+        return {
+          ingredientEntryId: line.ingredientEntryId,
+          ingredientName: line.IngredientEntry.Ingredient.name,
+          ingredientRole: line.ingredientRole,
+          requiredQuantity: line.requiredQuantity,
+          unit: line.unit,
+          handlingType: line.IngredientEntry.handlingType,
+          wasteRate: line.IngredientEntry.wasteRate,
+        };
+      },
+    );
     if (!standardLines.length)
       throw new HttpError(409, "Món chưa có công thức.");
-    const standard = occurrence.Dish.standardQuantity;
+    const standard = dishOccurrence.Dish.standardQuantity;
     const { amount, unit } = sampleAmountFor(
-      occurrence.Dish.standardUnit,
+      dishOccurrence.Dish.standardUnit,
       policy,
     );
     const ratio = sampleRatio(standard, amount, standardLines);
+    const profiles = [
+      ...new Map(
+        participants.flatMap((p) =>
+          (p.menu.WeeklyMenu?.grades ?? []).map(({ gradeId }) => [
+            gradeId,
+            { gradeId, lines: p.fallback },
+          ]),
+        ),
+      ).values(),
+    ];
     plans.push({
-      meal,
-      dishId: dish.dishId,
-      dishName: occurrence.Dish.name,
-      portions,
-      menu,
-      recipe: recipe.length ? recipe : allLines,
+      meal: representative.meal,
+      dishId: dishOccurrence.dishId,
+      dishName: dishOccurrence.Dish.name,
+      portions: totalPortions,
+      menu: repMenu,
+      participants,
+      recipe: recipe.length ? recipe : effectiveLines,
       lines: sampleLines(standardLines, ratio.ratio).filter(
-        (line) => !shared.has(line.ingredientEntryId),
+        (line) => !repShared.has(line.ingredientEntryId),
       ),
       standard,
       unit,
       ratio,
-      fallback: dish.ingredients.map((line) => ({
-        ingredientId: line.ingredientId,
-        quantityPerPortion: line.quantityPerPortion.toString(),
-        unit: line.unit,
-      })),
+      profiles,
+      fallback: repParticipant.fallback,
     });
   }
   if (!plans.length)
@@ -874,34 +1029,35 @@ export async function planRoundDish(
     (phase === "ROUND1" && mode === "SEPARATE_BY_LOT") ||
     phase === "ROUND2_SEPARATE";
 
-  const round1Context =
-    round.batchNo === 2
-      ? { gradePortions: context.gradePortions, actualByMeal: null }
-      : null;
   for (const plan of plans) {
-    const key = consumerKey(plan.meal, plan.dishId);
-    // Gia vị dùng chung giữ theo tổng suất của bữa.
+    const key = consumerKey(plan.meal.mealType, plan.dishId);
+    // Gia vị dùng chung giữ theo tổng suất của từng thực đơn tham gia.
     // Các món cùng bữa dùng chung lượng gia vị đã giữ (có thể đã cắt mẫu): chỉ giữ lần đầu.
-    if (round.batchNo === 1) {
-      if (!(await repository.seasoningLots(tx, plan.meal)).length)
-        await reserveMealSeasonings(
+    for (const participant of plan.participants) {
+      if (round.batchNo === 1) {
+        if (
+          participant.portions > 0 &&
+          !(await repository.seasoningLots(tx, participant.meal)).length
+        )
+          await reserveMealSeasonings(
+            tx,
+            participant.meal,
+            schoolId,
+            deliveryDate,
+            participant.portions,
+            mode,
+          );
+      } else {
+        await extendMealSeasonings(
           tx,
-          plan.meal,
+          participant.meal,
           schoolId,
           deliveryDate,
-          plan.portions,
+          participant.round1Portions + participant.portions,
           mode,
         );
-    } else
-      await extendMealSeasonings(
-        tx,
-        plan.meal,
-        schoolId,
-        deliveryDate,
-        mealPortions(1, plan.menu, round1Context!, plan.meal.mealType) +
-          plan.portions,
-        mode,
-      );
+      }
+    }
 
     const leftovers =
       round1 && round.batchNo === 2
@@ -1049,7 +1205,11 @@ export async function planRoundDish(
     if (round.batchNo === 2) {
       const r1Rows = await repository.round1BatchesForMealDish(
         tx,
-        plan.meal,
+        {
+          schoolId,
+          deliveryDate,
+          mealType: plan.meal.mealType,
+        },
         plan.dishId,
       );
       const keyOf = (
@@ -1196,9 +1356,7 @@ export async function planRoundDish(
               standardQuantitySnapshot: plan.standard,
               allocationRecipeSnapshot: {
                 version: 1,
-                profiles: (plan.menu.WeeklyMenu?.grades ?? []).map(
-                  ({ gradeId }) => ({ gradeId, lines: plan.fallback }),
-                ),
+                profiles: plan.profiles,
                 fallback: plan.fallback,
               },
             },

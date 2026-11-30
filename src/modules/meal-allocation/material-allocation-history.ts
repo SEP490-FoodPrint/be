@@ -163,7 +163,6 @@ export function projectMaterialHistory(
         const batch = data.batches.find(
           (b) =>
             b.id === row.cookingBatchId &&
-            b.menuDayId === menu.id &&
             b.mealType === demand.mealType &&
             b.dishes.some((d) => d.dishId === row.dishId),
         );

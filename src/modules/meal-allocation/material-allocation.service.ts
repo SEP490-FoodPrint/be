@@ -369,62 +369,60 @@ export function buildMaterialPlan(
     );
     for (const { dish, portions } of dishDemands) {
       if (portions <= 0) continue;
-      const recipes = batches
-        .filter((b) => b.menuDayId === menus[0].id)
-        .flatMap((batch) => {
-          const batchDish = batch.dishes.find((d) => d.dishId === dish.dishId);
-          if (!batchDish) return [];
-          const parsed = snapshot.safeParse(batchDish.allocationRecipeSnapshot);
-          const fallback =
-            batch.MenuDay?.menuDayDishes
-              .find((menuDish) => menuDish.dishId === dish.dishId)
-              ?.ingredients.map((ingredient) => ({
-                ingredientId: ingredient.ingredientId,
-                quantityPerPortion: ingredient.quantityPerPortion.toString(),
-                unit: ingredient.unit,
-              })) ?? [];
-          const gradeLines =
-            menus[0].WeeklyMenu?.isSchoolWide !== false &&
-            batchDish.Dish &&
-            demand.Class.gradeId
-              ? gradeDishLines(
-                  batchDish.Dish,
-                  demand.Class.gradeId,
-                  batchDish.Dish.dishIngredientEntries,
-                )?.map((recipeLine) => ({
-                  ingredientId: recipeLine.IngredientEntry.ingredientId,
-                  quantityPerPortion: recipeLine.requiredQuantity.toString(),
-                  unit: recipeLine.unit,
-                }))
-              : undefined;
-          const recipeLines = parsed.success
-            ? (parsed.data.profiles.find(
-                (profile) => profile.gradeId === demand.Class.gradeId,
-              )?.lines ?? parsed.data.fallback)
-            : gradeLines?.length
-              ? gradeLines
-              : fallback;
-          // Older round snapshots include shared seasonings held outside the batch.
-          const lines =
-            batch.supplyBatchNo == null
-              ? recipeLines
-              : recipeLines.filter(
-                  ({ ingredientId }) =>
-                    !sharedSeasoningIds.has(ingredientId) ||
-                    sources.some(
-                      (source) =>
-                        source.batchId === batch.id &&
-                        source.dishId === dish.dishId &&
-                        source.ingredientId === ingredientId,
-                    ),
-                );
-          if (!lines.length || !z.array(line).min(1).safeParse(lines).success)
-            throw new HttpError(
-              409,
-              "Chưa có định lượng nguyên liệu hợp lệ cho món và khối",
-            );
-          return [{ batchId: batch.id, lines }];
-        });
+      const recipes = batches.flatMap((batch) => {
+        const batchDish = batch.dishes.find((d) => d.dishId === dish.dishId);
+        if (!batchDish) return [];
+        const parsed = snapshot.safeParse(batchDish.allocationRecipeSnapshot);
+        const fallback =
+          batch.MenuDay?.menuDayDishes
+            .find((menuDish) => menuDish.dishId === dish.dishId)
+            ?.ingredients.map((ingredient) => ({
+              ingredientId: ingredient.ingredientId,
+              quantityPerPortion: ingredient.quantityPerPortion.toString(),
+              unit: ingredient.unit,
+            })) ?? [];
+        const gradeLines =
+          menus[0].WeeklyMenu?.isSchoolWide !== false &&
+          batchDish.Dish &&
+          demand.Class.gradeId
+            ? gradeDishLines(
+                batchDish.Dish,
+                demand.Class.gradeId,
+                batchDish.Dish.dishIngredientEntries,
+              )?.map((recipeLine) => ({
+                ingredientId: recipeLine.IngredientEntry.ingredientId,
+                quantityPerPortion: recipeLine.requiredQuantity.toString(),
+                unit: recipeLine.unit,
+              }))
+            : undefined;
+        const recipeLines = parsed.success
+          ? (parsed.data.profiles.find(
+              (profile) => profile.gradeId === demand.Class.gradeId,
+            )?.lines ?? parsed.data.fallback)
+          : gradeLines?.length
+            ? gradeLines
+            : fallback;
+        // Older round snapshots include shared seasonings held outside the batch.
+        const lines =
+          batch.supplyBatchNo == null
+            ? recipeLines
+            : recipeLines.filter(
+                ({ ingredientId }) =>
+                  !sharedSeasoningIds.has(ingredientId) ||
+                  sources.some(
+                    (source) =>
+                      source.batchId === batch.id &&
+                      source.dishId === dish.dishId &&
+                      source.ingredientId === ingredientId,
+                  ),
+              );
+        if (!lines.length || !z.array(line).min(1).safeParse(lines).success)
+          throw new HttpError(
+            409,
+            "Chưa có định lượng nguyên liệu hợp lệ cho món và khối",
+          );
+        return [{ batchId: batch.id, lines }];
+      });
       const standards = recipes.map((recipe) =>
         JSON.stringify(
           recipe.lines

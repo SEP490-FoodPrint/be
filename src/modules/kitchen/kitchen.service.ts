@@ -721,6 +721,84 @@ export async function readMealPortionDemand(
  * của chính lô đó; món khác của bữa chưa lập lô không chặn. Với mỗi món được đối chiếu, tổng suất
  * của mọi lô của món đó phải bằng số suất các lớp đã chốt.
  */
+async function readSharedDishDemandAndBatches(
+  tx: StockTx,
+  meal: Meal,
+  schoolId: string,
+  menuDate: Date,
+  scopeDishIds: string[],
+) {
+  const menuIds =
+    scopeDishIds.length > 0 && typeof tx.menuDay?.findMany === "function"
+      ? (
+          await tx.menuDay.findMany({
+            where: {
+              menuDate,
+              approvalStatus: "APPROVED",
+              WeeklyMenu: { schoolId },
+              menuDayDishes: {
+                some: {
+                  mealType: meal.mealType,
+                  dishId: { in: scopeDishIds },
+                },
+              },
+            },
+            select: { id: true },
+          })
+        ).map((row) => row.id)
+      : [];
+  const participatingIds = [...new Set([meal.menuDayId, ...menuIds])];
+  if (participatingIds.length <= 1) {
+    const demand = await readMealPortionDemand(tx, meal, schoolId, menuDate);
+    const batches = await repository.findMealDishPlans(tx, mealKey(meal));
+    return {
+      totalPortions: demand.totalPortions,
+      dishPortions: demand.dishPortions,
+      batches,
+    };
+  }
+  const perMenuDemands = await Promise.all(
+    participatingIds.map((menuDayId) =>
+      readMealPortionDemand(
+        tx,
+        { menuDayId, mealType: meal.mealType },
+        schoolId,
+        menuDate,
+      ),
+    ),
+  );
+  const dishPortions = new Map<string, number>();
+  const seenDailyIds = new Set<string>();
+  let totalPortions = 0;
+  for (const d of perMenuDemands) {
+    for (const row of d.daily) {
+      if (!seenDailyIds.has(row.id)) {
+        seenDailyIds.add(row.id);
+        totalPortions += row.totalPortions;
+      }
+    }
+    for (const [dishId, count] of d.dishPortions) {
+      dishPortions.set(dishId, (dishPortions.get(dishId) ?? 0) + count);
+    }
+  }
+  const batches = await tx.cookingBatchDish.findMany({
+    where: {
+      mealType: meal.mealType,
+      dishId: { in: scopeDishIds },
+      CookingBatch: {
+        status: { not: "CANCELLED" },
+        MenuDay: { menuDate, WeeklyMenu: { schoolId } },
+      },
+    },
+    select: {
+      dishId: true,
+      plannedPortions: true,
+      CookingBatch: { select: { status: true } },
+    },
+  });
+  return { totalPortions, dishPortions, batches };
+}
+
 export async function assertMealPortions(
   tx: StockTx,
   meal: Meal,
@@ -733,22 +811,43 @@ export async function assertMealPortions(
     where: { id: meal.menuDayId },
     select: { menuDate: true },
   });
-  const demand = await readMealPortionDemand(tx, meal, schoolId, day.menuDate);
-  const portions = demand.totalPortions;
-  const batches = await repository.findMealDishPlans(tx, mealKey(meal));
-  const scopeDishIds = batchId
-    ? (
-        await tx.cookingBatchDish.findMany({
-          where: { cookingBatchId: batchId },
-          select: { dishId: true },
-        })
-      ).map((row) => row.dishId)
-    : [
-        ...new Set([
-          ...batches.map((batch) => batch.dishId),
-          ...demand.dishPortions.keys(),
-        ]),
-      ];
+  let scopeDishIds: string[];
+  if (batchId) {
+    scopeDishIds = (
+      await tx.cookingBatchDish.findMany({
+        where: { cookingBatchId: batchId },
+        select: { dishId: true },
+      })
+    ).map((row) => row.dishId);
+  } else {
+    const initialDemand = await readMealPortionDemand(
+      tx,
+      meal,
+      schoolId,
+      day.menuDate,
+    );
+    const initialBatches = await repository.findMealDishPlans(
+      tx,
+      mealKey(meal),
+    );
+    scopeDishIds = [
+      ...new Set([
+        ...initialBatches.map((batch) => batch.dishId),
+        ...initialDemand.dishPortions.keys(),
+      ]),
+    ];
+  }
+  const {
+    totalPortions: portions,
+    dishPortions,
+    batches,
+  } = await readSharedDishDemandAndBatches(
+    tx,
+    meal,
+    schoolId,
+    day.menuDate,
+    scopeDishIds,
+  );
   const scoped = batches.filter((batch) => scopeDishIds.includes(batch.dishId));
   if (
     (!allowSurplus && portions <= 0) ||
@@ -759,7 +858,7 @@ export async function assertMealPortions(
     const planned = scoped
       .filter((batch) => batch.dishId === dishId)
       .reduce((sum, batch) => addPortion(sum, batch.plannedPortions), 0);
-    const finalized = demand.dishPortions.get(dishId) ?? 0;
+    const finalized = dishPortions.get(dishId) ?? 0;
     if (allowSurplus ? planned < finalized : planned !== finalized) {
       const dish = await tx.dish.findUnique({
         where: { id: dishId },
@@ -1035,7 +1134,14 @@ export async function consumeMealSeasonings(
     where: mealKey(meal),
     select: { dishId: true },
   });
-  const batches = await repository.findMealDishPlans(tx, mealKey(meal));
+  const scopeDishIds = dishes.map((d) => d.dishId);
+  const { dishPortions, batches } = await readSharedDishDemandAndBatches(
+    tx,
+    meal,
+    schoolId,
+    day.menuDate,
+    scopeDishIds,
+  );
   if (
     !dishes.length ||
     dishes.some((dish) => {
@@ -1044,9 +1150,9 @@ export async function consumeMealSeasonings(
         (total, batch) => addPortion(total, batch.plannedPortions),
         0,
       );
-      const finalized = demand.dishPortions.get(dish.dishId) ?? 0;
+      const finalized = dishPortions.get(dish.dishId) ?? 0;
       return (
-        ((demand.dishPortions.get(dish.dishId) ?? 0) > 0 && !rows.length) ||
+        (finalized > 0 && !rows.length) ||
         rows.some(
           (batch) =>
             batch.CookingBatch.status !== "COMPLETED" || !batch.plannedPortions,
@@ -2080,13 +2186,39 @@ export function createKitchenLifecycle(
             },
             select: detailSelect,
           });
-          await consumeMealSeasonings(
-            tx,
-            batch,
-            schoolId,
-            actor.id,
-            Boolean(batch.BatchGroup.supplyRoundId),
-          );
+          const completedDishIds = completed.dishes.map((d) => d.dishId);
+          const relatedMenuIds =
+            completedDishIds.length > 0 &&
+            typeof tx.menuDay?.findMany === "function" &&
+            completed.MenuDay?.menuDate
+              ? (
+                  await tx.menuDay.findMany({
+                    where: {
+                      menuDate: completed.MenuDay.menuDate,
+                      approvalStatus: "APPROVED",
+                      WeeklyMenu: { schoolId },
+                      menuDayDishes: {
+                        some: {
+                          mealType: batch.mealType,
+                          dishId: { in: completedDishIds },
+                        },
+                      },
+                    },
+                    select: { id: true },
+                  })
+                ).map((row) => row.id)
+              : [];
+          for (const targetMenuDayId of [
+            ...new Set([batch.menuDayId, ...relatedMenuIds]),
+          ]) {
+            await consumeMealSeasonings(
+              tx,
+              { menuDayId: targetMenuDayId, mealType: batch.mealType },
+              schoolId,
+              actor.id,
+              Boolean(batch.BatchGroup.supplyRoundId),
+            );
+          }
           proof = await proofs.prepareCookingCompleted(tx, id, actor.id);
           return completionResult(tx, completed);
         },

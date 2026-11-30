@@ -1,6 +1,7 @@
-﻿import { Router } from "express";
+import { Router } from "express";
 import type { RequestHandler } from "express";
 import { authenticate } from "../../middlewares/auth.middleware";
+import { HttpError } from "../../utils/http-error";
 import { receivePhoto } from "../../utils/record-photo";
 import {
   requirePermission,
@@ -64,7 +65,13 @@ export function createKitchenRouter(
     sampleController.create,
   );
   // TASK-10 v8 (V29, V32): bếp dùng thẳng mẻ do luồng đợt giao tạo, đã gỡ lập mẻ thủ công
-  // (GET /plan xem trước và POST / tạo kế hoạch).
+  // (GET /plan xem trước và POST / tạo kế hoạch). Chặn /plan trước /:id để trả 404 thay vì 400 UUID.
+  router.all("/plan", (_req, _res, next) =>
+    next(new HttpError(404, "Không tìm thấy đường dẫn")),
+  );
+  router.post("/", (_req, _res, next) =>
+    next(new HttpError(404, "Không tìm thấy đường dẫn")),
+  );
   router.get(
     "/:id",
     authHandler,

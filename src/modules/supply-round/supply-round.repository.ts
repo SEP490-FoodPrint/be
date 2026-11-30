@@ -348,11 +348,20 @@ export const supplyRoundRepository = {
       await roundSampleRepository.attendanceByMeal(tx, schoolId, deliveryDate)
     ).actualByMeal;
   },
-  round1BatchesForMealDish(tx: Tx, meal: RoundMeal, dishId: string) {
+  round1BatchesForMealDish(
+    tx: Tx,
+    key: {
+      schoolId: string;
+      deliveryDate: Date;
+      mealType: "LUNCH" | "AFTERNOON";
+    },
+    dishId: string,
+  ) {
     return tx.cookingBatch.findMany({
       where: {
-        ...meal,
+        mealType: key.mealType,
         dishId,
+        MenuDay: { schoolId: key.schoolId, menuDate: key.deliveryDate },
         status: { notIn: ["COMPLETED", "CANCELLED"] },
         BatchGroup: { SupplyRound: { batchNo: 1 } },
       },
@@ -755,9 +764,15 @@ export const roundSampleRepository = {
       ];
     });
   },
-  activeLeftovers(tx: Tx, round1Id: string, meal: RoundMeal, dishId: string) {
+  activeLeftovers(
+    tx: Tx,
+    round1Id: string,
+    meal: RoundMeal | RoundMeal["mealType"],
+    dishId: string,
+  ) {
+    const mealType = typeof meal === "string" ? meal : meal.mealType;
     return tx.supplyRoundLeftover.findMany({
-      where: { supplyRoundId: round1Id, ...meal, dishId, releasedAt: null },
+      where: { supplyRoundId: round1Id, mealType, dishId, releasedAt: null },
       orderBy: { id: "asc" },
       select: {
         id: true,

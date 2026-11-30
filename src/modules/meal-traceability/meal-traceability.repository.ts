@@ -228,7 +228,7 @@ export const mealTraceabilityRepository = {
       OR: [{ isSchoolWide: true }, { grades: { some: { gradeId: grade.id } } }],
     };
 
-    const [menuDays, cookingBatches, deliveries] = await Promise.all([
+    const [menuDays, deliveries] = await Promise.all([
       prisma.menuDay.findMany({
         where: {
           menuDate: targetDate,
@@ -245,17 +245,6 @@ export const mealTraceabilityRepository = {
             },
           },
         },
-      }),
-      prisma.cookingBatch.findMany({
-        where: {
-          mealType: params.mealType,
-          MenuDay: {
-            menuDate: targetDate,
-            WeeklyMenu: weeklyScope,
-          },
-        },
-        include: cookingBatchTraceInclude,
-        orderBy: [{ batchCode: "asc" }, { id: "asc" }],
       }),
       prisma.delivery.findMany({
         where: {
@@ -277,6 +266,28 @@ export const mealTraceabilityRepository = {
     // Ưu tiên thực đơn riêng của khối trước thực đơn toàn trường
     const preferredMenuDay =
       menuDays.find((d) => !d.WeeklyMenu.isSchoolWide) ?? menuDays[0] ?? null;
+    const preferredDishIds = (preferredMenuDay?.menuDayDishes ?? []).map(
+      (mdd) => mdd.dishId,
+    );
+    // Mẻ dùng chung không tách theo khối: tìm theo các món thuộc thực đơn khối trong ngày/bữa
+    // (đồng thời giữ tương thích với mẻ cũ gắn thẳng vào menuDay của khối nếu chưa có dishId lọc).
+    const cookingBatches = await prisma.cookingBatch.findMany({
+      where: {
+        status: { not: "CANCELLED" },
+        mealType: params.mealType,
+        MenuDay: {
+          menuDate: targetDate,
+          WeeklyMenu: preferredDishIds.length
+            ? { schoolId: grade.school.id }
+            : weeklyScope,
+        },
+        ...(preferredDishIds.length
+          ? { dishes: { some: { dishId: { in: preferredDishIds } } } }
+          : {}),
+      },
+      include: cookingBatchTraceInclude,
+      orderBy: [{ batchCode: "asc" }, { id: "asc" }],
+    });
 
     return {
       school: grade.school,

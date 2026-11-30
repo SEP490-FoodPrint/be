@@ -73,14 +73,16 @@ function batchAcceptsDemand(
   demandId: string,
 ) {
   const batch = data.batches.find((row) => row.id === batchId);
-  const menu = data.menus.find((row) => row.id === batch?.menuDayId);
   const demand = data.demands.find((row) => row.id === demandId);
-  return !!(
-    menu &&
-    batch &&
-    demand &&
-    batch.mealType === demand.mealType &&
-    menuAcceptsDemand(menu, demand)
+  if (!batch || !demand || batch.mealType !== demand.mealType) return false;
+  const demandMenu = data.menus.find((row) => menuAcceptsDemand(row, demand));
+  if (!demandMenu) return false;
+  if (!batch.dishes.length) return batch.menuDayId === demandMenu.id;
+  return batch.dishes.some((dish) =>
+    demandMenu.menuDayDishes.some(
+      (menuDish) =>
+        menuDish.mealType === batch.mealType && menuDish.dishId === dish.dishId,
+    ),
   );
 }
 
@@ -394,11 +396,30 @@ function projectAllocationView(
       eligibleDemandIds: data.demands
         .filter((demand) => batchAcceptsDemand(data, batch.id, demand.id))
         .map((demand) => demand.id),
-      scopeLabel:
-        data.menus
-          .find((menu) => menu.id === batch.menuDayId)
-          ?.WeeklyMenu?.grades.map((grade) => grade.grade.name)
-          .join(", ") || "Toàn trường",
+      scopeLabel: (() => {
+        const dishIds = new Set(batch.dishes.map((dish) => dish.dishId));
+        const servingMenus = dishIds.size
+          ? data.menus.filter((menu) =>
+              menu.menuDayDishes.some(
+                (md) =>
+                  md.mealType === batch.mealType && dishIds.has(md.dishId),
+              ),
+            )
+          : data.menus.filter((menu) => menu.id === batch.menuDayId);
+        if (
+          servingMenus.some((menu) => menu.WeeklyMenu?.isSchoolWide !== false)
+        )
+          return "Toàn trường";
+        const gradeNames = [
+          ...new Set(
+            servingMenus.flatMap(
+              (menu) =>
+                menu.WeeklyMenu?.grades.map((grade) => grade.grade.name) ?? [],
+            ),
+          ),
+        ];
+        return gradeNames.join(", ") || "Toàn trường";
+      })(),
       mealType: batch.mealType,
       plannedPortions: batch.plannedPortions,
       note: batch.note,
@@ -425,7 +446,27 @@ function projectAllocationView(
     )
   )
     issue ??= "Lô chế biến không thuộc thực đơn đã duyệt trong ngày.";
-  const menuStats = mealTypes
+  for (const batch of data.batches) {
+    const validForAnyMenu =
+      batch.dishes.length > 0 &&
+      batch.dishes.every((dish) =>
+        data.menus.some((menu) =>
+          menu.menuDayDishes.some(
+            (required) =>
+              required.mealType === batch.mealType &&
+              required.dishId === dish.dishId,
+          ),
+        ),
+      );
+    if (
+      !batch.plannedPortions ||
+      batch.plannedPortions < 0 ||
+      (batch.status === "COMPLETED" && !batch.completedAt) ||
+      !validForAnyMenu
+    )
+      issue ??= "Có lô thiếu dữ liệu hoặc số suất các món trong lô không khớp.";
+  }
+  const activeMenuContexts = mealTypes
     .flatMap((mealType) =>
       data.menus
         .filter((menu) =>
@@ -434,11 +475,13 @@ function projectAllocationView(
         .map((menu) => ({ mealType, menu })),
     )
     .flatMap(({ mealType, menu }) => {
+      const mealDishes =
+        menu?.menuDayDishes.filter((dish) => dish.mealType === mealType) ?? [];
+      const dishIdSet = new Set(mealDishes.map((d) => d.dishId));
       const rawBatches = data.batches.filter(
-        (batch) => batch.mealType === mealType && batch.menuDayId === menu.id,
-      );
-      const mealBatches = batches.filter((batch) =>
-        rawBatches.some((raw) => raw.id === batch.id),
+        (batch) =>
+          batch.mealType === mealType &&
+          batch.dishes.some((dish) => dishIdSet.has(dish.dishId)),
       );
       const daily = data.demands.filter(
         (demand) =>
@@ -461,8 +504,6 @@ function projectAllocationView(
         menu?.portionGroups.filter((group) => group.mealType === mealType) ??
         [];
       const common = groups.find((group) => group.isDefault);
-      const mealDishes =
-        menu?.menuDayDishes.filter((dish) => dish.mealType === mealType) ?? [];
       if (
         !daily.length ||
         daily.some((demand) => demand.status !== "FINALIZED")
@@ -496,43 +537,6 @@ function projectAllocationView(
             demand.MealAllocation.status !== "ALLOCATED",
         });
       }
-      for (const batch of rawBatches) {
-        if (
-          !batch.plannedPortions ||
-          batch.plannedPortions < 0 ||
-          (batch.status === "COMPLETED" && !batch.completedAt) ||
-          !batch.dishes.length ||
-          batch.dishes.some(
-            (dish) =>
-              !mealDishes.some((required) => required.dishId === dish.dishId),
-          )
-        )
-          issue ??=
-            "Có lô thiếu dữ liệu hoặc số suất các món trong lô không khớp.";
-      }
-      // Tính suất theo món: mỗi món tính max suất từ các lô chứa món đó,
-      // rồi lấy min trên các món để ra số suất thực tế của bữa.
-      const portionsByDish = new Map<
-        string,
-        { planned: number; cooked: number; sampled: number }
-      >();
-      for (const dish of mealDishes) {
-        portionsByDish.set(dish.dishId, { planned: 0, cooked: 0, sampled: 0 });
-      }
-      for (const batch of mealBatches) {
-        const rawBatch = rawBatches.find((rb) => rb.id === batch.id);
-        if (!rawBatch) continue;
-        for (const dish of rawBatch.dishes) {
-          const acc = portionsByDish.get(dish.dishId);
-          if (!acc) continue;
-          const portions =
-            dish.plannedPortions ?? rawBatch.plannedPortions ?? 0;
-          acc.planned += portions;
-          if (rawBatch.status === "COMPLETED") acc.cooked += portions;
-          if (rawBatch.status === "COMPLETED" && batch.hasSample)
-            acc.sampled += portions;
-        }
-      }
       for (const demand of daily.filter(
         (row) =>
           row.status === "FINALIZED" &&
@@ -558,59 +562,141 @@ function projectAllocationView(
           issue ??= error.message;
         }
       }
-      const dishStats = [...portionsByDish].map(([dishId, stats]) => {
+      const excludedByDish = new Map<string, number>();
+      for (const dish of mealDishes) {
         const excluded = groups.length
           ? 0
           : daily
               .filter((row) => row.status === "FINALIZED")
               .reduce(
                 (sum, row) =>
-                  sum + row.totalPortions - dishRequirement(data, row, dishId),
+                  sum +
+                  row.totalPortions -
+                  dishRequirement(data, row, dish.dishId),
                 0,
               );
-        const cover = (value: number) =>
-          value > finalized ? value : Math.min(finalized, value + excluded);
-        return {
-          planned: cover(stats.planned),
-          cooked: cover(stats.cooked),
-          sampled: cover(stats.sampled),
-        };
-      });
-      // UC 23-1: mẻ theo đợt giao được phép thừa suất (làm tròn nguyên liệu, lưu mẫu);
-      // phần thừa để trống, mỗi lớp vẫn nhận đúng số đã chốt.
-      const surplusAllowed = rawBatches.some(
-        (batch) =>
-          batch.supplyBatchNo !== null && batch.supplyBatchNo !== undefined,
-      );
-      if (
-        !surplusAllowed &&
-        [...portionsByDish.values()].some((row) => row.planned > finalized) &&
-        !demandPending
-      )
-        issue ??= "Số suất của lô vượt số suất giáo viên đã chốt.";
-      const planned = dishStats.length
-        ? Math.min(...dishStats.map((d) => d.planned))
-        : 0;
-      const sampledCoverage = dishStats.length
-        ? Math.min(...dishStats.map((d) => d.sampled))
-        : 0;
-      const actual = [...portionsByDish.values()];
-      const minimum = (key: "planned" | "cooked" | "sampled") =>
-        actual.length ? Math.min(...actual.map((row) => row[key])) : 0;
-      if (!finalized) demandPending = true;
+        excludedByDish.set(dish.dishId, excluded);
+      }
       return [
         {
           mealType,
+          menu,
+          mealDishes,
+          rawBatches,
           finalized,
-          surplusAllowed,
-          plannedCoverage: planned,
-          sampledCoverage,
-          planned: minimum("planned"),
-          cooked: minimum("cooked"),
-          sampled: minimum("sampled"),
+          excludedByDish,
         },
       ];
     });
+
+  // Khi một món dùng chung nhiều thực đơn khối trong cùng bữa, phân bổ phần suất của mẻ
+  // theo nhu cầu từng thực đơn để tổng bữa không bị đếm trùng nhưng vẫn phát hiện đủ/thiếu/vượt.
+  const dishBatchTotals = new Map<
+    string,
+    { planned: number; cooked: number; sampled: number }
+  >();
+  for (const rawBatch of data.batches) {
+    const batch = batches.find((b) => b.id === rawBatch.id);
+    if (!batch) continue;
+    for (const dish of rawBatch.dishes) {
+      const key = `${rawBatch.mealType}:${dish.dishId}`;
+      const acc = dishBatchTotals.get(key) ?? {
+        planned: 0,
+        cooked: 0,
+        sampled: 0,
+      };
+      const portions = dish.plannedPortions ?? rawBatch.plannedPortions ?? 0;
+      acc.planned += portions;
+      if (rawBatch.status === "COMPLETED") acc.cooked += portions;
+      if (rawBatch.status === "COMPLETED" && batch.hasSample)
+        acc.sampled += portions;
+      dishBatchTotals.set(key, acc);
+    }
+  }
+  const menuOccurrencesByDish = new Map<string, number>();
+  for (const ctx of activeMenuContexts) {
+    for (const dish of ctx.mealDishes) {
+      const key = `${ctx.mealType}:${dish.dishId}`;
+      menuOccurrencesByDish.set(key, (menuOccurrencesByDish.get(key) ?? 0) + 1);
+    }
+  }
+  const remainingByDish = new Map(
+    [...dishBatchTotals.entries()].map(([k, v]) => [k, { ...v }]),
+  );
+  const seenOccurrencesByDish = new Map<string, number>();
+
+  const menuStats = activeMenuContexts.map((ctx) => {
+    const { mealType, mealDishes, rawBatches, finalized, excludedByDish } = ctx;
+    const portionsByDish = new Map<
+      string,
+      { planned: number; cooked: number; sampled: number }
+    >();
+    for (const dish of mealDishes) {
+      const key = `${mealType}:${dish.dishId}`;
+      const seen = (seenOccurrencesByDish.get(key) ?? 0) + 1;
+      seenOccurrencesByDish.set(key, seen);
+      const totalOcc = menuOccurrencesByDish.get(key) ?? 1;
+      const pool = remainingByDish.get(key) ?? {
+        planned: 0,
+        cooked: 0,
+        sampled: 0,
+      };
+      const excluded = excludedByDish.get(dish.dishId) ?? 0;
+      const menuNeed = Math.max(0, finalized - excluded);
+      const isLast = seen >= totalOcc;
+      const take = (totalVal: number, need: number) =>
+        isLast ? totalVal : Math.min(totalVal, need);
+      const planned = take(pool.planned, menuNeed);
+      const cooked = take(pool.cooked, menuNeed);
+      const sampled = take(pool.sampled, menuNeed);
+      pool.planned = Math.max(0, pool.planned - planned);
+      pool.cooked = Math.max(0, pool.cooked - cooked);
+      pool.sampled = Math.max(0, pool.sampled - sampled);
+      portionsByDish.set(dish.dishId, { planned, cooked, sampled });
+    }
+    const dishStats = [...portionsByDish].map(([dishId, stats]) => {
+      const excluded = excludedByDish.get(dishId) ?? 0;
+      const cover = (value: number) =>
+        value > finalized ? value : Math.min(finalized, value + excluded);
+      return {
+        planned: cover(stats.planned),
+        cooked: cover(stats.cooked),
+        sampled: cover(stats.sampled),
+      };
+    });
+    // UC 23-1: mẻ theo đợt giao được phép thừa suất (làm tròn nguyên liệu, lưu mẫu);
+    // phần thừa để trống, mỗi lớp vẫn nhận đúng số đã chốt.
+    const surplusAllowed = rawBatches.some(
+      (batch) =>
+        batch.supplyBatchNo !== null && batch.supplyBatchNo !== undefined,
+    );
+    if (
+      !surplusAllowed &&
+      [...portionsByDish.values()].some((row) => row.planned > finalized) &&
+      !demandPending
+    )
+      issue ??= "Số suất của lô vượt số suất giáo viên đã chốt.";
+    const planned = dishStats.length
+      ? Math.min(...dishStats.map((d) => d.planned))
+      : 0;
+    const sampledCoverage = dishStats.length
+      ? Math.min(...dishStats.map((d) => d.sampled))
+      : 0;
+    const actual = [...portionsByDish.values()];
+    const minimum = (key: "planned" | "cooked" | "sampled") =>
+      actual.length ? Math.min(...actual.map((row) => row[key])) : 0;
+    if (!finalized) demandPending = true;
+    return {
+      mealType,
+      finalized,
+      surplusAllowed,
+      plannedCoverage: planned,
+      sampledCoverage,
+      planned: minimum("planned"),
+      cooked: minimum("cooked"),
+      sampled: minimum("sampled"),
+    };
+  });
   const meals = mealTypes.flatMap((mealType) => {
     const stats = menuStats.filter((row) => row.mealType === mealType);
     return stats.length
