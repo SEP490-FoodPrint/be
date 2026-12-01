@@ -19,6 +19,7 @@ import {
   applyMealSeasoningSample,
   planRoundDish,
   refreshCompensations,
+  round2MenuPortions,
   type RoundPhase,
 } from "./round-dish-planning";
 import {
@@ -1082,7 +1083,19 @@ export const supplyRoundService = {
       )
     )
       return;
-    for (const part of parts) await repository.mergePart(tx, part, at);
+    // Lô nấu chung: phần gộp Đợt 2 chia cho dòng nối theo suất Đợt 2 của từng thực đơn.
+    const menuWeights = parts.length
+      ? await round2MenuPortions(
+          tx,
+          secondKey,
+          await repository.batchMenuMeals(
+            tx,
+            parts.map(({ cookingBatchId }) => cookingBatchId),
+          ),
+        )
+      : undefined;
+    for (const part of parts)
+      await repository.mergePart(tx, part, at, menuWeights);
     // Nấu chung: phần mẫu lấy khi gộp (Đợt 2 đã đặt sẵn) hoặc cắt từ mẻ Đợt 1 khi Đợt 2 không cần (V14, V19).
     const pendingSamples = (
       await tx.cookingBatch.findMany({

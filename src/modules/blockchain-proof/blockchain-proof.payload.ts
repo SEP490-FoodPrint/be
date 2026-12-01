@@ -352,7 +352,15 @@ export type CookingCompletedInput = {
   plannedPortions: number | DecimalLike | null;
   completedAt: Date | null;
   completedByUserId: string | null;
-  dishes: { dishId: string; plannedPortions: number | DecimalLike | null }[];
+  dishes: {
+    dishId: string;
+    plannedPortions: number | DecimalLike | null;
+    /** Thực đơn lô phục vụ (cooking-batch-shared-planning); chỉ ghi vào payload khi có từ 2 thực đơn. */
+    menuDishes?: {
+      menuDayId: string;
+      plannedPortions: number | DecimalLike;
+    }[];
+  }[];
   lots: {
     ingredientLotId: string;
     dishId: string;
@@ -365,8 +373,25 @@ export type CookingCompletedInput = {
 export function buildCookingCompletedPayload(
   input: CookingCompletedInput,
 ): ProofPayload {
+  // Lô nấu chung nhiều thực đơn: v2 kèm danh sách thực đơn. Lô một thực đơn giữ đúng định dạng v1
+  // để proof đã niêm phong vẫn tính lại được.
+  const menus = input.dishes
+    .flatMap((dish) =>
+      (dish.menuDishes ?? []).map((row) => ({
+        dishId: dish.dishId,
+        menuDayId: row.menuDayId,
+        plannedPortions: portionValue(row.plannedPortions),
+      })),
+    )
+    .sort(
+      byKey(
+        (row) => row.dishId,
+        (row) => row.menuDayId,
+      ),
+    );
+  const shared = new Set(menus.map((row) => row.menuDayId)).size > 1;
   return {
-    v: PAYLOAD_VERSION,
+    v: shared ? 2 : PAYLOAD_VERSION,
     type: "COOKING_COMPLETED",
     batchId: input.id,
     batchCode: input.batchCode,
@@ -397,6 +422,7 @@ export function buildCookingCompletedPayload(
         unit: lot.unit,
         deliveryInspectionHash: lot.deliveryInspectionHash,
       })),
+    ...(shared ? { menus } : {}),
   };
 }
 

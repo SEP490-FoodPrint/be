@@ -812,6 +812,13 @@ export const menuRepository = {
 
         CookingBatch: { select: { status: true } },
 
+        // Lô nấu chung: phần của thực đơn theo suất dòng nối.
+        CookingBatchDish: {
+          select: {
+            menuDishes: { select: { menuDayId: true, plannedPortions: true } },
+          },
+        },
+
         IngredientLot: {
           select: {
             DeliveryItem: {

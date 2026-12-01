@@ -318,6 +318,35 @@ function fixture(
           menuDishRows.push(...data);
           return { count: data.length };
         }),
+      // Lô của fixture phục vụ đúng thực đơn chính (một dòng nối mỗi món).
+      findMany: ({
+        where,
+      }: {
+        where: {
+          cookingBatchId?: string;
+          menuDayId?: string;
+          mealType?: string;
+        };
+      }) =>
+        Promise.resolve().then(() =>
+          children
+            .filter(
+              (child) =>
+                (!where.cookingBatchId || child.id === where.cookingBatchId) &&
+                (!where.menuDayId || child.menuDayId === where.menuDayId) &&
+                (!where.mealType || child.mealType === where.mealType) &&
+                (Boolean(where.cookingBatchId) ||
+                  String(child.status) !== "CANCELLED"),
+            )
+            .flatMap((child) =>
+              child.dishes.map((dish) => ({
+                ...dish,
+                menuDayId: child.menuDayId,
+                mealType: child.mealType,
+                CookingBatchDish: { CookingBatch: { status: child.status } },
+              })),
+            ),
+        ),
     },
     cookingBatch: {
       findMany: () => Promise.resolve().then(() => children.slice()),

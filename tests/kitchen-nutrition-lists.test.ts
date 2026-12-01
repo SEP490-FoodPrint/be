@@ -876,6 +876,7 @@ void test("kitchen planning stock and detail support received standalone lots wi
     menuMealSeasoningLot: {
       findMany: () => Promise.resolve([]),
     },
+    cookingBatchMenuDish: { findMany: () => Promise.resolve([]) },
   };
   const service = createKitchenService(undefined, () =>
     Promise.resolve(batchTx as never),

@@ -1,4 +1,4 @@
-import type { Prisma } from "../../generated/prisma/client";
+import { Prisma } from "../../generated/prisma/client";
 import { getPrisma } from "../../utils/database";
 import { classScopeForMenuDay } from "../menu/menu.repository";
 
@@ -156,7 +156,7 @@ export async function readStockAlertSource(schoolId: string, from: Date) {
     select: { id: true, menuDate: true },
   });
   const menuDayIds = menuDays.map((day) => day.id);
-  const [dishLines, seasonings, groups, batchLots, seasoningLots] =
+  const [dishLines, seasonings, groups, batchLotRows, seasoningLots] =
     await Promise.all([
       prisma.menuDayDishIngredient.findMany({
         where: { menuDayId: { in: menuDayIds } },
@@ -190,11 +190,25 @@ export async function readStockAlertSource(schoolId: string, from: Date) {
         },
       }),
       prisma.cookingBatchLot.findMany({
-        where: { CookingBatch: { menuDayId: { in: menuDayIds } } },
+        where: {
+          CookingBatchDish: {
+            menuDishes: { some: { menuDayId: { in: menuDayIds } } },
+          },
+        },
         select: {
           quantityUsed: true,
           unit: true,
-          CookingBatch: { select: { menuDayId: true, mealType: true } },
+          CookingBatchDish: {
+            select: {
+              menuDishes: {
+                select: {
+                  menuDayId: true,
+                  mealType: true,
+                  plannedPortions: true,
+                },
+              },
+            },
+          },
           IngredientLot: {
             select: { DeliveryItem: { select: { ingredientId: true } } },
           },
@@ -213,6 +227,25 @@ export async function readStockAlertSource(schoolId: string, from: Date) {
         },
       }),
     ]);
+  // Lô nấu chung nhiều thực đơn: lượng lô chia cho từng thực đơn theo suất dòng nối.
+  const batchLots = batchLotRows.flatMap((row) => {
+    const links = row.CookingBatchDish.menuDishes;
+    const total = links.reduce(
+      (sum, link) => sum.add(link.plannedPortions),
+      new Prisma.Decimal(0),
+    );
+    return links.map((link) => ({
+      quantityUsed:
+        links.length === 1 || total.isZero()
+          ? links.length === 1
+            ? row.quantityUsed
+            : row.quantityUsed.div(links.length)
+          : row.quantityUsed.mul(link.plannedPortions).div(total),
+      unit: row.unit,
+      CookingBatch: { menuDayId: link.menuDayId, mealType: link.mealType },
+      IngredientLot: row.IngredientLot,
+    }));
+  });
   const classes = await Promise.all(
     menuDays.map(async (day) => ({
       menuDayId: day.id,

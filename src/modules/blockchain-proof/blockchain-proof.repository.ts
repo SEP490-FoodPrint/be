@@ -655,7 +655,15 @@ export function createBlockchainProofRepository() {
           plannedPortions: true,
           completedAt: true,
           completedByUserId: true,
-          dishes: { select: { dishId: true, plannedPortions: true } },
+          dishes: {
+            select: {
+              dishId: true,
+              plannedPortions: true,
+              menuDishes: {
+                select: { menuDayId: true, plannedPortions: true },
+              },
+            },
+          },
           cookingBatchLots: {
             select: {
               ingredientLotId: true,

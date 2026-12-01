@@ -1,5 +1,7 @@
 import { classScopeForMenuDay } from "../menu/menu.repository";
+import { batchesServingMeal } from "./batch-menu-scope";
 import { Prisma } from "../../generated/prisma/client";
+import type { MealType } from "../../generated/prisma/enums";
 import { getPrisma } from "../../utils/database";
 
 export type Tx = Prisma.TransactionClient;
@@ -273,6 +275,7 @@ export const kitchenRepository = {
         menuDayId: true,
         mealType: true,
         dishId: true,
+        dishes: { select: { menuDishes: { select: { menuDayId: true } } } },
         BatchGroup: {
           select: {
             SupplyRound: { select: { schoolId: true, deliveryDate: true } },
@@ -296,7 +299,15 @@ export const kitchenRepository = {
       batch.dishId
         ? db.supplyRoundLeftover.findMany({
             where: {
-              menuDayId: batch.menuDayId,
+              // Lô nấu chung: phần dư Đợt 1 của mọi thực đơn lô phục vụ.
+              menuDayId: {
+                in: [
+                  batch.menuDayId,
+                  ...batch.dishes.flatMap((dish) =>
+                    dish.menuDishes.map((row) => row.menuDayId),
+                  ),
+                ],
+              },
               mealType: batch.mealType,
               dishId: batch.dishId,
               supplyRound: {
@@ -372,18 +383,52 @@ export const kitchenRepository = {
       orderBy: [{ name: "asc" }, { id: "asc" }],
     });
   },
-  findMealDishPlans(
+  /** Suất đã lập cho từng món của bữa thực đơn, theo dòng nối lô ↔ thực đơn (lô nấu chung chỉ tính phần của thực đơn). */
+  async findMealDishPlans(
     client: Tx,
     meal: { menuDayId: string; mealType: "LUNCH" | "AFTERNOON" },
   ) {
-    return client.cookingBatchDish.findMany({
-      where: { CookingBatch: { ...meal, status: { not: "CANCELLED" } } },
+    const rows = await client.cookingBatchMenuDish.findMany({
+      where: {
+        ...meal,
+        CookingBatchDish: { CookingBatch: { status: { not: "CANCELLED" } } },
+      },
       select: {
         dishId: true,
         plannedPortions: true,
-        CookingBatch: { select: { status: true } },
+        CookingBatchDish: {
+          select: { CookingBatch: { select: { status: true } } },
+        },
       },
     });
+    return rows.map((row) => ({
+      dishId: row.dishId,
+      plannedPortions: row.plannedPortions,
+      CookingBatch: row.CookingBatchDish.CookingBatch,
+    }));
+  },
+  /** Các bữa thực đơn mà lô phục vụ (dòng nối); thực đơn chính đứng đầu. */
+  async findBatchMeals(
+    client: Tx,
+    batch: { id: string; menuDayId: string; mealType: MealType },
+  ) {
+    const rows = await client.cookingBatchMenuDish.findMany({
+      where: { cookingBatchId: batch.id },
+      select: { menuDayId: true, mealType: true },
+      orderBy: { menuDayId: "asc" },
+    });
+    const meals = new Map<string, { menuDayId: string; mealType: MealType }>();
+    meals.set(batch.menuDayId, {
+      menuDayId: batch.menuDayId,
+      mealType: batch.mealType,
+    });
+    for (const row of rows)
+      if (!meals.has(row.menuDayId))
+        meals.set(row.menuDayId, {
+          menuDayId: row.menuDayId,
+          mealType: row.mealType,
+        });
+    return [...meals.values()];
   },
   allocationGradeRecipes(client: Tx, schoolId: string, dishIds: string[]) {
     return client.dish.findMany({
@@ -452,12 +497,16 @@ export const kitchenRepository = {
       },
     });
   },
+  /** Lô phục vụ bữa của thực đơn: thực đơn chính hoặc có dòng nối tới thực đơn (cooking-batch-shared-planning). */
   listMealBatches(
     client: Tx,
     meal: { menuDayId: string; mealType: "LUNCH" | "AFTERNOON" },
   ) {
     return client.cookingBatch.findMany({
-      where: meal,
+      where: {
+        mealType: meal.mealType,
+        OR: [{ menuDayId: meal.menuDayId }, batchesServingMeal(meal)],
+      },
       select: {
         ...kitchenDetailSelect,
         BatchGroup: {
@@ -521,6 +570,13 @@ export const kitchenRepository = {
       sampleQuantity?: string;
       unit: string;
     }[],
+    /** Thực đơn lô phục vụ (cooking-batch-shared-planning); bỏ trống: chỉ thực đơn chính như PR 1. */
+    menuDishes?: {
+      dishId: string;
+      menuDayId: string;
+      mealType: "LUNCH" | "AFTERNOON";
+      plannedPortions: Prisma.Decimal | string | number;
+    }[],
   ) {
     const child = await client.cookingBatch.create({
       data: input,
@@ -532,15 +588,17 @@ export const kitchenRepository = {
         dishes: { select: { dishId: true, plannedPortions: true } },
       },
     });
-    // Bảng nối lô ↔ thực đơn (cooking-batch-menu-dishes): lô lập theo một thực đơn phục vụ đúng thực đơn đó.
+    // Bảng nối lô ↔ thực đơn (cooking-batch-menu-dishes): mặc định lô phục vụ đúng thực đơn chính.
     await client.cookingBatchMenuDish.createMany({
-      data: child.dishes.map((dish) => ({
-        cookingBatchId: child.id,
-        dishId: dish.dishId,
-        menuDayId: child.menuDayId,
-        mealType: child.mealType,
-        plannedPortions: dish.plannedPortions ?? child.plannedPortions ?? 0,
-      })),
+      data: menuDishes?.length
+        ? menuDishes.map((row) => ({ ...row, cookingBatchId: child.id }))
+        : child.dishes.map((dish) => ({
+            cookingBatchId: child.id,
+            dishId: dish.dishId,
+            menuDayId: child.menuDayId,
+            mealType: child.mealType,
+            plannedPortions: dish.plannedPortions ?? child.plannedPortions ?? 0,
+          })),
     });
     // Dish rows must exist before the new composite lot FK can be satisfied.
     await client.cookingBatchLot.createMany({

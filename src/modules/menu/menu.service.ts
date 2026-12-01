@@ -998,8 +998,19 @@ function createIngredientOperations(
                 row.IngredientLot.DeliveryItem.SupplyRequestItem
                   ?.ingredientEntryId;
               if (entryId && ids.has(entryId)) {
+                // Lô nấu chung nhiều thực đơn: chỉ tính phần của thực đơn này theo suất dòng nối.
+                const links = row.CookingBatchDish?.menuDishes ?? [];
+                const own = links.find(
+                  (link) => link.menuDayId === meal.menuDayId,
+                );
+                const total = links.reduce(
+                  (sum, link) => sum.add(link.plannedPortions),
+                  new Prisma.Decimal(0),
+                );
                 const amount = convertQuantity(
-                  row.quantityUsed,
+                  links.length > 1 && own && total.gt(0)
+                    ? row.quantityUsed.mul(own.plannedPortions).div(total)
+                    : row.quantityUsed,
 
                   row.unit,
 

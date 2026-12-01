@@ -2,6 +2,7 @@ import { addPortion } from "../../utils/portions";
 import { Prisma } from "../../generated/prisma/client";
 import { convertQuantity } from "../../utils/quantity-conversion";
 import { HttpError } from "../../utils/http-error";
+import { splitPortionsMatrix } from "../../utils/portion-split";
 import { sealedError } from "../blockchain-proof/sealed-record";
 import { summarizeAttendance } from "../../utils/meal-attendance-day";
 import { kitchenDetailSelect } from "../kitchen/kitchen.repository";
@@ -70,6 +71,8 @@ export const supplyRoundRepository = {
       }[];
     },
     at: Date,
+    /** Suất Đợt 2 của từng thực đơn (cooking-batch-shared-planning) để chia phần gộp cho dòng nối. */
+    menuWeights?: ReadonlyMap<string, number>,
   ) {
     const dish = { cookingBatchId: part.cookingBatchId, dishId: part.dishId };
     // Mẻ đã hoàn thành đã niêm phong: không gộp thêm vào (specs/sealed-record-lock).
@@ -83,6 +86,34 @@ export const supplyRoundRepository = {
       where: { cookingBatchId_dishId: dish },
       data: { plannedPortions: { increment: part.plannedPortions } },
     });
+    // Dòng nối: phần gộp chia cho các thực đơn lô phục vụ theo suất Đợt 2 (thiếu thì theo tỉ lệ hiện có).
+    const links = await tx.cookingBatchMenuDish.findMany({
+      where: dish,
+      select: { menuDayId: true, plannedPortions: true },
+      orderBy: { menuDayId: "asc" },
+    });
+    if (links.length) {
+      const weights = links.map(
+        (link) => menuWeights?.get(link.menuDayId) ?? 0,
+      );
+      const [shares] = splitPortionsMatrix(
+        [new Prisma.Decimal(part.plannedPortions)],
+        weights.some((value) => value > 0)
+          ? weights
+          : links.map((link) => link.plannedPortions.toNumber()),
+      );
+      for (const [index, link] of links.entries())
+        if (shares[index].gt(0))
+          await tx.cookingBatchMenuDish.update({
+            where: {
+              cookingBatchId_dishId_menuDayId: {
+                ...dish,
+                menuDayId: link.menuDayId,
+              },
+            },
+            data: { plannedPortions: { increment: shares[index] } },
+          });
+    }
     for (const lot of part.lots) {
       const { ingredientLotId, quantityUsed, unit } = lot;
       const sampleQuantity = lot.sampleQuantity ?? new Prisma.Decimal(0);
@@ -113,6 +144,19 @@ export const supplyRoundRepository = {
       where: { id: part.id },
       data: { status: "MERGED", mergedAt: at },
     });
+  },
+  /** Các bữa thực đơn mà những lô này phục vụ (dòng nối). */
+  async batchMenuMeals(tx: Tx, batchIds: string[]): Promise<RoundMeal[]> {
+    const rows = await tx.cookingBatchMenuDish.findMany({
+      where: { cookingBatchId: { in: batchIds } },
+      select: { menuDayId: true, mealType: true },
+      orderBy: { menuDayId: "asc" },
+    });
+    return rows.flatMap((row) =>
+      row.mealType === "LUNCH" || row.mealType === "AFTERNOON"
+        ? [{ menuDayId: row.menuDayId, mealType: row.mealType }]
+        : [],
+    );
   },
   confirmBatches(tx: Tx, ids: string[], at: Date) {
     return tx.cookingBatch.updateMany({
@@ -348,10 +392,16 @@ export const supplyRoundRepository = {
       await roundSampleRepository.attendanceByMeal(tx, schoolId, deliveryDate)
     ).actualByMeal;
   },
-  round1BatchesForMealDish(tx: Tx, meal: RoundMeal, dishId: string) {
+  /** Lô Đợt 1 của món trong bữa, thuộc bất kỳ thực đơn nào của nhóm nấu chung (cooking-batch-shared-planning). */
+  round1BatchesForMealDish(
+    tx: Tx,
+    meal: { menuDayIds: string[]; mealType: RoundMeal["mealType"] },
+    dishId: string,
+  ) {
     return tx.cookingBatch.findMany({
       where: {
-        ...meal,
+        mealType: meal.mealType,
+        menuDayId: { in: meal.menuDayIds },
         dishId,
         status: { notIn: ["COMPLETED", "CANCELLED"] },
         BatchGroup: { SupplyRound: { batchNo: 1 } },
@@ -755,9 +805,21 @@ export const roundSampleRepository = {
       ];
     });
   },
-  activeLeftovers(tx: Tx, round1Id: string, meal: RoundMeal, dishId: string) {
+  /** Phần dư Đợt 1 còn hiệu lực của món trong bữa, theo mọi thực đơn của nhóm nấu chung. */
+  activeLeftovers(
+    tx: Tx,
+    round1Id: string,
+    meal: { menuDayIds: string[]; mealType: RoundMeal["mealType"] },
+    dishId: string,
+  ) {
     return tx.supplyRoundLeftover.findMany({
-      where: { supplyRoundId: round1Id, ...meal, dishId, releasedAt: null },
+      where: {
+        supplyRoundId: round1Id,
+        menuDayId: { in: meal.menuDayIds },
+        mealType: meal.mealType,
+        dishId,
+        releasedAt: null,
+      },
       orderBy: { id: "asc" },
       select: {
         id: true,

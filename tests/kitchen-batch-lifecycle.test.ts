@@ -241,6 +241,37 @@ function fixture(action: Action, options: Scenario = {}) {
             ),
         ),
     },
+    // Bảng nối lô ↔ thực đơn: mỗi lô của fixture phục vụ đúng thực đơn chính.
+    cookingBatchMenuDish: {
+      findMany: ({
+        where,
+      }: {
+        where: {
+          cookingBatchId?: string;
+          menuDayId?: string;
+          mealType?: string;
+        };
+      }) =>
+        Promise.resolve(
+          menuBatches
+            .filter(
+              (row) =>
+                (!where.cookingBatchId || row.id === where.cookingBatchId) &&
+                (!where.menuDayId || row.menuDayId === where.menuDayId) &&
+                (!where.mealType || row.mealType === where.mealType) &&
+                (Boolean(where.cookingBatchId) ||
+                  String(row.status) !== "CANCELLED"),
+            )
+            .flatMap((row) =>
+              row.dishes.map((dish) => ({
+                ...dish,
+                menuDayId: row.menuDayId,
+                mealType: row.mealType,
+                CookingBatchDish: { CookingBatch: { status: row.status } },
+              })),
+            ),
+        ),
+    },
     cookingBatchLot: {
       findMany: ({
         where,
@@ -268,6 +299,7 @@ function fixture(action: Action, options: Scenario = {}) {
           menuDayId?: string;
           mealType?: string;
           usedAt?: null;
+          OR?: { menuDayId: string; mealType: string }[];
         };
       }) =>
         Promise.resolve(
@@ -277,7 +309,13 @@ function fixture(action: Action, options: Scenario = {}) {
               (!where.ingredientLotId ||
                 where.ingredientLotId.in.includes(row.ingredientLotId)) &&
               (!where.menuDayId || row.menuDayId === where.menuDayId) &&
-              (!where.mealType || row.mealType === where.mealType),
+              (!where.mealType || row.mealType === where.mealType) &&
+              (!where.OR ||
+                where.OR.some(
+                  (meal) =>
+                    meal.menuDayId === row.menuDayId &&
+                    meal.mealType === row.mealType,
+                )),
           ),
         ),
       update: ({

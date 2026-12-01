@@ -431,7 +431,26 @@ export async function readMaterialAllocationData(
         select: {
           dishId: true,
           allocationRecipeSnapshot: true,
-          menuDishes: { select: { menuDayId: true } },
+          // Lô nấu chung: suất từng thực đơn (giới hạn phân bổ theo khối) và định mức dự phòng theo thực đơn.
+          menuDishes: {
+            orderBy: { menuDayId: "asc" },
+            select: {
+              menuDayId: true,
+              plannedPortions: true,
+              MenuDayDish: {
+                select: {
+                  ingredients: {
+                    orderBy: { ingredientId: "asc" },
+                    select: {
+                      ingredientId: true,
+                      quantityPerPortion: true,
+                      unit: true,
+                    },
+                  },
+                },
+              },
+            },
+          },
           Dish: {
             select: {
               standardQuantity: true,

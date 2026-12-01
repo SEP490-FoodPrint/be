@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { Prisma, type CookingMode } from "../../generated/prisma/client";
 import { reserveFpCodes } from "../../utils/fp-code";
+import { splitPortionsMatrix } from "../../utils/portion-split";
 import { HttpError } from "../../utils/http-error";
 import { convertQuantity } from "../../utils/quantity-conversion";
 import { directUseWasteRate, grossFromNet } from "../../utils/waste-rate";
@@ -63,8 +64,31 @@ function mealKey(occurrence: RoundOccurrence): RoundMeal {
   return { menuDayId: occurrence.menuDayId, mealType: occurrence.mealType };
 }
 
-const consumerKey = (meal: RoundMeal, dishId: string) =>
-  `${meal.menuDayId}|${meal.mealType}|${dishId}`;
+/**
+ * Người dùng lô nguyên liệu (cooking-batch-shared-planning): một món trong một bữa, gộp mọi thực đơn khối.
+ * Các thực đơn khác tập gia vị dùng chung của món (phòng hờ) là người dùng riêng.
+ */
+const consumerKey = (
+  mealType: RoundMeal["mealType"],
+  dishId: string,
+  signature: string,
+) => `${mealType}|${dishId}|${signature}`;
+
+/** Tập gia vị dùng chung của bữa có trong công thức món, sắp xếp: quyết định thực đơn nào nấu chung lô. */
+export function sharedSignature(
+  shared: ReadonlySet<string>,
+  lines: readonly { ingredientEntryId: string }[],
+) {
+  return [
+    ...new Set(
+      lines
+        .map(({ ingredientEntryId }) => ingredientEntryId)
+        .filter((id) => shared.has(id)),
+    ),
+  ]
+    .sort()
+    .join(",");
+}
 
 interface DemandContext {
   gradePortions: { gradeId: string; portions: number }[];
@@ -187,6 +211,17 @@ async function demandContext(
     round1Supply.set(id, [...(round1Supply.get(id) ?? []), row]);
   }
   const demands = new Map<string, Map<string, D>>();
+  // Phần thiếu sau Đợt 1 tính một lần cho cả nhóm thực đơn: tổng cần và tổng đã nhận của người dùng.
+  const round1Need = new Map<
+    string,
+    {
+      entryId: string;
+      key: string;
+      need: D;
+      unit: string;
+      supplied: { quantity: D; unit: string }[];
+    }
+  >();
   const meals = new Map<string, RoundMeal>();
   for (const occurrence of occurrences) {
     const meal = mealKey(occurrence);
@@ -215,27 +250,56 @@ async function demandContext(
     );
     for (const dish of menu.menuDayDishes) {
       if (!roundDishes.has(dish.dishId)) continue;
-      for (const line of roundDishRecipeLines(dish)) {
+      const lines = roundDishRecipeLines(dish);
+      const key = consumerKey(
+        meal.mealType,
+        dish.dishId,
+        sharedSignature(shared, lines),
+      );
+      for (const line of lines) {
         if (shared.has(line.ingredientEntryId)) continue;
         const consumers =
           demands.get(line.ingredientEntryId) ?? new Map<string, D>();
-        const key = consumerKey(meal, dish.dishId);
-        const deficit = round1
-          ? round1Deficit(
-              line.quantityPerPortion.mul(round1Portions),
-              round1Supply.get(`${key}|${line.ingredientEntryId}`) ?? [],
-              line.unit,
-            )
-          : new Decimal(0);
         consumers.set(
           key,
           (consumers.get(key) ?? new Decimal(0)).add(
-            line.quantityPerPortion.mul(portions).add(deficit),
+            line.quantityPerPortion.mul(portions),
           ),
         );
         demands.set(line.ingredientEntryId, consumers);
+        if (!round1) continue;
+        const needKey = `${key}|${line.ingredientEntryId}`;
+        const current = round1Need.get(needKey) ?? {
+          entryId: line.ingredientEntryId,
+          key,
+          need: new Decimal(0),
+          unit: line.unit,
+          supplied: [],
+        };
+        current.need = current.need.add(
+          convertQuantity(
+            line.quantityPerPortion.mul(round1Portions),
+            line.unit,
+            current.unit,
+          ),
+        );
+        current.supplied.push(
+          ...(round1Supply.get(
+            `${meal.menuDayId}|${meal.mealType}|${dish.dishId}|${line.ingredientEntryId}`,
+          ) ?? []),
+        );
+        round1Need.set(needKey, current);
       }
     }
+  }
+  for (const row of round1Need.values()) {
+    const deficit = round1Deficit(row.need, row.supplied, row.unit);
+    if (!deficit.gt(0)) continue;
+    const consumers = demands.get(row.entryId)!;
+    consumers.set(
+      row.key,
+      (consumers.get(row.key) ?? new Decimal(0)).add(deficit),
+    );
   }
   return { ...context, demands };
 }
@@ -696,22 +760,103 @@ async function extendMealSeasonings(
   });
 }
 
+/**
+ * Suất Đợt 2 của từng thực đơn (cùng cách tính với lập lô Đợt 2): trọng số chia phần gộp Đợt 2
+ * cho các dòng nối của lô nấu chung (cooking-batch-shared-planning).
+ */
+export async function round2MenuPortions(
+  tx: Tx,
+  round2: RoundKey,
+  meals: readonly RoundMeal[],
+): Promise<Map<string, number>> {
+  const weights = new Map<string, number>();
+  if (!meals.length) return weights;
+  const context = {
+    gradePortions: await repository.gradePortions(tx, round2),
+    actualByMeal: await repository.actualMealGradePortions(
+      tx,
+      round2.schoolId,
+      round2.deliveryDate,
+    ),
+  };
+  for (const meal of meals) {
+    if (weights.has(meal.menuDayId)) continue;
+    const menu = await kitchenRepository.findPlanMeal(
+      tx,
+      meal.menuDayId,
+      meal.mealType,
+      round2.schoolId,
+    );
+    weights.set(
+      meal.menuDayId,
+      menu ? mealPortions(2, menu, context, meal.mealType) : 0,
+    );
+  }
+  return weights;
+}
+
+type RecipeLine = ReturnType<typeof roundDishRecipeLines>[number];
+type FallbackLine = {
+  ingredientId: string;
+  quantityPerPortion: string;
+  unit: string;
+};
+
+/** Một thực đơn khối có món trong bữa (một dòng `MenuDayDish`). */
+interface PlanMember {
+  meal: RoundMeal;
+  menu: PlanMenu;
+  portions: number;
+  recipe: RecipeLine[];
+  fallback: FallbackLine[];
+}
+
+/**
+ * Kế hoạch lập lô của một món trong một bữa, gộp các thực đơn khối cùng tập gia vị dùng chung
+ * (cooking-batch-shared-planning). `meal`/`menu` là thực đơn chính (id nhỏ nhất).
+ */
 interface MealPlan {
   meal: RoundMeal;
+  key: string;
+  members: PlanMember[];
   dishId: string;
   dishName: string;
   portions: number;
   menu: PlanMenu;
-  recipe: ReturnType<typeof roundDishRecipeLines>;
+  recipe: RecipeLine[];
   lines: SampleLine[];
   standard: D;
   unit: string;
   ratio: ReturnType<typeof sampleRatio>;
-  fallback: {
-    ingredientId: string;
-    quantityPerPortion: string;
-    unit: string;
-  }[];
+  fallback: FallbackLine[];
+}
+
+/** Định lượng/suất bình quân theo suất của các thực đơn: tổng lượng = Σ suất × định lượng từng thực đơn. */
+export function weightedRecipe(
+  members: readonly { portions: number; recipe: readonly RecipeLine[] }[],
+): RecipeLine[] {
+  const total = members.reduce((sum, member) => sum + member.portions, 0);
+  const lines = new Map<string, RecipeLine>();
+  for (const member of members)
+    for (const line of member.recipe) {
+      const current = lines.get(line.ingredientEntryId);
+      const amount = convertQuantity(
+        line.quantityPerPortion.mul(member.portions),
+        line.unit,
+        current?.unit ?? line.unit,
+      );
+      if (!current)
+        lines.set(line.ingredientEntryId, {
+          ...line,
+          quantityPerPortion: amount,
+        });
+      else current.quantityPerPortion = current.quantityPerPortion.add(amount);
+    }
+  return [...lines.values()].map((line) => ({
+    ...line,
+    quantityPerPortion:
+      total > 0 ? line.quantityPerPortion.div(total) : line.quantityPerPortion,
+  }));
 }
 
 /** The caller holds the round advisory lock. */
@@ -805,6 +950,27 @@ export async function planRoundDish(
     const recipe = allLines.filter(
       (line) => !shared.has(line.ingredientEntryId),
     );
+    const member: PlanMember = {
+      meal,
+      menu,
+      portions,
+      recipe: recipe.length ? recipe : allLines,
+      fallback: dish.ingredients.map((line) => ({
+        ingredientId: line.ingredientId,
+        quantityPerPortion: line.quantityPerPortion.toString(),
+        unit: line.unit,
+      })),
+    };
+    const key = consumerKey(
+      meal.mealType,
+      dish.dishId,
+      sharedSignature(shared, allLines),
+    );
+    const existing = plans.find((plan) => plan.key === key);
+    if (existing) {
+      existing.members.push(member);
+      continue;
+    }
     const standardLines = occurrence.Dish.dishIngredientEntries.map((line) => {
       if (line.IngredientEntry.schoolId !== schoolId)
         throw new HttpError(409, "Nguyên liệu món không thuộc trường");
@@ -828,23 +994,37 @@ export async function planRoundDish(
     const ratio = sampleRatio(standard, amount, standardLines);
     plans.push({
       meal,
+      key,
+      members: [member],
       dishId: dish.dishId,
       dishName: occurrence.Dish.name,
       portions,
       menu,
-      recipe: recipe.length ? recipe : allLines,
+      recipe: member.recipe,
       lines: sampleLines(standardLines, ratio.ratio).filter(
         (line) => !shared.has(line.ingredientEntryId),
       ),
       standard,
       unit,
       ratio,
-      fallback: dish.ingredients.map((line) => ({
-        ingredientId: line.ingredientId,
-        quantityPerPortion: line.quantityPerPortion.toString(),
-        unit: line.unit,
-      })),
+      fallback: member.fallback,
     });
+  }
+  // Gộp thành viên: thực đơn chính = id nhỏ nhất (ổn định), suất = tổng, định lượng bình quân theo suất.
+  for (const plan of plans) {
+    plan.members.sort((a, b) =>
+      a.meal.menuDayId.localeCompare(b.meal.menuDayId),
+    );
+    const [primary] = plan.members;
+    plan.meal = primary.meal;
+    plan.menu = primary.menu;
+    plan.fallback = primary.fallback;
+    plan.portions = plan.members.reduce(
+      (sum, member) => sum + member.portions,
+      0,
+    );
+    plan.recipe =
+      plan.members.length > 1 ? weightedRecipe(plan.members) : primary.recipe;
   }
   if (!plans.length)
     throw new HttpError(409, "Chưa có số suất của đợt cho món trong thực đơn");
@@ -879,33 +1059,41 @@ export async function planRoundDish(
       ? { gradePortions: context.gradePortions, actualByMeal: null }
       : null;
   for (const plan of plans) {
-    const key = consumerKey(plan.meal, plan.dishId);
-    // Gia vị dùng chung giữ theo tổng suất của bữa.
+    const key = plan.key;
+    // Gia vị dùng chung giữ theo tổng suất của bữa, theo từng thực đơn khối.
     // Các món cùng bữa dùng chung lượng gia vị đã giữ (có thể đã cắt mẫu): chỉ giữ lần đầu.
-    if (round.batchNo === 1) {
-      if (!(await repository.seasoningLots(tx, plan.meal)).length)
-        await reserveMealSeasonings(
+    for (const member of plan.members) {
+      if (round.batchNo === 1) {
+        if (!(await repository.seasoningLots(tx, member.meal)).length)
+          await reserveMealSeasonings(
+            tx,
+            member.meal,
+            schoolId,
+            deliveryDate,
+            member.portions,
+            mode,
+          );
+      } else
+        await extendMealSeasonings(
           tx,
-          plan.meal,
+          member.meal,
           schoolId,
           deliveryDate,
-          plan.portions,
+          mealPortions(1, member.menu, round1Context!, member.meal.mealType) +
+            member.portions,
           mode,
         );
-    } else
-      await extendMealSeasonings(
-        tx,
-        plan.meal,
-        schoolId,
-        deliveryDate,
-        mealPortions(1, plan.menu, round1Context!, plan.meal.mealType) +
-          plan.portions,
-        mode,
-      );
+    }
+    const memberMenuIds = plan.members.map((member) => member.meal.menuDayId);
 
     const leftovers =
       round1 && round.batchNo === 2
-        ? await samples.activeLeftovers(tx, round1.id, plan.meal, plan.dishId)
+        ? await samples.activeLeftovers(
+            tx,
+            round1.id,
+            { menuDayIds: memberMenuIds, mealType: plan.meal.mealType },
+            plan.dishId,
+          )
         : [];
     const leftoverLots = leftovers.map((row) => ({
       rowId: row.id,
@@ -1049,7 +1237,7 @@ export async function planRoundDish(
     if (round.batchNo === 2) {
       const r1Rows = await repository.round1BatchesForMealDish(
         tx,
-        plan.meal,
+        { menuDayIds: memberMenuIds, mealType: plan.meal.mealType },
         plan.dishId,
       );
       const keyOf = (
@@ -1144,6 +1332,17 @@ export async function planRoundDish(
       id: string;
       policy: { fresh: SamplePolicy; stock: SamplePolicy } | null;
     }[] = [];
+    // Dòng nối: mỗi lô phục vụ mọi thực đơn của nhóm, suất chia theo suất từng thực đơn.
+    const menuShares = splitPortionsMatrix(
+      batchesToCreate.map((batch) => new Decimal(batch.plannedPortions)),
+      plan.members.map((member) => member.portions),
+    );
+    const profiles = plan.members.flatMap((member) =>
+      (member.menu.WeeklyMenu?.grades ?? []).map(({ gradeId }) => ({
+        gradeId,
+        lines: member.fallback,
+      })),
+    );
     for (const [index, batch] of batchesToCreate.entries()) {
       const usesLeftover = batch.lots.some((lot) =>
         leftoverIds.has(lot.ingredientLotId),
@@ -1200,15 +1399,19 @@ export async function planRoundDish(
               standardQuantitySnapshot: plan.standard,
               allocationRecipeSnapshot: {
                 version: 1,
-                profiles: (plan.menu.WeeklyMenu?.grades ?? []).map(
-                  ({ gradeId }) => ({ gradeId, lines: plan.fallback }),
-                ),
+                profiles,
                 fallback: plan.fallback,
               },
             },
           },
         },
         toRows(batch.lots).map((row) => ({ ...row, dishId: plan.dishId })),
+        plan.members.map((member, column) => ({
+          dishId: plan.dishId,
+          menuDayId: member.meal.menuDayId,
+          mealType: member.meal.mealType,
+          plannedPortions: menuShares[index][column],
+        })),
       );
       created.push({ id: child.id, policy: samplePolicy });
     }
