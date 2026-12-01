@@ -1182,6 +1182,22 @@ type Detail = KitchenDetailRow;
 type Tx = Prisma.TransactionClient;
 type PlanInput = KitchenPlanInput;
 
+/**
+ * Mọi thực đơn mẻ phục vụ, lấy từ bảng nối của các món trong mẻ. Mẻ cũ chưa có dòng nối
+ * thì chỉ phục vụ thực đơn chính.
+ */
+function servedMenuDayIds(batch: {
+  menuDayId: string;
+  dishes: readonly { menuDishes?: readonly { menuDayId: string }[] }[];
+}): string[] {
+  const ids = new Set(
+    batch.dishes.flatMap((dish) =>
+      (dish.menuDishes ?? []).map((row) => row.menuDayId),
+    ),
+  );
+  return ids.size ? [...ids].sort() : [batch.menuDayId];
+}
+
 function dto(batch: Detail): CookingBatchDetailDTO {
   const lots = batch.cookingBatchLots.map((lot) => ({
     dishId: lot.dishId,
@@ -1227,6 +1243,7 @@ function dto(batch: Detail): CookingBatchDetailDTO {
         : {}),
     },
     menuDayId: batch.menuDayId,
+    menuDayIds: servedMenuDayIds(batch),
     mealType: batch.mealType,
     dishId: batch.dishId,
     cookingModeApplied: batch.cookingModeApplied,
@@ -2257,6 +2274,7 @@ export function createKitchenService(
               : {}),
           },
           menuDayId: batch.menuDayId,
+          menuDayIds: servedMenuDayIds(batch),
           dishId: batch.dishId,
           mealType: batch.mealType,
           cookingModeApplied: batch.cookingModeApplied,
