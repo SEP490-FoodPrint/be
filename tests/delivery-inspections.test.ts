@@ -103,6 +103,62 @@ void test("all four school inspection roles read scoped deliveries, filtered cou
   }
 });
 
+void test("inspection date filter compares the requested delivery date by calendar day, not by the UTC+7 instant", async () => {
+  const principal = {
+    ...testStaff,
+    role: "INGREDIENT_MANAGEMENT_DEPARTMENT",
+    permissions: ["delivery.view"],
+  };
+  const wheres: string[] = [];
+  const database = {
+    ingredientEntry: { findMany: () => Promise.resolve([]) },
+    delivery: {
+      findMany: ({ where }: { where: unknown }) => {
+        wheres.push(JSON.stringify(where));
+        return Promise.resolve([]);
+      },
+      groupBy: () => Promise.resolve([]),
+    },
+  };
+  const service = createDeliveryInspectionService(
+    () => Promise.resolve(database as never),
+    // Thứ Năm 17/12/2026 08:00 giờ trường.
+    () => new Date("2026-12-17T01:00:00Z"),
+  );
+  const requestedDays = (where: string) =>
+    /"requestedDeliveryDate":\{"gte":"([^"]+)","lt":"([^"]+)"\}/
+      .exec(where)
+      ?.slice(1);
+
+  // Ngày 17/12: xe Đợt 2 chưa có giờ hẹn của đơn 16/12 không được lọt vào.
+  await service.list(
+    validateDeliveryInspectionQuery({ date: "2026-12-17" }),
+    principal,
+  );
+  assert.deepEqual(requestedDays(wheres[0]), [
+    "2026-12-17T00:00:00.000Z",
+    "2026-12-18T00:00:00.000Z",
+  ]);
+  assert.match(
+    wheres[0],
+    /"expectedArrivalAt":\{"gte":"2026-12-16T17:00:00.000Z","lt":"2026-12-17T17:00:00.000Z"\}/,
+  );
+
+  // Tuần chứa 17/12: thứ Hai 14/12 → hết Chủ nhật 20/12.
+  await service.list(
+    validateDeliveryInspectionQuery({ period: "week" }),
+    principal,
+  );
+  assert.deepEqual(requestedDays(wheres[1]), [
+    "2026-12-14T00:00:00.000Z",
+    "2026-12-21T00:00:00.000Z",
+  ]);
+  assert.match(
+    wheres[1],
+    /"arrivedAt":\{"gte":"2026-12-13T17:00:00.000Z","lt":"2026-12-20T17:00:00.000Z"\}/,
+  );
+});
+
 void test("inspection detail keeps separate delivery identities and serializes actual lot quantities", async () => {
   const principal = {
     ...testStaff,
