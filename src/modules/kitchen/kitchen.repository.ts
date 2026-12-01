@@ -19,6 +19,11 @@ export const kitchenDetailSelect = {
       sampleRatio: true,
       standardQuantitySnapshot: true,
       Dish: { select: { name: true } },
+      // Thực đơn mẻ phục vụ (lô nấu chung nhiều khối): nguồn sự thật là bảng nối.
+      menuDishes: {
+        select: { menuDayId: true },
+        orderBy: { menuDayId: "asc" },
+      },
     },
     orderBy: { dishId: "asc" },
   },
@@ -120,6 +125,11 @@ export const kitchenSummarySelect = {
       sampleRatio: true,
       standardQuantitySnapshot: true,
       Dish: { select: { name: true } },
+      // Thực đơn mẻ phục vụ (lô nấu chung nhiều khối): nguồn sự thật là bảng nối.
+      menuDishes: {
+        select: { menuDayId: true },
+        orderBy: { menuDayId: "asc" },
+      },
     },
     orderBy: { dishId: "asc" },
   },
