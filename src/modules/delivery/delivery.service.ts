@@ -38,6 +38,7 @@ import {
   type DeliveryInspectionDetailRow,
   type DeliveryInspectionRow,
   type DeliveryListReader,
+  type InspectionDateRange,
 } from "./delivery.repository";
 import type {
   DeliveryArrivalBodyDTO,
@@ -488,27 +489,39 @@ function inspectionDetailDTO(
   };
 }
 
+/**
+ * Khoảng lọc theo ngày trường (UTC+7). `at` dùng cho cột thời điểm (giờ hẹn, giờ đến…);
+ * `days` dùng cho cột chỉ có ngày (`requested_delivery_date`): Prisma cắt cột @db.Date về
+ * ngày UTC, nên so cột ngày với mốc 17:00Z hôm trước sẽ kéo đơn của ngày hôm trước vào.
+ */
 function inspectionDateRange(
   period: DeliveryInspectionQueryDTO["period"],
   now: Date,
   date?: string,
-) {
+): InspectionDateRange | undefined {
+  let firstDay: string;
+  let dayCount = 1;
   if (date) {
-    const start = new Date(`${date}T00:00:00+07:00`);
-    return {
-      gte: start,
-      lt: new Date(start.getTime() + 86400000),
-    };
+    firstDay = date;
+  } else {
+    if (period === "ALL") return undefined;
+    const schoolDay = new Date(now.getTime() + 7 * 3600000);
+    firstDay = schoolDay.toISOString().slice(0, 10);
+    if (period === "week") {
+      firstDay = shiftIsoDate(firstDay, -((schoolDay.getUTCDay() + 6) % 7));
+      dayCount = 7;
+    }
   }
-  if (period === "ALL") return undefined;
-  const schoolDay = new Date(now.getTime() + 7 * 3600000);
-  const targetDate = schoolDay.toISOString().slice(0, 10);
-  const start = new Date(`${targetDate}T00:00:00+07:00`);
-  if (period === "week")
-    start.setUTCDate(start.getUTCDate() - ((schoolDay.getUTCDay() + 6) % 7));
+  const lastDay = shiftIsoDate(firstDay, dayCount);
   return {
-    gte: start,
-    lt: new Date(start.getTime() + (period === "week" ? 7 : 1) * 86400000),
+    at: {
+      gte: new Date(`${firstDay}T00:00:00+07:00`),
+      lt: new Date(`${lastDay}T00:00:00+07:00`),
+    },
+    days: {
+      gte: new Date(`${firstDay}T00:00:00Z`),
+      lt: new Date(`${lastDay}T00:00:00Z`),
+    },
   };
 }
 

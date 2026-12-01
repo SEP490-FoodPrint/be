@@ -304,10 +304,16 @@ export const dryOnlyDeliveryWhere = {
   ],
 } satisfies Prisma.DeliveryWhereInput;
 
+/** Khoảng lọc ngày kiểm nhận: `at` cho cột thời điểm, `days` cho cột chỉ có ngày. */
+export type InspectionDateRange = {
+  at: { gte: Date; lt: Date };
+  days: { gte: Date; lt: Date };
+};
+
 function inspectionWhere(
   schoolId: string,
   query: DeliveryInspectionQueryFilter,
-  range?: { gte: Date; lt: Date },
+  range?: InspectionDateRange,
   hideDryOnly = false,
 ): Prisma.DeliveryWhereInput {
   return {
@@ -351,16 +357,20 @@ function inspectionWhere(
               // Xe thuộc cả ngày giao dự kiến lẫn ngày đến thực tế: bấm "xe đến" sớm/muộn không làm
               // xe biến khỏi ngày giao của nó với các bộ phận kiểm tra khác.
               OR: [
-                { expectedArrivalAt: range },
-                { arrivedAt: range },
-                { arrivedAt: null, expectedArrivalAt: null, receivedAt: range },
+                { expectedArrivalAt: range.at },
+                { arrivedAt: range.at },
+                {
+                  arrivedAt: null,
+                  expectedArrivalAt: null,
+                  receivedAt: range.at,
+                },
                 // Ngày tạo chỉ là dự phòng cuối khi đơn không có ngày trường yêu cầu giao:
                 // đơn tạo hôm nay nhưng hẹn giao ngày mai không hiện vào hôm nay.
                 {
                   arrivedAt: null,
                   expectedArrivalAt: null,
                   receivedAt: null,
-                  createdAt: range,
+                  createdAt: range.at,
                   OR: [
                     { supplyRequestId: null },
                     { SupplyRequest: { is: { requestedDeliveryDate: null } } },
@@ -372,7 +382,7 @@ function inspectionWhere(
                   arrivedAt: null,
                   expectedArrivalAt: null,
                   SupplyRequest: {
-                    requestedDeliveryDate: range,
+                    requestedDeliveryDate: range.days,
                   },
                 },
               ],
@@ -706,7 +716,7 @@ export const deliveryInspectionRepository = {
     tx: Tx,
     schoolId: string,
     query: DeliveryInspectionQueryFilter,
-    range?: { gte: Date; lt: Date },
+    range?: InspectionDateRange,
     hideDryOnly = false,
   ) {
     return tx.delivery.findMany({
@@ -721,7 +731,7 @@ export const deliveryInspectionRepository = {
     tx: Tx,
     schoolId: string,
     query: DeliveryInspectionQueryFilter,
-    range?: { gte: Date; lt: Date },
+    range?: InspectionDateRange,
     hideDryOnly = false,
   ) {
     return tx.delivery.groupBy({
