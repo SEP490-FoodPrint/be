@@ -77,6 +77,10 @@ export type DemandItem = {
   sampleCompensationQuantity?: number;
   /** Lượng đặt: Đợt 1 = floor(quantity); Đợt 2 = quantity + carryOverQuantity + sampleCompensationQuantity. */
   orderQuantity: number;
+  /** True nếu đơn vị đặt thuộc nhóm đếm được (cái, quả, gói...). */
+  isCountUnit?: boolean;
+  /** Lượng đặt đã làm tròn trần (Math.ceil) nếu là đơn vị đếm ở Đợt 2; ngược lại bằng orderQuantity. */
+  roundedOrderQuantity?: number;
   details: DemandDetail[];
 };
 
@@ -167,6 +171,44 @@ const UNIT_ALIASES: Record<string, string> = {
   liter: "l",
 };
 const canon = (u: string) => UNIT_ALIASES[norm(u)] ?? norm(u);
+
+const NON_COUNT_UNITS = new Set([
+  "kg",
+  "g",
+  "gam",
+  "gram",
+  "mg",
+  "lạng",
+  "l",
+  "ml",
+  "lít",
+  "lit",
+  "liter",
+  "mililit",
+  "cc",
+]);
+
+export const isCountUnit = (unit: string): boolean => {
+  const c = canon(unit);
+  return Boolean(c) && !NON_COUNT_UNITS.has(c);
+};
+
+export const applyCountRounding = (
+  items: DemandItem[],
+  batchNo: 1 | 2,
+): DemandItem[] =>
+  items.map((item) => {
+    const count = item.isCountUnit ?? isCountUnit(item.unit);
+    const rounded =
+      batchNo === 2 && count
+        ? Math.ceil(Math.max(0, item.orderQuantity - 1e-9))
+        : item.orderQuantity;
+    return {
+      ...item,
+      isCountUnit: count,
+      roundedOrderQuantity: rounded,
+    };
+  });
 
 /** Hệ số quy đổi từ đơn vị công thức sang đơn vị đặt hàng; null nếu không quy đổi được. */
 export function unitFactor(from: string, to: string): number | null {
@@ -342,6 +384,12 @@ export function computeFreshDemand(
     } else {
       item.orderQuantity = item.quantity;
     }
+    const count = isCountUnit(item.unit);
+    item.isCountUnit = count;
+    item.roundedOrderQuantity =
+      input.batchNo === 2 && count
+        ? Math.ceil(Math.max(0, item.orderQuantity - 1e-9))
+        : item.orderQuantity;
   }
 
   return {
@@ -750,6 +798,7 @@ export async function loadFreshDemand(
         quantity: Number(row.sampleQuantity),
       })),
     );
+    result.items = applyCountRounding(result.items, 2);
     return {
       date,
       schoolWide: menus.every((m) => m.isSchoolWide),

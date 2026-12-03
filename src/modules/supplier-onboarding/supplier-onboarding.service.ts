@@ -1217,8 +1217,12 @@ export function createOrderIntakeService(
             );
             if (
               !expected ||
-              Math.abs(round3(item.quantity) - round3(expected.orderQuantity)) >
-                0.0005
+              Math.abs(
+                round3(item.quantity) -
+                  round3(
+                    expected.roundedOrderQuantity ?? expected.orderQuantity,
+                  ),
+              ) > 0.0005
             )
               throw new HttpError(
                 400,
