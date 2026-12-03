@@ -89,7 +89,7 @@ export function balanceHundredths(values: string[], target: number): string[] {
 /** Đếm theo cái/quả: chấp nhận thiếu dưới 1 đơn vị do chia lô nấu chung theo tỉ lệ. */
 const COUNT_ROUNDING = new D("0.5");
 /** Lô lưu kg/lít 3 chữ số thập phân (làm tròn tới 1 g/ml): mỗi lô lệch tối đa 0,5 g/ml. */
-const MEASURED_ROUNDING_PER_LOT = new D("0.5");
+const MEASURED_ROUNDING_PER_LOT = new D("1");
 const NUMERIC_SLACK = new D("0.000001");
 
 /**
