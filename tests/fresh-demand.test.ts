@@ -2,7 +2,9 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   applyCarryOver,
+  applyCountRounding,
   computeFreshDemand,
+  isCountUnit,
   unitFactor,
   type CalcInput,
 } from "../src/modules/supply-order/fresh-demand.service";
@@ -338,4 +340,54 @@ void test("Điểm danh theo bữa: lớp phải chốt mọi bữa có thực �
   assert.equal(summary.actualByMeal.get("LUNCH")!.get(G1), 58);
   assert.equal(summary.actualByMeal.get("AFTERNOON")!.get(G1), 31);
   assert.equal(summary.actualByMeal.get("AFTERNOON")!.has(G2), false);
+});
+
+void test("isCountUnit phân biệt đúng đơn vị đếm và mass/volume", () => {
+  assert.equal(isCountUnit("quả"), true);
+  assert.equal(isCountUnit("cái"), true);
+  assert.equal(isCountUnit("gói"), true);
+  assert.equal(isCountUnit("kg"), false);
+  assert.equal(isCountUnit("g"), false);
+  assert.equal(isCountUnit("lít"), false);
+  assert.equal(isCountUnit("ml"), false);
+});
+
+void test("applyCountRounding chỉ làm tròn trần đơn vị đếm ở Đợt 2", () => {
+  const baseItem = {
+    ingredientEntryId: "e1",
+    ingredientId: "i1",
+    name: "Trứng gà",
+    unit: "quả",
+    supplierId: "s1",
+    supplierName: "NCC",
+    quantity: 213.5,
+    carryOverQuantity: 0,
+    sampleCompensationQuantity: 0,
+    orderQuantity: 213.5,
+    details: [],
+  };
+
+  const [b2Count] = applyCountRounding([baseItem], 2);
+  assert.equal(b2Count.isCountUnit, true);
+  assert.equal(b2Count.orderQuantity, 213.5);
+  assert.equal(b2Count.roundedOrderQuantity, 214);
+
+  const [b2FloatEdge] = applyCountRounding(
+    [{ ...baseItem, orderQuantity: 214.0000000001 }],
+    2,
+  );
+  assert.equal(b2FloatEdge.roundedOrderQuantity, 214);
+
+  const [b2Mass] = applyCountRounding(
+    [{ ...baseItem, unit: "kg", orderQuantity: 12.345 }],
+    2,
+  );
+  assert.equal(b2Mass.isCountUnit, false);
+  assert.equal(b2Mass.roundedOrderQuantity, 12.345);
+
+  const [b1Count] = applyCountRounding(
+    [{ ...baseItem, orderQuantity: 213 }],
+    1,
+  );
+  assert.equal(b1Count.roundedOrderQuantity, 213);
 });
