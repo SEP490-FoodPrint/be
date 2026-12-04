@@ -141,7 +141,7 @@ export type CalcInput = {
       name: string;
       handlingType: string;
       active: boolean;
-      /** Định lượng thành phẩm cho 1 suất. */
+      /** Định lượng thành phẩm cho 1 suất, chưa làm tròn (required × khẩu phần / mốc chuẩn). */
       requiredQuantity: number;
       /** Tỷ lệ hao hụt của nguyên liệu trong danh mục trường (0 <= r < 1). */
       wasteRate?: number;
@@ -329,10 +329,12 @@ export function computeFreshDemand(
             continue;
           }
           // Kho đặt theo lượng sống: thành phẩm / (1 − tỷ lệ hao hụt).
-          const perPortion = mul(
-            grossFromNet(line.requiredQuantity, line.wasteRate ?? 0).toNumber(),
-            factor,
-          );
+          // Không làm tròn định lượng 1 suất: chỉ làm tròn ở lượng của dòng (6 chữ số đơn vị đặt).
+          const perPortion =
+            grossFromNet(
+              line.requiredQuantity,
+              line.wasteRate ?? 0,
+            ).toNumber() * factor;
           const portions =
             input.batchNo === 2
               ? (mealPortions.get(`${g.gradeId}:${mealType}`) ?? 0)
@@ -358,7 +360,7 @@ export function computeFreshDemand(
             mealType,
             gradeId: g.gradeId,
             gradeName: gradeName.get(g.gradeId) ?? g.gradeName,
-            quantityPerPortion: line.requiredQuantity,
+            quantityPerPortion: Number(line.requiredQuantity.toFixed(3)),
             recipeUnit: line.unit,
             portions,
             quantity,
@@ -686,6 +688,7 @@ export async function loadFreshDemand(
       recipe.dish.standardQuantity,
       recipe.portionQuantity,
       recipe.dish.dishIngredientEntries,
+      { exact: true },
     ).map((line) => ({
       dishId: recipe.dishId,
       gradeId: recipe.gradeId,
@@ -852,10 +855,11 @@ async function evaluateBatch2DecisionFromLoaded(
           if (line.handlingType !== "DIRECT_USE" || !line.active) continue;
           const factor = unitFactor(line.unit, line.orderUnit);
           if (factor === null) continue;
-          const perPortion = mul(
-            grossFromNet(line.requiredQuantity, line.wasteRate ?? 0).toNumber(),
-            factor,
-          );
+          const perPortion =
+            grossFromNet(
+              line.requiredQuantity,
+              line.wasteRate ?? 0,
+            ).toNumber() * factor;
           const qty = mul(perPortion, actualPortions);
           const cur = needed.get(line.ingredientEntryId) ?? {
             ingredientEntryId: line.ingredientEntryId,
@@ -1042,6 +1046,7 @@ export async function evaluateBatch2Skip(
       recipe.dish.standardQuantity,
       recipe.portionQuantity,
       recipe.dish.dishIngredientEntries,
+      { exact: true },
     )) {
       const key = recipeKey(recipe.dishId, recipe.gradeId);
       const list = recipes.get(key) ?? [];

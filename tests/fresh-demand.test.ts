@@ -75,6 +75,39 @@ void test("Đợt 1 chia floor theo từng khối và cộng cả bữa chính +
   assert.equal(qty(r, "mushroom"), 3.3);
 });
 
+void test("Lượng đặt tính từ định lượng chưa làm tròn, chỉ làm tròn ở tổng", () => {
+  // Mốc chuẩn 30 g có 10 g gà: khối 1 (10 g) = 10/3 g/suất, khối 2 (20 g) = 20/3 g/suất.
+  const r = computeFreshDemand(
+    base({
+      // Đợt 1 = nửa số suất dự kiến: 500 và 200 suất.
+      planned: new Map([
+        [G1, 1000],
+        [G2, 400],
+      ]),
+      menus: [
+        {
+          id: "m",
+          title: "Toàn trường",
+          isSchoolWide: true,
+          gradeIds: [],
+          dishes: [dishes[0]],
+        },
+      ],
+      recipes: new Map([
+        [`ga:${G1}`, [line("chicken", "Thịt gà", 10 / 3)]],
+        [`ga:${G2}`, [line("chicken", "Thịt gà", 20 / 3)]],
+      ]),
+    }),
+  );
+  const item = r.items.find((i) => i.ingredientEntryId === "chicken")!;
+  assert.equal(item.quantity, 3);
+  assert.equal(item.orderQuantity, 3);
+  assert.deepEqual(
+    item.details.map((d) => d.quantityPerPortion),
+    [3.333, 6.667],
+  );
+});
+
 void test("Thực đơn tách khối cho kết quả giống thực đơn toàn trường", () => {
   const r = computeFreshDemand(
     base({
