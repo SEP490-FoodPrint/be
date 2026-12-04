@@ -50,9 +50,10 @@ export function standardQuantityIssue(
 }
 
 /**
- * Định lượng 1 suất = required × portion / standard, làm tròn 3 chữ số thập phân ROUND_HALF_UP (FR-003).
+ * Định lượng 1 suất chưa làm tròn = required × portion / standard.
+ * Dùng khi cần nhân với số suất rồi mới làm tròn ở tổng (vd. lượng đặt hàng).
  */
-export function scaleDishQuantity(
+export function exactDishQuantity(
   requiredQuantity: DecimalInput,
   portionQuantity: DecimalInput,
   standardQuantity: DecimalInput,
@@ -61,14 +62,29 @@ export function scaleDishQuantity(
   if (!standard.gt(0)) throw new RangeError("Mốc chuẩn phải lớn hơn 0");
   return new Decimal(requiredQuantity)
     .mul(new Decimal(portionQuantity))
-    .div(standard)
-    .toDecimalPlaces(3, Decimal.ROUND_HALF_UP);
+    .div(standard);
+}
+
+/**
+ * Định lượng 1 suất = required × portion / standard, làm tròn 3 chữ số thập phân ROUND_HALF_UP (FR-003).
+ */
+export function scaleDishQuantity(
+  requiredQuantity: DecimalInput,
+  portionQuantity: DecimalInput,
+  standardQuantity: DecimalInput,
+): Prisma.Decimal {
+  return exactDishQuantity(
+    requiredQuantity,
+    portionQuantity,
+    standardQuantity,
+  ).toDecimalPlaces(3, Decimal.ROUND_HALF_UP);
 }
 
 /**
  * Tính định lượng 1 suất cho từng dòng công thức mốc chuẩn.
  * Nhân tỉ lệ khẩu phần cho tất cả các đơn vị.
  * `portionQuantity` null/undefined nghĩa là dùng đúng mốc chuẩn (tỉ lệ 1, thực đơn toàn trường).
+ * `exact`: không làm tròn định lượng 1 suất (người gọi tự làm tròn ở tổng).
  */
 export function scaleDishLines<
   L extends { requiredQuantity: DecimalInput; unit: string },
@@ -76,15 +92,13 @@ export function scaleDishLines<
   standardQuantity: DecimalInput,
   portionQuantity: DecimalInput | null | undefined,
   lines: readonly L[],
+  { exact = false }: { exact?: boolean } = {},
 ): (Omit<L, "requiredQuantity"> & { requiredQuantity: Prisma.Decimal })[] {
   const portion = portionQuantity ?? standardQuantity;
+  const scale = exact ? exactDishQuantity : scaleDishQuantity;
   return lines.map((line) => ({
     ...line,
-    requiredQuantity: scaleDishQuantity(
-      line.requiredQuantity,
-      portion,
-      standardQuantity,
-    ),
+    requiredQuantity: scale(line.requiredQuantity, portion, standardQuantity),
   }));
 }
 

@@ -11,6 +11,7 @@ import { vietnamToday } from "../src/utils/date-time";
 import { validateDishRecipe } from "../src/modules/dish/dish.validation";
 import {
   isScaledUnit,
+  exactDishQuantity,
   scaleDishLines,
   scaleDishQuantity,
   standardQuantityIssue,
@@ -341,6 +342,36 @@ void test("dish portion helper rounds half up to three decimals", () => {
       { requiredQuantity: "60", unit: "g" },
     ])[0].requiredQuantity.toString(),
     "60",
+  );
+});
+
+void test("exact dish quantity keeps the fraction until the caller rounds the total", () => {
+  // Mốc chuẩn 30 g có 10 g gà; khối A khẩu phần 10 g, khối B 20 g.
+  const a = exactDishQuantity("10", "10", "30");
+  const b = exactDishQuantity("10", "20", "30");
+  assert.equal(
+    a.mul(500).add(b.mul(200)).toDecimalPlaces(3).toString(),
+    "3000",
+  );
+  // Làm tròn định lượng 1 suất trước khi nhân thì lệch: 500 × 3,333 + 200 × 6,667.
+  assert.equal(
+    scaleDishQuantity("10", "10", "30")
+      .mul(500)
+      .add(scaleDishQuantity("10", "20", "30").mul(200))
+      .toString(),
+    "2999.9",
+  );
+  const [line] = scaleDishLines(
+    "30",
+    "10",
+    [{ requiredQuantity: "10", unit: "g" }],
+    {
+      exact: true,
+    },
+  );
+  assert.equal(
+    line.requiredQuantity.mul(3).toDecimalPlaces(9).toString(),
+    "10",
   );
 });
 
