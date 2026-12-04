@@ -1,8 +1,60 @@
 import type { Prisma } from "../../generated/prisma/client";
 import type { DishMealType } from "../../generated/prisma/enums";
+import { getPrisma } from "../../utils/database";
 import { HttpError } from "../../utils/http-error";
+import { listWindow, type ListQuery } from "../../utils/list-query";
 type Tx = Prisma.TransactionClient;
+
+const schoolMeals = {
+  select: { schoolMeal: { select: { code: true, name: true } } },
+  orderBy: [
+    { schoolMeal: { sortOrder: "asc" } },
+    { schoolMeal: { code: "asc" } },
+  ],
+} as const satisfies Prisma.DishSchoolMealFindManyArgs;
+
+const dishListSelect = {
+  id: true,
+  schoolId: true,
+  name: true,
+  category: true,
+  mealType: true,
+  description: true,
+  status: true,
+  createdAt: true,
+  updatedAt: true,
+  schoolMeals,
+} as const satisfies Prisma.DishSelect;
+
+type ListRow = Prisma.DishGetPayload<{ select: typeof dishListSelect }>;
+type ListArguments = Pick<
+  Prisma.DishFindManyArgs,
+  "skip" | "take" | "orderBy" | "where"
+> & {
+  select: typeof dishListSelect;
+};
+export type DishListReader = (args: ListArguments) => Promise<ListRow[]>;
+
+const readFromDatabase: DishListReader = async (args) =>
+  (await getPrisma()).dish.findMany(args);
+
+export function createDishListRepository(
+  read: DishListReader = readFromDatabase,
+) {
+  return {
+    list(query: ListQuery, where: Prisma.DishWhereInput) {
+      return read({
+        ...listWindow(query),
+        where,
+        select: dishListSelect,
+        orderBy: [{ id: "asc" }],
+      });
+    },
+  };
+}
+
 const recipeInclude = {
+  schoolMeals,
   gradeRecipes: {
     orderBy: { gradeId: "asc" },
     select: {
@@ -42,6 +94,31 @@ export function dishWriteError(error: unknown): never {
 }
 
 export const dishRecipeRepository = {
+  schoolMealsByCode(tx: Tx, schoolId: string, codes: string[]) {
+    return tx.schoolMeal.findMany({
+      where: { schoolId, code: { in: codes } },
+      select: { id: true, code: true },
+    });
+  },
+  async replaceSchoolMeals(
+    tx: Tx,
+    schoolId: string,
+    dishId: string,
+    schoolMealIds: string[],
+    isUpdate: boolean,
+  ) {
+    if (isUpdate)
+      await tx.dishSchoolMeal.deleteMany({ where: { dishId, schoolId } });
+    if (schoolMealIds.length) {
+      await tx.dishSchoolMeal.createMany({
+        data: schoolMealIds.map((schoolMealId) => ({
+          dishId,
+          schoolId,
+          schoolMealId,
+        })),
+      });
+    }
+  },
   dishByName(tx: Tx, schoolId: string, name: string) {
     return tx.dish.findFirst({
       where: { schoolId, name: { equals: name, mode: "insensitive" } },

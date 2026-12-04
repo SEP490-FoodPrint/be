@@ -433,9 +433,18 @@ function draftService(
           {
             isSchoolWide: true,
             grades: [],
-            menuDays: [{ menuDayDishes: [{ mealType: "LUNCH" }] }],
+            menuDays: [
+              {
+                menuDayDishes: [
+                  { mealType: "LUNCH", schoolMeal: { code: "LUNCH" } },
+                ],
+              },
+            ],
           },
         ]),
+    },
+    schoolMeal: {
+      findMany: () => Promise.resolve([{ code: "LUNCH", sortOrder: 10 }]),
     },
   } as unknown as Prisma.TransactionClient;
   let created: Record<string, unknown> | undefined;

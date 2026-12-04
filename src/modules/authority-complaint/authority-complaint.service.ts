@@ -1,3 +1,4 @@
+import { mealCodeOf } from "../../utils/school-meal-code";
 import { ORG_TYPES, ROLES } from "../../constants/roles";
 import type { Prisma, PrismaClient } from "../../generated/prisma/client";
 import type { AuthPrincipal } from "../../types/auth";
@@ -184,7 +185,8 @@ function toDetail(
         classId: portion.Class.id,
         className: portion.Class.name,
         mealDate: portion.mealDate.toISOString().slice(0, 10),
-        mealType: portion.mealType,
+        mealType: mealCodeOf(portion),
+        mealName: portion.schoolMeal.name ?? null,
       },
       attachments: mapTicketAttachments(source.Complaint.attachments, storage),
       comments: mapTicketComments(source.Complaint.comments, storage),

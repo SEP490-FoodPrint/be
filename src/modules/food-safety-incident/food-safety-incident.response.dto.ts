@@ -142,6 +142,7 @@ export interface FoodSafetyIncidentFullDetailDTO extends Omit<
     status: "ALLOCATED" | "DISTRIBUTED" | "FINALIZED" | "CANCELLED";
     mealDate: string;
     mealType: string;
+    mealName: string | null;
     classId: string;
     className: string;
   }[];
@@ -261,7 +262,18 @@ export interface TracePayloadV2DTO extends TracePayloadV1DTO {
 export interface FoodSafetyIncidentTraceSnapshotDTO extends FoodSafetyIncidentTraceSnapshotSummaryDTO {
   incidentId: string;
   /** Snapshot cũ giữ payload v1; snapshot mới dùng v2. */
-  payload: TracePayloadV1DTO | TracePayloadV2DTO;
+  payload: Omit<
+    TracePayloadV1DTO | TracePayloadV2DTO,
+    "allocations" | "cookingBatches"
+  > & {
+    allocations: (TracePayloadV1DTO["allocations"][number] & {
+      mealName: string | null;
+    })[];
+    cookingBatches: (TracePayloadV1DTO["cookingBatches"][number] & {
+      mealName: string | null;
+    })[];
+    evidenceFiles?: TracePayloadV2DTO["evidenceFiles"];
+  };
   /** Hash tính lại từ payload đã lưu khớp `payloadHash`. */
   hashMatches: boolean;
 }

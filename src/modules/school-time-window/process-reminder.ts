@@ -228,6 +228,7 @@ export function schoolMilestones(school: ReminderSchool): ProcessMilestone[] {
       minuteOfDay: timeOfDayMinutes(window.timeOfDay),
     });
   }
+  // TODO(Đợt 2): Lập mốc nhắc việc theo school_meals thay cho hai cột giờ của School.
   if (school.lunchTime)
     milestones.push({
       process: "LUNCH",

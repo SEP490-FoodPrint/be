@@ -1,7 +1,13 @@
 import { batchesServingMeal } from "../kitchen/batch-menu-scope";
 import type { Prisma } from "../../generated/prisma/client";
+import type { MealType } from "../../generated/prisma/enums";
 import { getPrisma } from "../../utils/database";
 import { listWindow } from "../../utils/list-query";
+import {
+  mealCodeSelect,
+  mealCodeWhere,
+  menuMealCodeWhere as mealWhere,
+} from "../../utils/school-meal-code";
 /** Classes eligible for one concrete menu day, including legacy school-wide menus. */
 export function classScopeForMenuDay(
   schoolId: string,
@@ -29,18 +35,22 @@ export function classScopeForMenuDay(
 }
 
 type Tx = Prisma.TransactionClient;
-type MealType = "LUNCH" | "AFTERNOON";
 type MenuStatus =
   "DRAFT" | "PENDING_APPROVAL" | "REVISION_REQUIRED" | "APPROVED";
 interface MealReference {
   menuDayId: string;
-  mealType: MealType;
+  mealType: string;
+}
+interface MealWriteReference {
+  menuDayId: string;
+  mealType: MealType | null;
+  schoolMealId: string;
 }
 interface Pagination {
   page: number;
   limit: number;
 }
-interface GroupWrite extends MealReference {
+interface GroupWrite extends MealWriteReference {
   name: string;
   isDefault: boolean;
 }
@@ -58,12 +68,12 @@ interface StandardsWrite {
   dishes: { dishId: string; ingredients: IngredientWrite[] }[];
   seasonings: SeasoningWrite[];
 }
-interface DayIngredientWrite extends IngredientWrite, MealReference {
+interface DayIngredientWrite extends IngredientWrite, MealWriteReference {
   dishId: string;
 }
 interface MealDishKey {
   dishId: string;
-  mealType: MealType;
+  mealType: string;
 }
 interface MenuFilterValues extends Pagination {
   date?: Date;
@@ -76,7 +86,12 @@ interface ReviewWrite {
   decision: "APPROVED" | "REVISION_REQUESTED";
   feedback: string | null;
 }
+const schoolMealCode = mealCodeSelect.schoolMeal;
+const schoolMealNames = {
+  select: { schoolMeals: { select: { code: true, name: true } } },
+} as const;
 const menuDetail = {
+  School: schoolMealNames,
   grades: { include: { grade: { select: { name: true } } } },
   menuDays: {
     orderBy: { menuDate: "asc" },
@@ -92,6 +107,7 @@ const menuDetail = {
         ],
 
         include: {
+          schoolMeal: schoolMealCode,
           Dish: {
             select: {
               id: true,
@@ -108,6 +124,7 @@ const menuDetail = {
             orderBy: { ingredientId: "asc" },
 
             include: {
+              schoolMeal: schoolMealCode,
               ingredient: {
                 select: {
                   id: true,
@@ -128,6 +145,7 @@ const menuDetail = {
 
       portionGroups: {
         include: {
+          schoolMeal: schoolMealCode,
           dishes: { select: { dishId: true } },
 
           avoidances: {
@@ -145,6 +163,7 @@ const menuDetail = {
         orderBy: [{ mealType: "asc" }, { ingredientEntryId: "asc" }],
 
         include: {
+          schoolMeal: schoolMealCode,
           ingredientEntry: {
             select: {
               ingredientId: true,
@@ -159,6 +178,7 @@ const menuDetail = {
 } as const satisfies Prisma.WeeklyMenuInclude;
 
 const menuListInclude = {
+  School: schoolMealNames,
   grades: { include: { grade: { select: { name: true } } } },
   menuDays: {
     orderBy: { menuDate: "asc" },
@@ -174,6 +194,7 @@ const menuListInclude = {
         ],
 
         include: {
+          schoolMeal: schoolMealCode,
           Dish: {
             select: {
               id: true,
@@ -190,6 +211,7 @@ const menuListInclude = {
             orderBy: { ingredientId: "asc" },
 
             include: {
+              schoolMeal: schoolMealCode,
               ingredient: {
                 select: {
                   id: true,
@@ -214,6 +236,7 @@ const menuListInclude = {
           isDefault: true,
 
           mealType: true,
+          schoolMeal: schoolMealCode,
         },
       },
 
@@ -221,6 +244,7 @@ const menuListInclude = {
         orderBy: [{ mealType: "asc" }, { ingredientEntryId: "asc" }],
 
         include: {
+          schoolMeal: schoolMealCode,
           ingredientEntry: {
             select: {
               ingredientId: true,
@@ -272,8 +296,18 @@ function removedDishWhere(
   return {
     menuDayId: menuDayId,
 
-    NOT: { OR: desired },
+    ...(desired.length ? { NOT: { OR: desired.map(mealDishWhere) } } : {}),
   };
+}
+
+function mealDishWhere({ dishId, mealType }: MealDishKey) {
+  return { dishId, ...mealCodeWhere(mealType) };
+}
+
+function batchesServingMenuMeal(
+  meal: MealReference,
+): Prisma.CookingBatchWhereInput {
+  return { dishes: { some: { menuDishes: { some: mealWhere(meal) } } } };
 }
 const assignedMenuScope = {
   OR: [{ isSchoolWide: true }, { grades: { some: {} } }],
@@ -326,6 +360,19 @@ function menuFilterWhere(
   };
 }
 export const menuRepository = {
+  schoolMealIds(client: Tx, schoolId: string) {
+    return client.schoolMeal.findMany({
+      where: { schoolId },
+      select: { id: true, code: true },
+    });
+  },
+  activeSchoolMeals(client: Tx, schoolId: string) {
+    return client.schoolMeal.findMany({
+      where: { schoolId, isActive: true, deletedAt: null },
+      orderBy: [{ sortOrder: "asc" }, { code: "asc" }],
+      select: { code: true, name: true },
+    });
+  },
   academicYears(client: Tx, schoolId: string) {
     return client.schoolAcademicYear.findMany({
       where: { schoolId },
@@ -343,19 +390,20 @@ export const menuRepository = {
     client: Tx,
     schoolId: string,
     menuDayId: string,
-    mealType?: "LUNCH" | "AFTERNOON",
+    mealType?: string,
   ) {
+    const filter = mealType === undefined ? {} : mealCodeWhere(mealType);
     const [ingredients, seasonings] = await Promise.all([
       client.menuDayDishIngredient.findMany({
         where: {
           menuDayId,
-          mealType,
+          ...filter,
           menuDish: { MenuDay: { WeeklyMenu: { schoolId } } },
         },
         select: { dishId: true, ingredientId: true, unit: true },
       }),
       client.menuMealSeasoning.findMany({
-        where: { menuDayId, mealType, menuDay: { WeeklyMenu: { schoolId } } },
+        where: { menuDayId, ...filter, menuDay: { WeeklyMenu: { schoolId } } },
         select: { ingredientEntryId: true, unit: true },
       }),
     ]);
@@ -374,7 +422,7 @@ export const menuRepository = {
         WeeklyMenu: { select: { status: true } },
 
         menuDayDishes: {
-          where: { mealType: meal.mealType },
+          where: mealCodeWhere(meal.mealType),
 
           select: {
             dishId: true,
@@ -440,9 +488,10 @@ export const menuRepository = {
   },
   portionGroups(client: Tx, meal: MealReference) {
     return client.menuMealPortionGroup.findMany({
-      where: meal,
+      where: mealWhere(meal),
 
       include: {
+        schoolMeal: schoolMealCode,
         dishes: { select: { dishId: true } },
 
         avoidances: {
@@ -459,19 +508,19 @@ export const menuRepository = {
     });
   },
   mealBatchCount(client: Tx, meal: MealReference) {
-    return client.cookingBatch.count({ where: batchesServingMeal(meal) });
+    return client.cookingBatch.count({ where: batchesServingMenuMeal(meal) });
   },
   mealSeasoningLotCount(client: Tx, meal: MealReference) {
-    return client.menuMealSeasoningLot.count({ where: meal });
+    return client.menuMealSeasoningLot.count({ where: mealWhere(meal) });
   },
   dailyGroupCount(client: Tx, meal: MealReference) {
     return client.dailyMealPortionGroup.count({
-      where: { portionGroup: meal },
+      where: { portionGroup: mealWhere(meal) },
     });
   },
   portionGroupIds(client: Tx, meal: MealReference) {
     return client.menuMealPortionGroup.findMany({
-      where: meal,
+      where: mealWhere(meal),
 
       select: { id: true },
     });
@@ -483,7 +532,7 @@ export const menuRepository = {
   },
   clearDefaultGroups(client: Tx, meal: MealReference) {
     return client.menuMealPortionGroup.updateMany({
-      where: meal,
+      where: mealWhere(meal),
 
       data: { isDefault: false },
     });
@@ -495,7 +544,7 @@ export const menuRepository = {
   ) {
     return client.menuMealPortionGroup.deleteMany({
       where: {
-        ...meal,
+        ...mealWhere(meal),
 
         id: { notIn: groups.flatMap((g) => (g.id ? [g.id] : [])) },
       },
@@ -523,7 +572,7 @@ export const menuRepository = {
   },
   insertGroupDishes(
     client: Tx,
-    meal: MealReference,
+    meal: MealWriteReference,
     portionGroupId: string,
     dishIds: string[],
   ) {
@@ -552,9 +601,10 @@ export const menuRepository = {
   },
   savedPortionGroups(client: Tx, meal: MealReference) {
     return client.menuMealPortionGroup.findMany({
-      where: meal,
+      where: mealWhere(meal),
 
       include: {
+        schoolMeal: schoolMealCode,
         dishes: { select: { dishId: true } },
 
         avoidances: {
@@ -649,34 +699,37 @@ export const menuRepository = {
   },
   mealIngredients(client: Tx, meal: MealReference) {
     return client.menuDayDishIngredient.findMany({
-      where: meal,
+      where: mealWhere(meal),
+      include: { schoolMeal: schoolMealCode },
 
       orderBy: [{ dishId: "asc" }, { ingredientId: "asc" }],
     });
   },
   mealSeasonings(client: Tx, meal: MealReference) {
     return client.menuMealSeasoning.findMany({
-      where: meal,
+      where: mealWhere(meal),
+      include: { schoolMeal: schoolMealCode },
 
       orderBy: { ingredientEntryId: "asc" },
     });
   },
   mealSeasoningLots(client: Tx, meal: MealReference) {
     return client.menuMealSeasoningLot.findMany({
-      where: meal,
+      where: mealWhere(meal),
+      include: { schoolMeal: schoolMealCode },
 
       orderBy: { id: "asc" },
     });
   },
   deleteMealIngredients(client: Tx, meal: MealReference) {
-    return client.menuDayDishIngredient.deleteMany({ where: meal });
+    return client.menuDayDishIngredient.deleteMany({ where: mealWhere(meal) });
   },
   deleteMealSeasonings(client: Tx, meal: MealReference) {
-    return client.menuMealSeasoning.deleteMany({ where: meal });
+    return client.menuMealSeasoning.deleteMany({ where: mealWhere(meal) });
   },
   insertMealIngredients(
     client: Tx,
-    meal: MealReference,
+    meal: MealWriteReference,
     input: StandardsWrite,
   ) {
     return client.menuDayDishIngredient.createMany({
@@ -693,7 +746,7 @@ export const menuRepository = {
   },
   insertMealSeasonings(
     client: Tx,
-    meal: MealReference,
+    meal: MealWriteReference,
     seasonings: SeasoningWrite[],
   ) {
     return client.menuMealSeasoning.createMany({
@@ -771,14 +824,14 @@ export const menuRepository = {
   },
   recipeRequirements(client: Tx, meal: MealReference) {
     return client.menuDayDishIngredient.findMany({
-      where: meal,
+      where: mealWhere(meal),
 
       include: { ingredient: true },
     });
   },
   seasoningRequirements(client: Tx, meal: MealReference) {
     return client.menuMealSeasoning.findMany({
-      where: meal,
+      where: mealWhere(meal),
 
       include: { ingredientEntry: { include: { Ingredient: true } } },
     });
@@ -801,7 +854,7 @@ export const menuRepository = {
   },
   batchAssignments(client: Tx, meal: MealReference) {
     return client.cookingBatchLot.findMany({
-      where: { CookingBatch: batchesServingMeal(meal) },
+      where: { CookingBatch: batchesServingMenuMeal(meal) },
 
       select: {
         ingredientLotId: true,
@@ -836,7 +889,7 @@ export const menuRepository = {
   },
   seasoningAssignments(client: Tx, meal: MealReference) {
     return client.menuMealSeasoningLot.findMany({
-      where: meal,
+      where: mealWhere(meal),
     });
   },
   ownedMenu(client: Tx, id: string, schoolId: string) {
@@ -927,18 +980,13 @@ export const menuRepository = {
     client: Tx,
     menuDayId: string,
     dishId: string,
-    mealType: MealType,
+    mealType: MealType | null,
     displayOrder: number,
+    schoolMealId: string,
   ) {
     return client.menuDayDish.upsert({
       where: {
-        menuDayId_dishId_mealType: {
-          menuDayId: menuDayId,
-
-          dishId: dishId,
-
-          mealType: mealType,
-        },
+        menuDayId_dishId_schoolMealId: { menuDayId, dishId, schoolMealId },
       },
 
       create: {
@@ -949,12 +997,13 @@ export const menuRepository = {
         mealType: mealType,
 
         displayOrder: displayOrder,
+        schoolMealId,
       },
 
-      update: { displayOrder: displayOrder },
+      update: { displayOrder },
     });
   },
-  createMealDishes(client: Tx, meal: MealReference, dishIds: string[]) {
+  createMealDishes(client: Tx, meal: MealWriteReference, dishIds: string[]) {
     return client.menuDayDish.createMany({
       data: dishIds.map((dishId, index) => ({
         ...meal,
@@ -969,24 +1018,21 @@ export const menuRepository = {
   insertDaySeasonings(
     client: Tx,
     menuDayId: string,
-    mealType: MealType,
+    mealType: MealType | null,
     seasonings: SeasoningWrite[],
+    schoolMealId: string,
   ) {
-    return client.menuMealSeasoning.createMany({
-      data: seasonings.map((s) => ({
-        menuDayId: menuDayId,
-
-        mealType: mealType,
-
-        ...s,
-      })),
-    });
+    return menuRepository.insertMealSeasonings(
+      client,
+      { menuDayId, mealType, schoolMealId },
+      seasonings,
+    );
   },
   removedMealDishes(client: Tx, menuDayId: string, desired: MealDishKey[]) {
     return client.menuDayDish.findMany({
       where: removedDishWhere(menuDayId, desired),
 
-      select: { dishId: true, mealType: true },
+      select: { dishId: true, mealType: true, schoolMeal: schoolMealCode },
     });
   },
   referencedMealDishCount(
@@ -995,7 +1041,7 @@ export const menuRepository = {
     oldDishes: MealDishKey[],
   ) {
     return client.menuMealPortionGroupDish.count({
-      where: { menuDayId: menuDayId, OR: oldDishes },
+      where: { menuDayId, OR: oldDishes.map(mealDishWhere) },
     });
   },
   deleteRemovedMealDishes(
@@ -1239,7 +1285,11 @@ export const menuRepository = {
             note: true,
 
             menuDayDishes: {
-              select: { dishId: true, mealType: true },
+              select: {
+                dishId: true,
+                mealType: true,
+                schoolMeal: schoolMealCode,
+              },
             },
           },
 

@@ -80,14 +80,17 @@ export function createMealAllocationController(
     }),
     confirmDistribution: asyncHandler(async (req, res) => {
       const input = validateConfirmDistribution(req.body);
+      const result = await service.confirmDistribution(
+        input,
+        requirePrincipal(req),
+      );
+      const mealName = result.mealDistribution.find(
+        (meal) => meal.mealType === input.mealType,
+      )?.mealName;
       sendSuccess(
         res,
-        serializeAllocationPortions(
-          await service.confirmDistribution(input, requirePrincipal(req)),
-        ),
-        input.mealType === "LUNCH"
-          ? "Đã xác nhận giao bữa trưa"
-          : "Đã xác nhận giao bữa xế",
+        serializeAllocationPortions(result),
+        mealName ? `Đã xác nhận giao ${mealName}` : "Đã xác nhận giao suất ăn",
       );
     }),
   };

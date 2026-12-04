@@ -139,6 +139,10 @@ void test("organization service maps school rows correctly and respects paginati
     cookingMode: "SEPARATE_BY_LOT",
     lunchTime: new Date("1970-01-01T10:45:00.000Z"),
     afternoonMealTime: new Date("1970-01-01T14:30:00.000Z"),
+    schoolMeals: [
+      { code: "LUNCH", servingStart: new Date("1970-01-01T10:45:00.000Z") },
+      { code: "AFTERNOON", servingStart: new Date("1970-01-01T14:30:00.000Z") },
+    ],
     dryStockMinShelfDays: null,
     boardingScale: "1000",
     status: "ACTIVE",
@@ -348,7 +352,8 @@ void test("public daily menu resolves per-grade portions, ingredients and allerg
   ) => ({
     menuDayId: "day-1",
     dishId: id,
-    mealType: "LUNCH",
+    mealType: "LUNCH" as string | null,
+    schoolMeal: { code: "LUNCH" },
     portionSize: null,
     portionUnit: null,
     displayOrder: Number(id.slice(-1)),
@@ -410,6 +415,7 @@ void test("public daily menu resolves per-grade portions, ingredients and allerg
         name: "Tiêu chuẩn",
         isDefault: true,
         mealType: "LUNCH",
+        schoolMeal: { code: "LUNCH" },
         dishes: [{ dishId: "d1" }, { dishId: "d2" }],
       },
       {
@@ -417,6 +423,7 @@ void test("public daily menu resolves per-grade portions, ingredients and allerg
         name: "Dị ứng thịt",
         isDefault: false,
         mealType: "LUNCH",
+        schoolMeal: { code: "LUNCH" },
         dishes: [{ dishId: "d2" }, { dishId: "d3" }],
       },
     ],
@@ -428,9 +435,36 @@ void test("public daily menu resolves per-grade portions, ingredients and allerg
         id: "school-1",
         lunchTime: null,
         afternoonMealTime: null,
+        schoolMeals: [
+          {
+            code: "LUNCH",
+            name: "Bữa trưa",
+            sortOrder: 2,
+            servingStart: new Date("1970-01-01T11:20:00.000Z"),
+            servingEnd: new Date("1970-01-01T11:50:00.000Z"),
+          },
+          {
+            code: "AFTERNOON",
+            name: "Bữa xế",
+            sortOrder: 3,
+            servingStart: null,
+            servingEnd: null,
+          },
+          {
+            code: "MEAL_3",
+            name: "Bữa sáng",
+            sortOrder: 1,
+            servingStart: new Date("1970-01-01T08:00:00.000Z"),
+            servingEnd: new Date("1970-01-01T08:30:00.000Z"),
+          },
+        ],
         coverImageUrl: null,
       }),
     findMenuDayForDailyMenu: () => Promise.resolve(menuDay),
+    findWeeklyMenu: () =>
+      Promise.resolve({ id: "wm", status: "APPROVED", menuDays: [menuDay] }),
+    findCurrentAcademicYear: () => Promise.resolve(null),
+    findApprovedWeekStartDates: () => Promise.resolve([]),
     findLatestApprovedMenuDay: () => Promise.resolve(null),
   } as unknown as OrganizationRepository;
   const service = createOrganizationService(repo);
@@ -441,6 +475,8 @@ void test("public daily menu resolves per-grade portions, ingredients and allerg
     grade: "g2",
   });
   const mainG2 = g2!.lunch.dishes.find((d) => d.id === "d1")!;
+  assert.equal(g2!.lunch.servingWindow, "11:20 – 11:50");
+  assert.equal(g2!.snack.servingWindow, "");
   assert.equal(mainG2.recipeSource, "GRADE");
   // Khẩu phần một suất là khẩu phần khối (100 g), không phải tổng nguyên liệu.
   assert.equal(mainG2.portion, "100 g");
@@ -467,6 +503,45 @@ void test("public daily menu resolves per-grade portions, ingredients and allerg
   assert.equal(mainG1.alternativeDish?.portion, "100 g");
   assert.equal(g1!.lunch.dishes[1].alternativeDish, null);
   assert.equal(g1!.lunch.dishes[1].recipeSource, "STANDARD");
+
+  // TC19-41: hai giao diện công khai giữ các trường cũ khi thêm bữa.
+  menuDay.menuDayDishes.push({
+    ...dish("d4", "Sữa"),
+    mealType: "AFTERNOON",
+    schoolMeal: { code: "AFTERNOON" },
+  });
+  const dailyQuery = { date: "2026-11-16", grade: "g1" };
+  const weekQuery = { week: "2026-11-16" };
+  const dailyBefore = await service.getPublicDailyMenu("SCH", dailyQuery);
+  const weekBefore = await service.getPublicWeeklyMenu("SCH", weekQuery);
+  menuDay.menuDayDishes.push({
+    ...dish("d5", "Bánh mì"),
+    mealType: null,
+    schoolMeal: { code: "MEAL_3" },
+  });
+  const daily = await service.getPublicDailyMenu("SCH", dailyQuery);
+  const weekly = await service.getPublicWeeklyMenu("SCH", weekQuery);
+  assert.deepEqual(daily?.lunch, dailyBefore?.lunch);
+  assert.deepEqual(daily?.snack, dailyBefore?.snack);
+  assert.deepEqual(weekly?.days[0].dishes, weekBefore?.days[0].dishes);
+  assert.deepEqual(
+    weekly?.days[0].lunchDishes,
+    weekBefore?.days[0].lunchDishes,
+  );
+  assert.equal(weekly?.days[0].snackSummary, weekBefore?.days[0].snackSummary);
+  for (const meals of [daily?.meals, weekly?.days[0].meals]) {
+    assert.deepEqual(
+      meals?.map((meal) => [meal.mealType, meal.mealName]),
+      [
+        ["MEAL_3", "Bữa sáng"],
+        ["LUNCH", "Bữa trưa"],
+        ["AFTERNOON", "Bữa xế"],
+      ],
+    );
+    assert.equal(meals?.[0].servingStart, "08:00");
+    assert.equal(meals?.[0].servingEnd, "08:30");
+    assert.equal(meals?.[0].dishes[0].name, "Bánh mì");
+  }
 });
 
 void test("public school suppliers returns suppliers and their contracted and available ingredients", async () => {
@@ -570,4 +645,134 @@ void test("public school suppliers returns suppliers and their contracted and av
   assert.equal(sup.contractedIngredients[0].name, "Thịt lợn nạc");
   assert.equal(sup.contractedIngredients[0].category, "Thịt cá");
   assert.equal(sup.availableIngredients.length, 2);
+});
+
+void test("TC19-26: organization reads canonical meal times and can update or clear a used meal in one transaction", async () => {
+  const board: AuthPrincipal = {
+    id: "10000000-0000-4000-8000-000000000001",
+    username: "board",
+    fullName: "BGH",
+    roleId: "role",
+    role: "SCHOOL_MANAGEMENT_BOARD",
+    orgType: "SCHOOL",
+    schoolId: "10000000-0000-4000-8000-000000000002",
+    supplierId: null,
+    communeFoodSafetyUnitId: null,
+    permissions: ["school_meal_times.manage"],
+  };
+  const time = (value: string) => new Date(`1970-01-01T${value}:00.000Z`);
+  const meals = [
+    {
+      id: "lunch",
+      code: "LUNCH",
+      name: "Bữa trưa",
+      isActive: true,
+      servingStart: time("10:45") as Date | null,
+      servingEnd: time("12:00"),
+      cookCutoff: time("10:00"),
+      menuDayDishs: [{ schoolMealId: "lunch" }],
+    },
+    {
+      id: "afternoon",
+      code: "AFTERNOON",
+      name: "Bữa xế",
+      isActive: true,
+      servingStart: time("14:30"),
+      servingEnd: null,
+      cookCutoff: null,
+      menuDayDishs: [],
+    },
+  ];
+  let inTransaction = false;
+  let transactionCount = 0;
+  const schoolWrites: unknown[] = [];
+  const mealWrites: unknown[] = [];
+  const tx = {
+    $queryRaw: () => Promise.resolve([]),
+    user: {
+      findUnique: () =>
+        Promise.resolve({
+          ...board,
+          status: "ACTIVE",
+          Role: {
+            code: board.role,
+            type: board.orgType,
+            rolePermissions: board.permissions.map((code) => ({
+              permission: { code, isActive: true },
+            })),
+          },
+          permissionDenials: [],
+        }),
+    },
+    school: {
+      findUnique: () => Promise.resolve({ status: "ACTIVE" }),
+      update: ({ where, data }: { where: { id: string }; data: unknown }) => {
+        assert.ok(inTransaction);
+        assert.equal(where.id, board.schoolId);
+        schoolWrites.push(data);
+        return Promise.resolve({ schoolMeals: meals });
+      },
+    },
+    schoolMeal: {
+      findMany: () => {
+        assert.ok(inTransaction);
+        return Promise.resolve(meals);
+      },
+      update: ({
+        where,
+        data,
+      }: {
+        where: { schoolId: string; id: string };
+        data: { servingStart: Date | null };
+      }) => {
+        assert.ok(inTransaction);
+        assert.equal(where.schoolId, board.schoolId);
+        const meal = meals.find((row) => row.id === where.id);
+        assert.ok(meal);
+        meal.servingStart = data.servingStart;
+        mealWrites.push({ id: where.id, ...data });
+        return Promise.resolve({ id: where.id });
+      },
+    },
+  };
+  const db = {
+    school: {
+      findUniqueOrThrow: ({ where }: { where: { id: string } }) => {
+        assert.equal(where.id, board.schoolId);
+        return Promise.resolve({
+          schoolMeals: meals,
+          lunchTime: time("09:00"),
+          afternoonMealTime: null,
+        });
+      },
+    },
+    $transaction: async (
+      operation: (client: typeof tx) => Promise<unknown>,
+    ) => {
+      transactionCount++;
+      inTransaction = true;
+      try {
+        return await operation(tx);
+      } finally {
+        inTransaction = false;
+      }
+    },
+  } as unknown as PrismaClient;
+  const service = createOrganizationService(undefined, () =>
+    Promise.resolve(db),
+  );
+  assert.deepEqual(await service.getMealTimes(board), {
+    lunchTime: "10:45",
+    afternoonMealTime: "14:30",
+  });
+  const request = { lunchTime: "11:20", afternoonMealTime: null };
+  assert.deepEqual(await service.updateMealTimes(request, board), request);
+  assert.equal(transactionCount, 1);
+  assert.deepEqual(schoolWrites, [
+    { lunchTime: time("11:20"), afternoonMealTime: null },
+  ]);
+  assert.deepEqual(mealWrites, [
+    { id: "lunch", servingStart: time("11:20") },
+    { id: "afternoon", servingStart: null },
+  ]);
 });

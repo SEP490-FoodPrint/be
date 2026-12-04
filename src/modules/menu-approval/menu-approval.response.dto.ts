@@ -11,6 +11,11 @@ export interface MenuApprovalDayResponseDTO {
   portions: number;
   lunch: MenuApprovalDishResponseDTO[];
   snack: MenuApprovalDishResponseDTO[];
+  meals: {
+    mealType: string;
+    mealName: string | null;
+    dishes: MenuApprovalDishResponseDTO[];
+  }[];
 }
 
 export interface MenuApprovalDetailResponseDTO {

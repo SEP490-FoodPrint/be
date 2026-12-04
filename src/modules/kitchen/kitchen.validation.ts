@@ -19,9 +19,10 @@ const calendarDateSchema = z
       return z.NEVER;
     }
   });
-const mealTypeSchema = z.enum(["LUNCH", "AFTERNOON"], {
-  error: "Ca ăn không hợp lệ",
-});
+const invalidMealCode = "Mã bữa ăn không hợp lệ";
+const mealTypeSchema = z
+  .string({ error: invalidMealCode })
+  .regex(/^[A-Z][A-Z0-9_]{1,39}$/, { error: invalidMealCode });
 export const kitchenListQuerySchema = paginationSchema;
 export const kitchenPlanSchema = z.strictObject({
   planVersion: z

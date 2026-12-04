@@ -1,4 +1,9 @@
 import { Prisma } from "../../generated/prisma/client";
+import {
+  mealCodeOf,
+  orderedMealCodes,
+  type SchoolMealOrder,
+} from "../../utils/school-meal-code";
 import { convertQuantity } from "../kitchen/kitchen.service";
 import type {
   StockAlertItemDTO,
@@ -244,7 +249,9 @@ const isoDate = (value: Date) => value.toISOString().slice(0, 10);
  * cùng nguyên liệu trong công thức từng món (không tính hai lần).
  */
 export function buildStockAlertSource(
-  rows: StockAlertSourceRows,
+  rows: Omit<StockAlertSourceRows, "schoolMeals"> & {
+    schoolMeals: readonly SchoolMealOrder[];
+  },
   today: string,
 ): StockAlertSource {
   const handling = new Map<string, Set<string>>();
@@ -268,20 +275,20 @@ export function buildStockAlertSource(
     if (date < today) continue;
     const classRows =
       rows.classes.find((item) => item.menuDayId === day.id)?.rows ?? [];
-    for (const mealType of ["LUNCH", "AFTERNOON"] as const) {
-      const lines = rows.dishLines.filter(
-        (line) => line.menuDayId === day.id && line.mealType === mealType,
-      );
-      const spices = rows.seasonings.filter(
-        (row) => row.menuDayId === day.id && row.mealType === mealType,
-      );
-      if (!lines.length && !spices.length) continue;
+    const dayLines = rows.dishLines.filter((line) => line.menuDayId === day.id);
+    const daySpices = rows.seasonings.filter((row) => row.menuDayId === day.id);
+    for (const mealType of orderedMealCodes(
+      [...dayLines, ...daySpices].map(mealCodeOf),
+      rows.schoolMeals,
+    )) {
+      const lines = dayLines.filter((line) => mealCodeOf(line) === mealType);
+      const spices = daySpices.filter((row) => mealCodeOf(row) === mealType);
       const { total, dishPortions } = mealDishPortions(
         [...new Set(lines.map((line) => line.dishId))],
         rows.groups
           .filter(
             (group) =>
-              group.menuDayId === day.id && group.mealType === mealType,
+              group.menuDayId === day.id && mealCodeOf(group) === mealType,
           )
           .map((group) => ({
             id: group.id,
@@ -290,7 +297,7 @@ export function buildStockAlertSource(
           })),
         classRows.map((row) => {
           const finalized = row.dailyMealPortions.find(
-            (portion) => portion.mealType === mealType,
+            (portion) => mealCodeOf(portion) === mealType,
           );
           return {
             registered: row.registeredMealPortions,
@@ -338,14 +345,14 @@ export function buildStockAlertSource(
   const allocations: StockAllocation[] = [
     ...rows.batchLots.map((row) => ({
       menuDayId: row.CookingBatch.menuDayId,
-      mealType: row.CookingBatch.mealType,
+      mealType: mealCodeOf(row.CookingBatch),
       ingredientId: row.IngredientLot.DeliveryItem.ingredientId,
       quantity: row.quantityUsed.toString(),
       unit: row.unit,
     })),
     ...rows.seasoningLots.map((row) => ({
       menuDayId: row.menuDayId,
-      mealType: row.mealType,
+      mealType: mealCodeOf(row),
       ingredientId: row.ingredientLot.DeliveryItem.ingredientId,
       quantity: row.quantityUsed.toString(),
       unit: row.unit,

@@ -21,6 +21,7 @@ const D = (value: number | string | Prisma.Decimal) =>
   new Prisma.Decimal(value);
 const schoolId = "10000000-0000-4000-8000-000000000001";
 const deliveryDate = new Date("2026-12-15T00:00:00.000Z");
+const schoolMealId = "school-lunch";
 const round = { id: "round-1", schoolId, deliveryDate, batchNo: 1 };
 
 type Menu = {
@@ -39,14 +40,18 @@ function planningFixture(input: {
     quantity: number;
     facility: string;
     incoming?: boolean;
+    secondIngredient?: boolean;
   }[];
   mode?: "SEPARATE_BY_LOT" | "COMBINE_LOTS";
   countStandard?: boolean;
+  configuredMeal?: { code: string; servingStart: Date | null };
   /** Đợt 2: lô Đợt 1 sẵn có (nấu chung) để gộp phần cùng nguồn. */
   round1Batches?: { id: string; lotId: string; facility: string }[];
 }) {
   const dishId = "dish-banh-mi";
   const entryId = "entry-banh-mi";
+  const entryIdForLot = (lot: (typeof input.lots)[number]) =>
+    lot.secondIngredient ? "entry-filling" : entryId;
   const breadEntry = {
     schoolId,
     handlingType: "DIRECT_USE",
@@ -65,12 +70,27 @@ function planningFixture(input: {
         unit: "cái",
         IngredientEntry: breadEntry,
       },
+      ...(input.lots.some((lot) => lot.secondIngredient)
+        ? [
+            {
+              ingredientEntryId: "entry-filling",
+              ingredientRole: "MAIN",
+              requiredQuantity: D(1),
+              unit: "cái",
+              IngredientEntry: {
+                ...breadEntry,
+                Ingredient: { name: "Nhân bánh" },
+              },
+            },
+          ]
+        : []),
     ],
   };
   const occurrences = input.menus.map((menu) => ({
     dishId,
     menuDayId: menu.id,
     mealType: "LUNCH" as const,
+    schoolMeal: input.configuredMeal ?? { code: "LUNCH" },
     Dish: dish,
   }));
   const planMenu = (menu: Menu) => ({
@@ -84,19 +104,24 @@ function planningFixture(input: {
       {
         dishId,
         Dish: { schoolId, status: "ACTIVE", name: dish.name },
-        ingredients: [
-          {
-            ingredientId: "ingredient-banh-mi",
-            quantityPerPortion: D(menu.perPortion),
-            unit: "cái",
-            ingredient: {
-              name: "Bánh mì sandwich",
-              ingredientEntries: [
-                { id: entryId, handlingType: "DIRECT_USE", wasteRate: D(0) },
-              ],
-            },
+        ingredients: dish.dishIngredientEntries.map((line) => ({
+          ingredientId:
+            line.ingredientEntryId === entryId
+              ? "ingredient-banh-mi"
+              : "ingredient-filling",
+          quantityPerPortion: D(menu.perPortion),
+          unit: "cái",
+          ingredient: {
+            name: line.IngredientEntry.Ingredient.name,
+            ingredientEntries: [
+              {
+                id: line.ingredientEntryId,
+                handlingType: "DIRECT_USE",
+                wasteRate: D(0),
+              },
+            ],
           },
-        ],
+        })),
       },
     ],
   });
@@ -120,13 +145,15 @@ function planningFixture(input: {
     dishId: string;
     menuDayId: string;
     mealType: string;
+    schoolMealId: string;
     plannedPortions: Prisma.Decimal;
   }[] = [];
-  const leftovers: unknown[] = [];
+  const leftovers: { schoolMealId: string; mealType: string }[] = [];
   const batchView = (id: string) => {
     const batch = batches.find((row) => row.id === id)!;
     return {
       ...batch.data,
+      schoolMeal: { code: input.configuredMeal?.code ?? "LUNCH" },
       id,
       status: batch.data.status,
       batchCode: batch.data.batchCode,
@@ -147,7 +174,12 @@ function planningFixture(input: {
             ?.incoming
             ? "BLOCKED"
             : "AVAILABLE",
-          DeliveryItem: { ingredientEntryId: entryId, SupplyRequestItem: null },
+          DeliveryItem: {
+            ingredientEntryId: entryIdForLot(
+              input.lots.find(({ id }) => id === lot.ingredientLotId)!,
+            ),
+            SupplyRequestItem: null,
+          },
         },
       })),
     };
@@ -170,6 +202,12 @@ function planningFixture(input: {
           cookingMode: input.mode ?? "SEPARATE_BY_LOT",
           lunchTime: new Date("1970-01-01T11:00:00.000Z"),
           afternoonMealTime: null,
+          schoolMeals: [
+            { id: schoolMealId, code: "LUNCH" },
+            ...(input.configuredMeal
+              ? [{ id: "school-extra", ...input.configuredMeal }]
+              : []),
+          ],
         }),
     },
     supplyBatch1GradePortion: {
@@ -212,7 +250,19 @@ function planningFixture(input: {
         ),
       create: ({ data }: { data: (typeof batches)[number]["data"] }) => {
         const id = `batch-${batches.length + 1}`;
-        batches.push({ id, data, lots: [] });
+        batches.push({
+          id,
+          data: {
+            ...data,
+            dishes: {
+              create: {
+                ...data.dishes.create,
+                schoolMealId: data.schoolMealId,
+              },
+            },
+          },
+          lots: [],
+        });
         return Promise.resolve({
           id,
           menuDayId: data.menuDayId,
@@ -302,7 +352,12 @@ function planningFixture(input: {
     dailyAllergyPortion: { findFirst: () => Promise.resolve(null) },
     ingredientEntry: {
       findMany: () =>
-        Promise.resolve([{ id: entryId, handlingType: "DIRECT_USE" }]),
+        Promise.resolve(
+          dish.dishIngredientEntries.map((line) => ({
+            id: line.ingredientEntryId,
+            handlingType: "DIRECT_USE",
+          })),
+        ),
     },
     ingredientLot: {
       findMany: () =>
@@ -315,7 +370,7 @@ function planningFixture(input: {
             receivedQuantity: D(lot.quantity),
             sourceFacilityId: lot.facility,
             DeliveryItem: {
-              ingredientEntryId: entryId,
+              ingredientEntryId: entryIdForLot(lot),
               sourceFacilityId: lot.facility,
               SupplyRequestItem: null,
               Delivery: { status: lot.incoming ? "PREPARING" : "RECEIVED" },
@@ -326,7 +381,7 @@ function planningFixture(input: {
     menuMealSeasoning: { findMany: () => Promise.resolve([]) },
     menuMealSeasoningLot: { findMany: () => Promise.resolve([]) },
     supplyRoundLeftover: {
-      createMany: ({ data }: { data: unknown[] }) => {
+      createMany: ({ data }: { data: typeof leftovers }) => {
         leftovers.push(...data);
         return Promise.resolve({ count: data.length });
       },
@@ -356,7 +411,7 @@ function planningFixture(input: {
       "actor",
       phase,
     );
-  return { plan, batches, links, groups, parts, dishId };
+  return { plan, batches, links, groups, parts, dishId, leftovers };
 }
 
 const sum = (values: Prisma.Decimal[]) =>
@@ -559,6 +614,7 @@ void test("payload COOKING_COMPLETED: lô một thực đơn giữ v1, lô nấu
     batchGroupId: "group",
     menuDayId: "menu-a",
     mealType: "LUNCH",
+    schoolMeal: { code: "LUNCH" },
     cookingModeApplied: "SEPARATE_BY_LOT",
     plannedPortions: 100,
     completedAt: new Date("2026-12-15T04:00:00.000Z"),
@@ -613,13 +669,19 @@ void test("TC8: phân bổ lô nấu chung giới hạn theo suất dòng nối 
     id,
     WeeklyMenu: { isSchoolWide: false, grades: [{ gradeId }] },
     menuDayDishes: [
-      { dishId: "dish", mealType: "LUNCH", Dish: { name: "Bò" } },
+      {
+        dishId: "dish",
+        mealType: "LUNCH",
+        schoolMeal: { code: "LUNCH" },
+        Dish: { name: "Bò" },
+      },
     ],
     portionGroups: [],
   });
   const demand = (id: string, gradeId: string, totalPortions: number) => ({
     id,
     mealType: "LUNCH",
+    schoolMeal: { code: "LUNCH" },
     totalPortions,
     status: "FINALIZED",
     Class: { id: "class-" + id, name: id, gradeId, grade: { name: gradeId } },
@@ -877,13 +939,19 @@ void test("TASK-17: lô nấu chung chia nguyên liệu theo suất × định l
     id,
     WeeklyMenu: { isSchoolWide: false, grades: [{ gradeId }] },
     menuDayDishes: [
-      { dishId: "dish", mealType: "LUNCH", Dish: { name: "Bò" } },
+      {
+        dishId: "dish",
+        mealType: "LUNCH",
+        schoolMeal: { code: "LUNCH" },
+        Dish: { name: "Bò" },
+      },
     ],
     portionGroups: [],
   });
   const demand = (id: string, gradeId: string, totalPortions: number) => ({
     id,
     mealType: "LUNCH",
+    schoolMeal: { code: "LUNCH" },
     totalPortions,
     status: "FINALIZED",
     Class: { id: "class-" + id, name: id, gradeId, grade: { name: gradeId } },
@@ -979,5 +1047,51 @@ void test("TASK-17: lô nấu chung chia nguyên liệu theo suất × định l
   assert.throws(
     () => edit("61"),
     /Lô không đủ nguyên liệu cho số suất đã chỉnh/,
+  );
+});
+
+void test("TC19-20 | phần dư Đợt 1 và các dòng mẻ giữ schoolMealId của bữa", async () => {
+  const fixture = planningFixture({
+    menus: [{ id: "menu", gradeId: "grade", perPortion: 1 }],
+    gradePortions: { grade: 10 },
+    lots: [
+      { id: "bread", quantity: 30, facility: "facility-1" },
+      {
+        id: "filling",
+        quantity: 20,
+        facility: "facility-2",
+        secondIngredient: true,
+      },
+    ],
+  });
+  await fixture.plan();
+  assert.ok(fixture.leftovers.length > 0);
+  for (const row of fixture.leftovers) {
+    assert.equal(row.mealType, "LUNCH");
+    assert.equal(row.schoolMealId, schoolMealId);
+  }
+  assert.equal(fixture.groups[0].data.schoolMealId, schoolMealId);
+  assert.equal(fixture.batches[0].data.schoolMealId, schoolMealId);
+  assert.equal(
+    fixture.batches[0].data.dishes.create.schoolMealId,
+    schoolMealId,
+  );
+  assert.equal(fixture.links[0].schoolMealId, schoolMealId);
+});
+
+void test("TC19-39 | đợt giao lập mẻ bữa mới khi chưa đặt giờ", async () => {
+  const configuredMeal = { code: "MEAL_3", servingStart: null as Date | null };
+  const fixture = planningFixture({
+    menus: [{ id: "menu", gradeId: "grade", perPortion: 1 }],
+    gradePortions: { grade: 10 },
+    lots: [{ id: "bread", quantity: 30, facility: "facility" }],
+    configuredMeal,
+  });
+  await fixture.plan();
+  assert.ok(fixture.batches.length > 0);
+  assert.ok(
+    fixture.links.every(
+      (row) => row.schoolMealId === "school-extra" && row.mealType === null,
+    ),
   );
 });

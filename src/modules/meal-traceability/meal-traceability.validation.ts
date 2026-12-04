@@ -4,9 +4,9 @@ import { z } from "zod";
 export const getGradeMealTraceabilitySchema = z.strictObject({
   gradeId: z.string().uuid("gradeId phải là định dạng UUID hợp lệ"),
   date: z.iso.date("date phải là ngày hợp lệ theo định dạng YYYY-MM-DD"),
-  mealType: z.enum(["LUNCH", "AFTERNOON"], {
-    message: "Bữa ăn không hợp lệ.",
-  }),
+  mealType: z
+    .string({ error: "Mã bữa ăn không hợp lệ" })
+    .regex(/^[A-Z][A-Z0-9_]{1,39}$/, "Mã bữa ăn không hợp lệ"),
   schoolCode: z.string().trim().min(1).max(80).optional(),
   verify: z
     .union([z.boolean(), z.enum(["true", "false"])])

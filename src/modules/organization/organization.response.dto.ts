@@ -131,7 +131,7 @@ export interface DishItemDTO {
   portionSize: number | null;
   portionUnit: string | null;
   order: number | null;
-  mealType: "LUNCH" | "AFTERNOON";
+  mealType: string;
   description: string | null;
   category?: string | null;
   recipeSource?: PublicRecipeSource;
@@ -148,6 +148,14 @@ export interface SnackItemDTO {
   icon: "cake" | "coffee";
 }
 
+export interface PublicMenuMealDTO {
+  mealType: string;
+  mealName: string | null;
+  servingStart: string | null;
+  servingEnd: string | null;
+  dishes: DishItemDTO[];
+}
+
 export interface WeeklyMenuDayDTO {
   id: string;
   dayOfWeek: string;
@@ -159,6 +167,7 @@ export interface WeeklyMenuDayDTO {
   lunchDishes: string[];
   snackSummary: string;
   dishes: DishItemDTO[];
+  meals: PublicMenuMealDTO[];
 }
 
 export interface PublicDailyMenuDTO {
@@ -166,6 +175,8 @@ export interface PublicDailyMenuDTO {
   dateLabel: string;
   menuTitle?: string | null;
   updatedAt: string;
+  meals: (PublicMenuMealDTO &
+    Partial<PublicDailyMenuDTO["lunch"] & PublicDailyMenuDTO["snack"]>)[];
   lunch: {
     title: string;
     servingWindow: string;

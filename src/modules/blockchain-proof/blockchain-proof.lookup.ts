@@ -1,3 +1,5 @@
+import { mealNameKey } from "../../utils/school-meal-code";
+export { mealNameKey } from "../../utils/school-meal-code";
 import { ROLE_LABELS } from "../../constants/roles";
 import type {
   BlockchainProofLookupCheckDTO,
@@ -25,11 +27,15 @@ export const NAME_KEYS = [
   "batches",
 ] as const;
 export type NameKey = (typeof NAME_KEYS)[number];
-export type NameIds = Record<NameKey, Set<string>>;
-export type Names = Record<NameKey, Map<string, string>>;
+export type NameIds = Record<NameKey, Set<string>> & {
+  meals: Map<string, Set<string>>;
+};
+export type Names = Record<NameKey | "meals", Map<string, string>>;
 
 export const emptyNames = (): Names =>
-  Object.fromEntries(NAME_KEYS.map((key) => [key, new Map()])) as Names;
+  Object.fromEntries(
+    [...NAME_KEYS, "meals"].map((key) => [key, new Map()]),
+  ) as Names;
 
 const text = (value: unknown): string | null =>
   typeof value === "string" && value.trim() ? value : null;
@@ -49,15 +55,37 @@ const nameOf = (map: Map<string, string>, id: unknown): string => {
   return key ? (map.get(key) ?? short(key)) : "—";
 };
 
+function mealLabel(names: Names, schoolId: string | null, value: unknown) {
+  const code = text(value);
+  return schoolId && code
+    ? (names.meals.get(mealNameKey(schoolId, code)) ?? code)
+    : code;
+}
+
 /** Ids whose display names the summary will need, grouped by table. */
-export function collectNameIds(snapshot: Snapshot): NameIds {
+export function collectNameIds(
+  snapshot: Snapshot,
+  usage: LotUsage[] | null = null,
+  cookingSchoolId: string | null = null,
+): NameIds {
   const ids = Object.fromEntries(
     NAME_KEYS.map((key) => [key, new Set<string>()]),
-  ) as NameIds;
+  ) as Record<NameKey, Set<string>>;
+  const meals = new Map<string, Set<string>>();
   const add = (key: NameKey, value: unknown) => {
     const id = text(value);
     if (id) ids[key].add(id);
   };
+  const addMeal = (schoolId: string | null, value: unknown) => {
+    const code = text(value);
+    if (!schoolId || !code) return;
+    const codes = meals.get(schoolId) ?? new Set<string>();
+    codes.add(code);
+    meals.set(schoolId, codes);
+  };
+  const schoolId = text(snapshot.schoolId) ?? cookingSchoolId;
+  addMeal(schoolId, snapshot.mealType);
+  for (const entry of usage ?? []) addMeal(entry.schoolId, entry.mealType);
   add("suppliers", snapshot.supplierId);
   add("schools", snapshot.schoolId);
   for (const key of [
@@ -80,19 +108,17 @@ export function collectNameIds(snapshot: Snapshot): NameIds {
     add("lots", lot.ingredientLotId);
     add("dishes", lot.dishId);
   }
-  for (const allocation of list(snapshot.allocations))
+  for (const allocation of list(snapshot.allocations)) {
     add("classes", allocation.classId);
+    addMeal(schoolId, allocation.mealType);
+  }
   for (const batch of list(snapshot.batches)) {
     add("batches", batch.cookingBatchId);
     add("dishes", batch.dishId);
   }
-  return ids;
+  return { ...ids, meals };
 }
 
-const MEAL_LABELS: Record<string, string> = {
-  LUNCH: "Bữa trưa",
-  AFTERNOON: "Bữa xế",
-};
 const OUTCOME_LABELS: Record<string, string> = {
   RECEIVED: "Đã nhận hàng",
   REJECTED: "Từ chối nhận hàng",
@@ -114,6 +140,7 @@ export const EVENT_TITLES: Record<string, string> = {
 /** One place an ingredient lot was used: a dish of a batch, or shared seasoning of a meal. */
 export type LotUsage = {
   ingredientLotId: string;
+  schoolId: string;
   dish: string | null;
   batchCode: string | null;
   mealType: string;
@@ -123,8 +150,8 @@ export type LotUsage = {
 
 const MAX_USED_BY = 20;
 
-const usageLabel = (usage: LotUsage): string =>
-  `${usage.dish ? `${usage.dish} · mẻ ${usage.batchCode ?? "—"}` : "Gia vị dùng chung"} · ${MEAL_LABELS[usage.mealType] ?? usage.mealType} ${dateOnly(usage.date) ?? ""}`.trim();
+const usageLabel = (usage: LotUsage, names: Names): string =>
+  `${usage.dish ? `${usage.dish} · mẻ ${usage.batchCode ?? "—"}` : "Gia vị dùng chung"} · ${mealLabel(names, usage.schoolId, usage.mealType)} ${dateOnly(usage.date) ?? ""}`.trim();
 
 /** Ids of the lots a delivery snapshot lists; the usage query is run on these. */
 export function lotIdsOf(snapshot: Snapshot): string[] {
@@ -179,7 +206,7 @@ function deliveryItems(
           ...new Set(
             usage
               .filter((entry) => lotIds.has(entry.ingredientLotId))
-              .map(usageLabel),
+              .map((entry) => usageLabel(entry, names)),
           ),
         ].slice(0, MAX_USED_BY)
       : null;
@@ -223,9 +250,11 @@ export function summarize(
   snapshot: Snapshot,
   names: Names,
   usage: LotUsage[] | null = null,
+  cookingSchoolId: string | null = null,
 ): BlockchainProofLookupSummaryDTO {
   const type = text(snapshot.type) ?? "";
   const base = EVENT_TITLES[type] ?? "Bước niêm phong";
+  const schoolId = text(snapshot.schoolId) ?? cookingSchoolId;
   switch (type) {
     case "DELIVERY_DECLARED":
       return {
@@ -306,11 +335,12 @@ export function summarize(
             secondary: "—",
             children,
           });
+      const meal = mealLabel(names, schoolId, snapshot.mealType);
       return {
         title: `${base} ${text(snapshot.batchCode) ?? ""}`.trim(),
-        subtitle: MEAL_LABELS[text(snapshot.mealType) ?? ""] ?? null,
+        subtitle: meal,
         facts: facts(
-          fact("Bữa ăn", MEAL_LABELS[text(snapshot.mealType) ?? ""] ?? null),
+          fact("Bữa ăn", meal),
           fact("Số suất kế hoạch", snapshot.plannedPortions),
           fact("Hoàn thành lúc", snapshot.completedAt, "datetime"),
           fact(
@@ -351,7 +381,7 @@ export function summarize(
     case "MEAL_DISTRIBUTED": {
       const classes = list(snapshot.allocations).map((allocation) => ({
         primary: nameOf(names.classes, allocation.classId),
-        secondary: `${MEAL_LABELS[text(allocation.mealType) ?? ""] ?? "—"} · ${num(allocation.portions) ?? "—"} suất`,
+        secondary: `${mealLabel(names, schoolId, allocation.mealType) ?? "—"} · ${num(allocation.portions) ?? "—"} suất`,
       }));
       const batches = list(snapshot.batches).map((batch) => ({
         primary: `Mẻ ${nameOf(names.batches, batch.cookingBatchId)} — ${nameOf(names.dishes, batch.dishId)}`,

@@ -548,6 +548,7 @@ void test("PR5 T049: validateFoodSample supports both planned-sample (omitted qu
 function retainedSampleFixture(
   countMinimum: string | null,
   plan?: { quantity: string; unit: string },
+  schoolMeal = { code: "LUNCH", name: "Bữa trưa" },
 ) {
   const batchId = "11111111-1111-4111-8111-111111111110";
   const dishId = "11111111-1111-4111-8111-111111111111";
@@ -646,6 +647,7 @@ function retainedSampleFixture(
           CookingBatch: {
             batchCode: "B-1",
             mealType: "LUNCH",
+            schoolMeal,
             plannedPortions: null,
             BatchGroup: { id: "group-1", batchCode: "G-1" },
           },
@@ -685,6 +687,16 @@ void test("TC7 lưu 1 hộp với mức 1 và nhận diện gửi lại theo ký
   assert.equal(fixture.saved()?.unit, "hộp");
   assert.equal(fixture.saved()?.quantity?.toString(), "1");
   assert.equal((await fixture.create("1.000", "hộp")).created, false);
+});
+
+void test("TC19-28 mẫu lưu trả mã bữa từ mẻ nấu", async () => {
+  const fixture = retainedSampleFixture("1", undefined, {
+    code: "MEAL_3",
+    name: "Bữa sáng",
+  });
+  const sample = await fixture.create("1", "hộp");
+  assert.equal(sample.CookingBatch.mealType, "MEAL_3");
+  assert.equal(sample.CookingBatch.mealName, "Bữa sáng");
 });
 
 for (const [quantity, minimum] of [

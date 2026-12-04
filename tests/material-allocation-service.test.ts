@@ -50,7 +50,12 @@ function fixture(): Data {
           id: "menu",
           WeeklyMenu: { isSchoolWide: true, grades: [] },
           menuDayDishes: [
-            { dishId: "dish", mealType: "LUNCH", Dish: { name: "Bò" } },
+            {
+              dishId: "dish",
+              mealType: "LUNCH",
+              schoolMeal: { code: "LUNCH" },
+              Dish: { name: "Bò" },
+            },
           ],
           portionGroups: [],
         },
@@ -59,6 +64,7 @@ function fixture(): Data {
         {
           id: "d1",
           mealType: "LUNCH",
+          schoolMeal: { code: "LUNCH" },
           totalPortions: 50,
           status: "FINALIZED",
           Class: {
@@ -222,19 +228,22 @@ void test("legacy draft JSON retains its source revision and gets the current di
   }));
   const sourceRevision = createHash("sha256")
     .update(
-      JSON.stringify({
-        date,
-        input,
-        data: {
-          day: {
-            menus: data.day.menus,
-            batches: data.day.batches,
-            demands: data.day.demands,
+      JSON.stringify(
+        {
+          date,
+          input,
+          data: {
+            day: {
+              menus: data.day.menus,
+              batches: data.day.batches,
+              demands: data.day.demands,
+            },
+            batches,
+            allocations: data.allocations,
           },
-          batches,
-          allocations: data.allocations,
         },
-      }),
+        (key, value: unknown) => (key === "schoolMeal" ? undefined : value),
+      ),
     )
     .digest("hex");
   const storedPlan = JSON.stringify({
@@ -243,18 +252,41 @@ void test("legacy draft JSON retains its source revision and gets the current di
     entries: plan.entries.map(({ standardUnit: _unit, ...entry }) => entry),
     groups: plan.groups.map(({ standardUnit: _unit, ...group }) => group),
   });
+  const backfilled = { schoolMeal: { code: "LUNCH" } };
   const tx = {
-    menuDay: { findMany: () => Promise.resolve(data.day.menus) },
-    dailyMealPortion: { findMany: () => Promise.resolve(data.day.demands) },
+    menuDay: {
+      findMany: () =>
+        Promise.resolve(
+          data.day.menus.map((menu) => ({
+            ...menu,
+            menuDayDishes: menu.menuDayDishes.map((dish) => ({
+              ...dish,
+              ...backfilled,
+            })),
+          })),
+        ),
+    },
+    dailyMealPortion: {
+      findMany: () =>
+        Promise.resolve(
+          data.day.demands.map((demand) => ({ ...demand, ...backfilled })),
+        ),
+    },
+    schoolMeal: {
+      findMany: () =>
+        Promise.resolve([{ code: "LUNCH", name: "Bữa trưa", sortOrder: 1 }]),
+    },
     cookingBatch: {
       findMany: (query: { select: { batchCode?: boolean } }) =>
         Promise.resolve(
-          query.select.batchCode ? data.day.batches : data.batches,
+          query.select.batchCode
+            ? data.day.batches.map((batch) => ({ ...batch, ...backfilled }))
+            : data.batches,
         ),
     },
     mealAllocation: { findMany: () => Promise.resolve(data.allocations) },
     mealAllocationDraft: {
-      findUnique: () =>
+      findFirst: () =>
         Promise.resolve({
           state: "DRAFT",
           revision: "saved",
@@ -428,6 +460,7 @@ void test("older round snapshots allocate main ingredients while shared seasonin
   data.day.menus[0].mealSeasonings = [
     {
       mealType: "LUNCH",
+      schoolMeal: { code: "LUNCH" },
       ingredientEntry: { ingredientId: "salt", Ingredient: { name: "Muối" } },
     },
   ];
@@ -527,6 +560,7 @@ void test("persisted material allocations remain ready and scoped to grade", () 
     id: batch.id,
     menuDayId: "menu",
     mealType: "LUNCH",
+    schoolMeal: { code: "LUNCH" },
     batchCode: batch.id,
     batchNumber: batch.batchNumber,
     status: "COMPLETED",
@@ -567,6 +601,29 @@ void test("persisted material allocations remain ready and scoped to grade", () 
     view.grades?.[0].dishes[0].batches.map((b) => b.plannedPortions),
     [16.67, 33.33],
   );
+  const schoolMeal = { code: "MEAL_3" };
+  const thirdMeal: AllocationDay = {
+    ...day,
+    schoolMeals: [{ ...schoolMeal, name: "Bữa tối", sortOrder: 3 }],
+    demands: day.demands.map((demand) => ({ ...demand, schoolMeal })),
+    batches: day.batches.map((batch) => ({ ...batch, schoolMeal })),
+    menus: day.menus.map((menu) => ({
+      ...menu,
+      menuDayDishes: menu.menuDayDishes.map((dish) => ({
+        ...dish,
+        schoolMeal,
+      })),
+    })),
+  };
+  const history = projectAllocationDay(thirdMeal, "2026-11-20", "MEAL_3");
+  assert.equal(history.status, "READY");
+  assert.equal(history.distribution.canConfirmDistribution, true);
+  assert.deepEqual(
+    history.meals.map((meal) => meal.mealType),
+    ["MEAL_3"],
+  );
+  assert.equal(history.grades?.[0].dishes[0].mealType, "MEAL_3");
+  assert.equal(history.mealDistribution[0].mealName, "Bữa tối");
   day.demands[0].MealAllocation.mealAllocationBatches[0].materials![0].quantity =
     new Prisma.Decimal(1001);
   assert.equal(

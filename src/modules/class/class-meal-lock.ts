@@ -1,6 +1,6 @@
 import type { Prisma } from "../../generated/prisma/client";
-import type { MealType } from "../../generated/prisma/enums";
 import { formatDateDMY } from "../../utils/date-time";
+import { mealCodeOf, mealCodeSelect } from "../../utils/school-meal-code";
 import { currentAcademicYear } from "./academic-year";
 
 type Tx = Prisma.TransactionClient;
@@ -19,13 +19,13 @@ export type MealDayLockReader = (
 export interface MealDayMenu {
   isSchoolWide: boolean;
   gradeIds: string[];
-  mealTypes: MealType[];
+  mealTypes: string[];
 }
 
 export interface MealDayClass {
   gradeId: string | null;
   portions: {
-    mealType: MealType;
+    mealType: string;
     status: string;
     totalPortions: number;
     allocationStatus: string | null;
@@ -43,7 +43,7 @@ export function isMealDayDone(
   classes: readonly MealDayClass[],
 ): boolean {
   for (const row of classes) {
-    const required = new Set<MealType>();
+    const required = new Set<string>();
     for (const menu of menus)
       if (
         menu.isSchoolWide ||
@@ -157,7 +157,7 @@ export async function readMealDayDone(
             grades: { select: { gradeId: true } },
           },
         },
-        menuDayDishes: { select: { mealType: true } },
+        menuDayDishes: { select: mealCodeSelect },
       },
     }),
     tx.class.findMany({
@@ -172,7 +172,7 @@ export async function readMealDayDone(
         dailyMealPortions: {
           where: { mealDate: day },
           select: {
-            mealType: true,
+            ...mealCodeSelect,
             status: true,
             totalPortions: true,
             MealAllocation: { select: { status: true } },
@@ -187,12 +187,12 @@ export async function readMealDayDone(
       menuDays.map((row) => ({
         isSchoolWide: row.WeeklyMenu.isSchoolWide,
         gradeIds: row.WeeklyMenu.grades.map((grade) => grade.gradeId),
-        mealTypes: [...new Set(row.menuDayDishes.map((dish) => dish.mealType))],
+        mealTypes: [...new Set(row.menuDayDishes.map(mealCodeOf))],
       })),
       classes.map((row) => ({
         gradeId: row.gradeId,
         portions: row.dailyMealPortions.map((portion) => ({
-          mealType: portion.mealType,
+          mealType: mealCodeOf(portion),
           status: portion.status,
           totalPortions: portion.totalPortions,
           allocationStatus: portion.MealAllocation?.status ?? null,

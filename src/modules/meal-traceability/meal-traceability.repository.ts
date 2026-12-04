@@ -1,3 +1,4 @@
+import { mealCodeWhere, mealNameSelect } from "../../utils/school-meal-code";
 import type { Prisma } from "../../generated/prisma/client";
 import { getPrisma } from "../../utils/database";
 
@@ -38,6 +39,7 @@ const deliveryTraceInclude = {
 } satisfies Prisma.DeliveryInclude;
 
 const cookingBatchTraceInclude = {
+  schoolMeal: mealNameSelect,
   completedByUser: { select: { fullName: true } },
   dishes: {
     include: {
@@ -83,6 +85,7 @@ const cookingBatchTraceInclude = {
 export const mealAllocationTraceInclude = {
   DailyMealPortion: {
     include: {
+      schoolMeal: mealNameSelect,
       Class: {
         include: {
           School: true,
@@ -145,6 +148,7 @@ export interface ProgressiveGradeContext {
     dishCategory: string | null;
     ingredientIds: string[];
   }>;
+  mealName: string | null;
   cookingBatches: ProgressiveCookingBatchRecord[];
   deliveries: ProgressiveDayDeliveryRecord[];
 }
@@ -153,7 +157,7 @@ export const mealTraceabilityRepository = {
   async findGradeAllocationRecords(params: {
     gradeId: string;
     date: string;
-    mealType: "LUNCH" | "AFTERNOON";
+    mealType: string;
     schoolCode?: string;
   }): Promise<MealAllocationTraceRecord[]> {
     const prisma = await getPrisma();
@@ -163,7 +167,7 @@ export const mealTraceabilityRepository = {
         DailyMealPortion: {
           is: {
             mealDate: new Date(`${params.date}T00:00:00.000Z`),
-            mealType: params.mealType,
+            ...mealCodeWhere(params.mealType),
             Class: {
               gradeId: params.gradeId,
               ...(params.schoolCode
@@ -192,7 +196,7 @@ export const mealTraceabilityRepository = {
   async findProgressiveGradeContext(params: {
     gradeId: string;
     date: string;
-    mealType: "LUNCH" | "AFTERNOON";
+    mealType: string;
     schoolCode?: string;
   }): Promise<ProgressiveGradeContext | null> {
     const prisma = await getPrisma();
@@ -237,10 +241,11 @@ export const mealTraceabilityRepository = {
         include: {
           WeeklyMenu: { select: { isSchoolWide: true } },
           menuDayDishes: {
-            where: { mealType: params.mealType },
+            where: mealCodeWhere(params.mealType),
             orderBy: [{ displayOrder: "asc" }, { dishId: "asc" }],
             include: {
               Dish: { include: { schoolCategory: true } },
+              schoolMeal: mealNameSelect,
               ingredients: { select: { ingredientId: true } },
             },
           },
@@ -248,7 +253,7 @@ export const mealTraceabilityRepository = {
       }),
       prisma.cookingBatch.findMany({
         where: {
-          mealType: params.mealType,
+          ...mealCodeWhere(params.mealType),
           serviceDate: targetDate,
           // Lô phục vụ thực đơn của khối (bảng nối), kể cả lô nấu chung với khối khác.
           dishes: {
@@ -292,6 +297,10 @@ export const mealTraceabilityRepository = {
         dishCategory: mdd.Dish.schoolCategory?.name ?? null,
         ingredientIds: mdd.ingredients.map((i) => i.ingredientId),
       })),
+      mealName:
+        preferredMenuDay?.menuDayDishes[0]?.schoolMeal.name ??
+        cookingBatches[0]?.schoolMeal.name ??
+        null,
       cookingBatches,
       deliveries,
     };

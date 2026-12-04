@@ -15,60 +15,44 @@ import {
 } from "../../utils/date-time";
 import {
   DUPLICATE_DISH_NAME,
+  createDishListRepository,
   dishRecipeRepository as recipes,
+  type DishListReader,
 } from "./dish.repository";
 import type { DishRecipeWrite } from "./dish.request.dto";
-import type { DishRecipeDTO } from "./dish.response.dto";
+import type { DishListItemDTO, DishRecipeDTO } from "./dish.response.dto";
 import type { DishCategoryOptionDTO } from "./dish.response.dto";
 import { listScopes } from "../../utils/resource-access";
-import type { Prisma, PrismaClient } from "../../generated/prisma/client";
+import type { PrismaClient } from "../../generated/prisma/client";
 import { getPrisma } from "../../utils/database";
-import {
-  listWindow,
-  readListPage,
-  type ListQuery,
-} from "../../utils/list-query";
+import { readListPage, type ListQuery } from "../../utils/list-query";
 
-const select = {
-  id: true,
-  schoolId: true,
-  name: true,
-  category: true,
-  mealType: true,
-  description: true,
-  status: true,
-  createdAt: true,
-  updatedAt: true,
-} as const satisfies Prisma.DishSelect;
+function schoolMealDTOs(links: RecipeRows[number]["schoolMeals"]) {
+  return links.map(({ schoolMeal: { code, name } }) => ({ code, name }));
+}
 
-type ListRow = Prisma.DishGetPayload<{ select: typeof select }>;
-type ListArguments = Pick<
-  Prisma.DishFindManyArgs,
-  "skip" | "take" | "orderBy" | "where"
-> & {
-  select: typeof select;
-};
-type ListReader = (args: ListArguments) => Promise<ListRow[]>;
-
-const readFromDatabase: ListReader = async (args) => {
-  const prisma = await getPrisma();
-  return prisma.dish.findMany(args);
-};
-
-export function createDishService(read: ListReader = readFromDatabase) {
+export function createDishService(read?: DishListReader) {
+  const repository = createDishListRepository(read);
   return {
-    getAll(query: ListQuery, principal: AuthPrincipal) {
+    async getAll(query: ListQuery, principal: AuthPrincipal) {
       const where = listScopes["dish"](principal);
-      return readListPage(
-        () =>
-          read({
-            ...listWindow(query),
-            where,
-            select,
-            orderBy: [{ id: "asc" }],
-          }),
+      const page = await readListPage(
+        () => repository.list(query, where),
         query,
       );
+      const items: DishListItemDTO[] = page.items.map((dish) => ({
+        id: dish.id,
+        schoolId: dish.schoolId,
+        name: dish.name,
+        category: dish.category,
+        mealType: dish.mealType,
+        schoolMeals: schoolMealDTOs(dish.schoolMeals),
+        description: dish.description,
+        status: dish.status,
+        createdAt: dish.createdAt.toISOString(),
+        updatedAt: dish.updatedAt.toISOString(),
+      }));
+      return { ...page, items };
     },
   };
 }
@@ -102,6 +86,7 @@ function recipeDTO(row: RecipeRows[number], lockedUntil?: Date): DishRecipeDTO {
     id: row.id,
     name: row.name,
     mealType: row.mealType ?? null,
+    schoolMeals: schoolMealDTOs(row.schoolMeals),
     category: row.categoryId,
     categoryLabel: row.schoolCategory?.name ?? null,
     description: row.description,
@@ -615,6 +600,26 @@ export function createDishRecipeService(
               entry.Ingredient.defaultUnit,
             );
           }
+          let schoolMealIds: string[] | undefined;
+          if (
+            input.mealType !== undefined &&
+            (id
+              ? previous && previous.mealType !== input.mealType
+              : input.mealType !== null)
+          ) {
+            const codes =
+              input.mealType === "BOTH"
+                ? ["LUNCH", "AFTERNOON"]
+                : input.mealType === null
+                  ? []
+                  : [input.mealType];
+            const meals = codes.length
+              ? await recipes.schoolMealsByCode(tx, schoolId, codes)
+              : [];
+            if (meals.length !== codes.length)
+              throw new HttpError(409, "Không tìm thấy bữa ăn của trường.");
+            schoolMealIds = meals.map((meal) => meal.id);
+          }
           const row = await recipes.save(
             tx,
             schoolId,
@@ -627,6 +632,14 @@ export function createDishRecipeService(
             input.mealType,
           );
           if (!row) throw new HttpError(404, "Không tìm thấy món của trường");
+          if (schoolMealIds)
+            await recipes.replaceSchoolMeals(
+              tx,
+              schoolId,
+              row.id,
+              schoolMealIds,
+              id !== undefined,
+            );
           if (input.gradeRecipes) {
             await recipes.saveGradeRecipes(
               tx,
@@ -634,11 +647,12 @@ export function createDishRecipeService(
               row.id,
               input.gradeRecipes,
             );
-            return recipeDTO(
-              (await recipes.recipes(tx, schoolId, [row.id]))[0],
-            );
           }
-          return recipeDTO(row);
+          return recipeDTO(
+            schoolMealIds || input.gradeRecipes
+              ? (await recipes.recipes(tx, schoolId, [row.id]))[0]
+              : row,
+          );
         },
       );
     },

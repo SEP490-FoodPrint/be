@@ -154,6 +154,7 @@ export interface GradeInfoDto {
 export interface GradeMealDto {
   mealDate: string;
   mealType: string;
+  mealName: string | null;
 }
 
 /** Một lô nguyên liệu nằm trong đơn giao, dùng cho món đang xem. */

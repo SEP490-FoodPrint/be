@@ -3,6 +3,11 @@ import { test } from "node:test";
 import { summarizeDayProgress } from "../src/modules/kitchen/kitchen.service";
 import type { KitchenDayProgressRow } from "../src/modules/kitchen/kitchen.repository";
 
+const schoolMeals = [
+  { code: "LUNCH", sortOrder: 1 },
+  { code: "AFTERNOON", sortOrder: 2 },
+];
+
 const batch = (status: string, sampled = false) => ({
   CookingBatch: { status },
   retainedFoodSamples: sampled ? [{ id: "s" }] : [],
@@ -15,7 +20,10 @@ const dish = (
   mealType,
   dishId: name,
   Dish: { name },
-  cookingBatchDishes: batches,
+  schoolMeal: { code: mealType } as { code: string },
+  cookingBatchMenuDishes: batches.map((CookingBatchDish) => ({
+    CookingBatchDish,
+  })),
 });
 const menu = (
   id: string,
@@ -56,6 +64,7 @@ void test("tiến độ chế biến trong ngày gom theo khối và bữa", () 
       ),
     ],
     "2026-11-23",
+    schoolMeals,
   );
   assert.equal(result.date, "2026-11-23");
   const [first, second] = result.menus;
@@ -90,10 +99,45 @@ void test("bữa không có món thì không trả về; thực đơn toàn trư
   const result = summarizeDayProgress(
     [menu("m", [], [dish("LUNCH", "Cơm", [batch("UNCONFIRMED")])])],
     "2026-11-23",
+    schoolMeals,
   );
   assert.equal(result.menus[0].isSchoolWide, true);
   assert.deepEqual(
     result.menus[0].meals.map((meal) => [meal.mealType, meal.status]),
     [["LUNCH", "IN_PROGRESS"]],
+  );
+});
+
+void test("TC19-21 | tiến độ bếp xếp theo cấu hình, kể cả bữa xóa mềm", () => {
+  const extra = {
+    ...dish("LUNCH", "Bánh", []),
+    schoolMeal: { code: "MEAL_3" },
+  };
+  const rows = [
+    menu(
+      "m",
+      [],
+      [extra, dish("AFTERNOON", "Sữa", []), dish("LUNCH", "Cơm", [])],
+    ),
+  ];
+  for (const [sortOrder, expected] of [
+    [3, ["LUNCH", "AFTERNOON", "MEAL_3"]],
+    [0, ["MEAL_3", "LUNCH", "AFTERNOON"]],
+  ] as const) {
+    const deletedMeal = { code: "MEAL_3", sortOrder, deletedAt: new Date() };
+    const result = summarizeDayProgress(rows, "2026-11-23", [
+      ...schoolMeals,
+      deletedMeal,
+    ]);
+    assert.deepEqual(
+      result.menus[0].meals.map(({ mealType }) => mealType),
+      expected,
+    );
+  }
+  // Mã thiếu cấu hình đứng sau các mã có thứ tự.
+  const result = summarizeDayProgress(rows, "2026-11-23", schoolMeals);
+  assert.deepEqual(
+    result.menus[0].meals.map(({ mealType }) => mealType),
+    ["LUNCH", "AFTERNOON", "MEAL_3"],
   );
 });

@@ -44,8 +44,14 @@ const recipes = (): CalcInput["recipes"] =>
     [`canh:${G1}`, [line("mushroom", "Nấm", 10)]],
     [`canh:${G2}`, [line("mushroom", "Nấm", 15)]],
   ]);
+const schoolMeals = [
+  { code: "LUNCH", name: "Bữa trưa", sortOrder: 1 },
+  { code: "AFTERNOON", name: "Bữa xế", sortOrder: 2 },
+];
+
 const base = (over: Partial<CalcInput> = {}): CalcInput => ({
   batchNo: 1,
+  schoolMeals,
   grades: [
     { id: G1, name: "Khối 1" },
     { id: G2, name: "Khối 2" },
@@ -339,19 +345,39 @@ void test("Điểm danh theo bữa: lớp phải chốt mọi bữa có thực �
         name: "1A",
         gradeId: G1,
         dailyMealPortions: [
-          { mealType: "LUNCH", totalPortions: 30 },
-          { mealType: "AFTERNOON", totalPortions: 31 },
+          {
+            mealType: "LUNCH",
+            schoolMeal: { code: "LUNCH" },
+            totalPortions: 30,
+          },
+          {
+            mealType: "AFTERNOON",
+            schoolMeal: { code: "AFTERNOON" },
+            totalPortions: 31,
+          },
         ],
       },
       {
         name: "1B",
         gradeId: G1,
-        dailyMealPortions: [{ mealType: "LUNCH", totalPortions: 28 }],
+        dailyMealPortions: [
+          {
+            mealType: "LUNCH",
+            schoolMeal: { code: "LUNCH" },
+            totalPortions: 28,
+          },
+        ],
       },
       {
         name: "2A",
         gradeId: G2,
-        dailyMealPortions: [{ mealType: "LUNCH", totalPortions: 25 }],
+        dailyMealPortions: [
+          {
+            mealType: "LUNCH",
+            schoolMeal: { code: "LUNCH" },
+            totalPortions: 25,
+          },
+        ],
       },
     ],
     [
@@ -359,13 +385,24 @@ void test("Điểm danh theo bữa: lớp phải chốt mọi bữa có thực �
         isSchoolWide: false,
         grades: [{ gradeId: G1 }],
         menuDays: [
-          { menuDayDishes: [{ mealType: "LUNCH" }, { mealType: "AFTERNOON" }] },
+          {
+            menuDayDishes: [
+              { mealType: "LUNCH", schoolMeal: { code: "LUNCH" } },
+              { mealType: "AFTERNOON", schoolMeal: { code: "AFTERNOON" } },
+            ],
+          },
         ],
       },
       {
         isSchoolWide: false,
         grades: [{ gradeId: G2 }],
-        menuDays: [{ menuDayDishes: [{ mealType: "LUNCH" }] }],
+        menuDays: [
+          {
+            menuDayDishes: [
+              { mealType: "LUNCH", schoolMeal: { code: "LUNCH" } },
+            ],
+          },
+        ],
       },
     ],
   );
@@ -423,4 +460,49 @@ void test("applyCountRounding chỉ làm tròn trần đơn vị đếm ở Đ�
     1,
   );
   assert.equal(b1Count.roundedOrderQuantity, 213);
+});
+
+void test("TC19-21 | nhu cầu đồ tươi xếp bữa theo trường, dùng tên bữa khi báo chồng thực đơn", () => {
+  const input = base({
+    batchNo: 2,
+    actual: new Map([
+      [G1, 58],
+      [G2, 70],
+    ]),
+    savedBatch1: new Map([
+      [G1, 50],
+      [G2, 40],
+    ]),
+  });
+  for (const gradeId of [G1, G2])
+    input.recipes.set(`extra:${gradeId}`, [line("bread", "Bánh", 50)]);
+  const [first] = input.menus;
+  first.dishes = [
+    ...first.dishes,
+    { dishId: "extra", dishName: "Bánh", mealType: "MEAL_3" },
+  ];
+  const extra = { code: "MEAL_3", name: "Bữa phụ sáng", sortOrder: 3 };
+  for (const [sortOrder, expected] of [
+    [3, ["LUNCH", "AFTERNOON", "MEAL_3"]],
+    [0, ["MEAL_3", "LUNCH", "AFTERNOON"]],
+  ] as const) {
+    input.schoolMeals = [...schoolMeals, { ...extra, sortOrder }];
+    const result = computeFreshDemand(input);
+    const grade = result.grades.find(({ gradeId }) => gradeId === G1);
+    assert.deepEqual(
+      grade?.meals?.map(({ mealType }) => mealType),
+      expected,
+    );
+  }
+  const duplicate = {
+    ...first,
+    id: "duplicate",
+    dishes: first.dishes.slice(-1),
+  };
+  const overlapping = { ...input, menus: [...input.menus, duplicate] };
+  assert.throws(() => computeFreshDemand(overlapping), /Bữa phụ sáng/);
+  assert.throws(
+    () => computeFreshDemand({ ...overlapping, schoolMeals }),
+    /\(MEAL_3\)/,
+  );
 });

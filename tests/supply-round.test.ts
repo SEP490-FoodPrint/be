@@ -27,6 +27,7 @@ import {
   supplierStageNotices,
 } from "../src/modules/supply-round/supply-round-notification";
 import { newRoundEvents } from "../src/modules/supply-round/round-events";
+import { roundSampleRepository } from "../src/modules/supply-round/supply-round.repository";
 import {
   TOP_UP_APPROVED_STATUSES,
   TOP_UP_PREVIEW_STATUSES,
@@ -52,6 +53,52 @@ import {
   vietnamToday,
 } from "../src/utils/date-time";
 import { measurementUnitMock } from "./helpers/measurement-unit-mock";
+
+void test("TC19-30 điểm danh đợt giao dùng thứ tự bữa của trường", async () => {
+  const schoolId = "school-1";
+  let reads = 0;
+  const portions = [
+    { mealType: "LUNCH", schoolMeal: { code: "MEAL_3" }, totalPortions: 8 },
+    { mealType: "LUNCH", schoolMeal: { code: "LUNCH" }, totalPortions: 12 },
+  ];
+  const tx = {
+    schoolMeal: {
+      findMany: ({ where }: Prisma.SchoolMealFindManyArgs) => {
+        reads++;
+        assert.deepEqual(where, { schoolId });
+        return Promise.resolve([
+          { code: "LUNCH", sortOrder: 20 },
+          { code: "MEAL_3", sortOrder: 10 },
+        ]);
+      },
+    },
+    class: {
+      findMany: () =>
+        Promise.resolve([
+          { name: "1A", gradeId: "grade-1", dailyMealPortions: portions },
+        ]),
+    },
+    weeklyMenu: {
+      findMany: () =>
+        Promise.resolve([
+          {
+            isSchoolWide: true,
+            grades: [],
+            menuDays: [{ menuDayDishes: portions }],
+          },
+        ]),
+    },
+  } as unknown as Prisma.TransactionClient;
+  const summary = await roundSampleRepository.attendanceByMeal(
+    tx,
+    schoolId,
+    new Date("2026-11-25"),
+  );
+  assert.equal(reads, 1);
+  assert.deepEqual([...summary.actualByMeal.keys()], ["MEAL_3", "LUNCH"]);
+  assert.equal(summary.actualByMeal.get("MEAL_3")?.get("grade-1"), 8);
+  assert.deepEqual(summary.pending, []);
+});
 
 const board: AuthPrincipal = {
   id: "00000000-0000-4000-8000-0000000000b1",
@@ -118,6 +165,7 @@ function pipelineFixture(stage: PipelineStage, existingSampleCount?: string) {
       : ["LUNCH"];
   const portions = mealTypes.map((mealType) => ({
     mealType,
+    schoolMeal: { code: mealType },
     status: "FINALIZED",
     totalPortions: 30,
     MealAllocation: {
@@ -285,7 +333,10 @@ function pipelineFixture(stage: PipelineStage, existingSampleCount?: string) {
         return Promise.resolve([
           {
             WeeklyMenu: { isSchoolWide: true, grades: [] },
-            menuDayDishes: mealTypes.map((mealType) => ({ mealType })),
+            menuDayDishes: mealTypes.map((mealType) => ({
+              mealType,
+              schoolMeal: { code: mealType },
+            })),
           },
         ]);
       },
@@ -313,6 +364,7 @@ function pipelineFixture(stage: PipelineStage, existingSampleCount?: string) {
         Promise.resolve({
           classId: "class",
           mealType: "LUNCH",
+          schoolMeal: { code: "LUNCH" },
           mealDate: day,
           status: "FINALIZED",
           totalPortions: 30,
@@ -482,6 +534,7 @@ void test("recalculating a legacy g batch uses its stored ratio and still rounds
         assert.equal(select.dishes.select?.sampleUnit, true);
         return Promise.resolve({
           status: "ROUND1_APPROVED",
+          schoolMeal: { code: "LUNCH" },
           dishes: [
             {
               ...snapshot,
@@ -591,6 +644,7 @@ void test("TCB-5: the active order locks the rate used to plan the cooking batch
         menuDayId: "menu",
         dishId: "dish",
         mealType: "LUNCH",
+        schoolMealId: "school-lunch",
         ingredientId: entry.ingredientId,
         ingredient: {
           name: entry.Ingredient.name,
@@ -814,6 +868,7 @@ void test("round batch becomes official only after the last required receipt and
             id: "batch",
             menuDayId: "menu",
             mealType: "LUNCH",
+            schoolMeal: { code: "LUNCH" },
             status: "ROUND1_APPROVED",
             plannedPortions: 10,
             cookingBatchLots: [{ ingredientLotId: "lot" }],
@@ -1264,4 +1319,65 @@ void test("BUG-2: kho chỉ xử lý đợt có ngày giao là hôm nay theo gi�
   assert.equal(isRoundActionable(day, new Date("2026-12-30T16:59:00Z")), true);
   assert.equal(isRoundActionable(day, new Date("2026-12-29T16:59:00Z")), false);
   assert.equal(isRoundActionable(day, new Date("2026-12-30T17:00:00Z")), false);
+});
+
+void test("TC19-20 | lô gia vị dùng ID bữa từ định mức", async () => {
+  const date = new Date("2026-12-07T00:00:00Z");
+  const meal = { menuDayId: "menu", mealType: "LUNCH" };
+  const schoolId = board.schoolId!;
+  const schoolMealId = "school-lunch";
+  const writes: { schoolMealId: string; mealType: string }[] = [];
+  let lookups = 0;
+  const tx = {
+    menuMealSeasoning: {
+      findMany: () =>
+        Promise.resolve([
+          {
+            ingredientEntryId: "salt",
+            ingredientEntry: { schoolId, handlingType: "DRY_STOCK" },
+            schoolMealId: "school-lunch",
+            quantityPerPortion: new Prisma.Decimal(1),
+            unit: "g",
+          },
+        ]),
+    },
+    schoolMeal: {
+      findMany: ({ where }: { where: { schoolId: string } }) => {
+        assert.equal(where.schoolId, schoolId);
+        lookups += 1;
+        return Promise.resolve([{ id: schoolMealId, code: meal.mealType }]);
+      },
+    },
+    menuMealSeasoningLot: {
+      findMany: () => Promise.resolve([]),
+      create: ({ data }: { data: (typeof writes)[number] }) => {
+        writes.push(data);
+        return Promise.resolve(data);
+      },
+    },
+    dailyAllergyPortion: { findFirst: () => Promise.resolve(null) },
+    ingredientLot: {
+      findMany: () =>
+        Promise.resolve(
+          ["lot-1", "lot-2"].map((id) => ({
+            id,
+            status: "AVAILABLE",
+            unit: "g",
+            availableQuantity: new Prisma.Decimal(5),
+            DeliveryItem: { ingredientEntryId: "salt" },
+          })),
+        ),
+    },
+    cookingBatchLot: { findMany: () => Promise.resolve([]) },
+    $queryRawUnsafe: () => Promise.resolve([]),
+  } as unknown as Prisma.TransactionClient;
+  await reserveMealSeasonings(tx, meal, schoolId, date, 10, "COMBINE_LOTS");
+  assert.equal(lookups, 0);
+  assert.deepEqual(
+    writes.map(({ mealType, schoolMealId }) => [mealType, schoolMealId]),
+    [
+      ["LUNCH", schoolMealId],
+      ["LUNCH", schoolMealId],
+    ],
+  );
 });

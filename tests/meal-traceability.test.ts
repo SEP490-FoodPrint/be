@@ -33,7 +33,7 @@ void describe("getGradeMealTraceabilitySchema validation", () => {
       { ...base, gradeId: "grade-1" },
       { ...base, date: "16/11/2026" },
       { ...base, date: "2026-02-30" },
-      { ...base, mealType: "BREAKFAST" },
+      { ...base, mealType: "meal_3" },
       { ...base, verify: "yes" },
       { ...base, classId: base.gradeId },
     ]) {
@@ -43,6 +43,56 @@ void describe("getGradeMealTraceabilitySchema validation", () => {
       );
     }
   });
+
+  void it("TC19-29 accepts MEAL_3 and reports the field for meal_3", () => {
+    const accepted = getGradeMealTraceabilitySchema.parse({
+      ...base,
+      mealType: "MEAL_3",
+    });
+    assert.equal(accepted.mealType, "MEAL_3");
+    const rejected = getGradeMealTraceabilitySchema.safeParse({
+      ...base,
+      mealType: "meal_3",
+    });
+    assert.deepEqual(
+      rejected.error?.issues.map(({ path, message }) => ({ path, message })),
+      [{ path: ["mealType"], message: "Mã bữa ăn không hợp lệ" }],
+    );
+  });
+});
+
+void it("TC19-28 returns the school meal code on an allocation", async (context) => {
+  const date = "2026-11-18";
+  const gradeId = "123e4567-e89b-12d3-a456-426614174000";
+  context.mock.method(
+    mealTraceabilityRepository,
+    "findGradeAllocationRecords",
+    () =>
+      Promise.resolve([
+        {
+          DailyMealPortion: {
+            mealDate: new Date(date),
+            mealType: "LUNCH",
+            schoolMeal: { code: "MEAL_3", name: "Bữa sáng" },
+            Class: {
+              School: { id: "s1", name: "School 1", code: "S1", address: null },
+              grade: { name: "Grade 1" },
+            },
+          },
+          mealAllocationBatches: [],
+        },
+      ]),
+  );
+  context.mock.method(blockchainProofService, "publicGradeMealChain", () =>
+    Promise.resolve(null),
+  );
+  const result = await mealTraceabilityService.getGradeMealTraceability({
+    gradeId,
+    date,
+    mealType: "LUNCH",
+  });
+  assert.equal(result?.meal.mealType, "MEAL_3");
+  assert.equal(result?.meal.mealName, "Bữa sáng");
 });
 
 void describe("primary inspection photo in meal traceability", () => {
@@ -91,6 +141,7 @@ void describe("primary inspection photo in meal traceability", () => {
       distributedAt: inspectedAt,
       DailyMealPortion: {
         mealDate: new Date("2026-11-18T00:00:00.000Z"),
+        schoolMeal: { code: "LUNCH", name: "Bữa trưa" },
         Class: {
           grade: { name: "Grade 1" },
           School: { id: "school-1", name: "School 1", code: "FP-SCHOOL-01" },
@@ -237,6 +288,7 @@ void describe("progressive meal traceability before allocation", () => {
             address: null,
           },
           grade: { id: "grade-1", name: "Khối 1" },
+          mealName: "Bữa trưa",
           menuDayDishes: [
             {
               dishId: "dish-1",

@@ -1,3 +1,4 @@
+import { mealCodeOf, mealNameKey } from "../../utils/school-meal-code";
 import type { Prisma, PrismaClient } from "../../generated/prisma/client";
 import type { AuthPrincipal } from "../../types/auth";
 import { ROLES } from "../../constants/roles";
@@ -235,7 +236,7 @@ export function buildTraceSnapshot(
         classId: allocation.DailyMealPortion.Class.id,
         className: allocation.DailyMealPortion.Class.name,
         mealDate: isoDate(allocation.DailyMealPortion.mealDate),
-        mealType: allocation.DailyMealPortion.mealType,
+        mealType: mealCodeOf(allocation.DailyMealPortion),
         totalPortions: allocation.DailyMealPortion.totalPortions,
         status: allocation.status,
         distributedAt: iso(allocation.distributedAt),
@@ -250,7 +251,7 @@ export function buildTraceSnapshot(
         id: batch.id,
         batchCode: batch.batchCode,
         menuDayId: batch.menuDayId,
-        mealType: batch.mealType,
+        mealType: mealCodeOf(batch),
         status: batch.status,
         completedAt: iso(batch.completedAt),
       }))
@@ -383,11 +384,22 @@ function mapSnapshotSummary(
 
 function mapSnapshot(
   row: TraceSnapshotRow,
+  payload: TracePayloadV1DTO | TracePayloadV2DTO,
+  names: ReadonlyMap<string, string>,
 ): FoodSafetyIncidentTraceSnapshotDTO {
+  const withName = <T extends { mealType: string }>(meal: T) => ({
+    ...meal,
+    mealName:
+      names.get(mealNameKey(payload.incident.schoolId, meal.mealType)) ?? null,
+  });
   return {
     ...mapSnapshotSummary(row),
     incidentId: row.incidentId,
-    payload: row.payload as unknown as TracePayloadV1DTO | TracePayloadV2DTO,
+    payload: {
+      ...payload,
+      allocations: payload.allocations.map(withName),
+      cookingBatches: payload.cookingBatches.map(withName),
+    },
     hashMatches: hashTracePayload(row.payload) === row.payloadHash,
   };
 }
@@ -545,7 +557,8 @@ function mapFullDetail(
       mealAllocationId: link.mealAllocationId,
       status: link.MealAllocation.status,
       mealDate: isoDate(link.MealAllocation.DailyMealPortion.mealDate),
-      mealType: link.MealAllocation.DailyMealPortion.mealType,
+      mealType: mealCodeOf(link.MealAllocation.DailyMealPortion),
+      mealName: link.MealAllocation.DailyMealPortion.schoolMeal.name ?? null,
       classId: link.MealAllocation.DailyMealPortion.Class.id,
       className: link.MealAllocation.DailyMealPortion.Class.name,
     })),
@@ -792,14 +805,23 @@ export function createFoodSafetyIncidentService(
       const scope = listScopes["food-safety-incident"](principal);
       if (isReporterView(principal))
         throw new HttpError(403, "Người báo không xem được dữ liệu truy xuất.");
-      const row = await repository.findSnapshot(
-        await database(),
-        id,
-        version,
-        scope,
-      );
+      const db = await database();
+      const row = await repository.findSnapshot(db, id, version, scope);
       if (!row) throw new HttpError(404, "Không tìm thấy dữ liệu truy xuất.");
-      return mapSnapshot(row);
+      const payload = row.payload as unknown as
+        TracePayloadV1DTO | TracePayloadV2DTO;
+      const codes = new Set(
+        [...payload.allocations, ...payload.cookingBatches].map(
+          (meal) => meal.mealType,
+        ),
+      );
+      const names = codes.size
+        ? await repository.findSchoolMealNames(
+            db,
+            new Map([[payload.incident.schoolId, codes]]),
+          )
+        : new Map<string, string>();
+      return mapSnapshot(row, payload, names);
     },
 
     /** US1: PH/GVCN báo cáo → PENDING_SCHOOL_REVIEW. */

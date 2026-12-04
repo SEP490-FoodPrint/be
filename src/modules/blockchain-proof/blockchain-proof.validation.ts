@@ -40,9 +40,10 @@ const day = z
   .refine((value) => !Number.isNaN(Date.parse(`${value}T00:00:00Z`)), {
     error: "Ngày không hợp lệ",
   });
-const mealType = z.enum(["LUNCH", "AFTERNOON"], {
-  error: "Bữa ăn phải là LUNCH hoặc AFTERNOON",
-});
+const mealCodeError = "Mã bữa ăn không hợp lệ";
+const mealType = z
+  .string({ error: mealCodeError })
+  .regex(/^[A-Z][A-Z0-9_]{1,39}$/, { error: mealCodeError });
 const verify = chainQuerySchema.shape.verify;
 /** A grade id, or `none` for classes not yet in a grade (becomes null). */
 const gradeId = z

@@ -1,3 +1,5 @@
+import { findSchoolMealNames } from "../school-meal/school-meal.repository";
+import { mealCodeSelect, mealNameSelect } from "../../utils/school-meal-code";
 import type { Prisma } from "../../generated/prisma/client";
 import { getPrisma } from "../../utils/database";
 import { allocateBusinessCode } from "../../utils/business-code";
@@ -57,7 +59,8 @@ const traceSourceSelect = {
         select: {
           id: true,
           mealDate: true,
-          mealType: true,
+          ...mealCodeSelect,
+          schoolMeal: mealNameSelect,
           totalPortions: true,
           Class: { select: { id: true, name: true } },
         },
@@ -72,7 +75,8 @@ const traceSourceSelect = {
               id: true,
               batchCode: true,
               menuDayId: true,
-              mealType: true,
+              ...mealCodeSelect,
+              schoolMeal: mealNameSelect,
               status: true,
               completedAt: true,
             },
@@ -215,7 +219,8 @@ const detailSelect = {
           DailyMealPortion: {
             select: {
               mealDate: true,
-              mealType: true,
+              ...mealCodeSelect,
+              schoolMeal: mealNameSelect,
               Class: { select: { id: true, name: true } },
             },
           },
@@ -636,6 +641,7 @@ export function createFoodSafetyIncidentRepository(connect = getPrisma) {
       });
       return row.id;
     },
+    findSchoolMealNames,
     findSnapshot(
       db: Pick<Tx, "foodSafetyIncidentTraceSnapshot">,
       incidentId: string,

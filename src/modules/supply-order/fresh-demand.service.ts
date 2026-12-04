@@ -4,7 +4,7 @@
  * - Chọn thực đơn đã duyệt có ngày khớp; toàn trường áp cho mọi khối, thực đơn tách khối áp đúng khối gán.
  * - Định lượng theo (dish, grade) = công thức mốc chuẩn × khẩu phần khối / mốc chuẩn (đơn vị đếm giữ nguyên); thiếu khẩu phần thì báo lỗi.
  * - Đợt 1 = floor(suất kế hoạch / 2) từng khối, lưu mốc khi tạo đơn. Đợt 2 = max(0, thực tế − mốc Đợt 1).
- * - Cùng một số suất của khối áp cho cả bữa chính và bữa xế. Không làm tròn số lượng đặt.
+ * - Suất kế hoạch của khối áp cho các bữa trong thực đơn. Suất thực tế tính theo từng bữa.
  * - TASK-09: định lượng công thức là thành phẩm; lượng đặt là lượng sống = thành phẩm / (1 − tỷ lệ hao hụt).
  */
 import { shortList } from "../../utils/short-list";
@@ -24,8 +24,15 @@ import { batch2Decision } from "../kitchen/sample-planner";
 import { supplyRoundService } from "../supply-round/supply-round.service";
 import { roundSampleRepository } from "../supply-round/supply-round.repository";
 
+import {
+  mealCodeOf,
+  mealCodeSelect,
+  orderedMealCodes,
+  type SchoolMealOrder,
+} from "../../utils/school-meal-code";
+import { kitchenRepository } from "../kitchen/kitchen.repository";
+
 type Tx = Prisma.TransactionClient;
-type MealType = "LUNCH" | "AFTERNOON";
 
 export type GradePortion = {
   gradeId: string;
@@ -38,7 +45,7 @@ export type GradePortion = {
   batchPortions: number;
   /** Đợt 2: sĩ số đã chốt và suất Đợt 2 riêng từng bữa có thực đơn cho khối (UC 22). */
   meals?: {
-    mealType: MealType;
+    mealType: string;
     actualPortions: number;
     batchPortions: number;
   }[];
@@ -47,7 +54,7 @@ export type GradePortion = {
 export type DemandDetail = {
   dishId: string;
   dishName: string;
-  mealType: MealType;
+  mealType: string;
   gradeId: string;
   gradeName: string;
   quantityPerPortion: number;
@@ -125,13 +132,14 @@ export type CalcInput = {
   /** Suất thực tế đã chốt theo khối (chỉ cần cho Đợt 2; dùng khi không có số theo bữa). */
   actual: Map<string, number> | null;
   /** Suất thực tế đã chốt theo bữa → khối (Đợt 2, mỗi bữa tính riêng). */
-  actualByMeal?: Map<MealType, Map<string, number>> | null;
+  actualByMeal?: Map<string, Map<string, number>> | null;
+  schoolMeals?: readonly (SchoolMealOrder & { name: string })[];
   menus: {
     id: string;
     title: string | null;
     isSchoolWide: boolean;
     gradeIds: string[];
-    dishes: { dishId: string; dishName: string; mealType: MealType }[];
+    dishes: { dishId: string; dishName: string; mealType: string }[];
   }[];
   recipes: Map<
     string,
@@ -236,9 +244,16 @@ export function computeFreshDemand(
   );
 
   // 1. Xác định thực đơn áp dụng cho từng (khối, buổi); chồng nhau thì báo lỗi.
+  const mealCodes = orderedMealCodes(
+    input.menus.flatMap((menu) => menu.dishes.map((dish) => dish.mealType)),
+    input.schoolMeals ?? [],
+  );
+  const mealNames = new Map(
+    input.schoolMeals?.map(({ code, name }) => [code, name]),
+  );
   const assigned = new Map<string, (typeof input.menus)[number]>();
   for (const grade of activeGrades) {
-    for (const mealType of ["LUNCH", "AFTERNOON"] as const) {
+    for (const mealType of mealCodes) {
       const covering = input.menus.filter(
         (m) =>
           (m.isSchoolWide || m.gradeIds.includes(grade.id)) &&
@@ -246,21 +261,20 @@ export function computeFreshDemand(
       );
       if (covering.length > 1)
         errors.push(
-          `${grade.name} (${mealType === "LUNCH" ? "bữa chính" : "bữa xế"}) có ${covering.length} thực đơn đã duyệt chồng nhau: ${covering.map((m) => m.title ?? m.id).join(", ")}`,
+          `${grade.name} (${mealNames.get(mealType) ?? mealType}) có ${covering.length} thực đơn đã duyệt chồng nhau: ${covering.map((m) => m.title ?? m.id).join(", ")}`,
         );
       else if (covering.length === 1)
         assigned.set(`${grade.id}:${mealType}`, covering[0]);
     }
     if (
-      !assigned.has(`${grade.id}:LUNCH`) &&
-      !assigned.has(`${grade.id}:AFTERNOON`) &&
+      !mealCodes.some((mealType) => assigned.has(`${grade.id}:${mealType}`)) &&
       !errors.some((e) => e.startsWith(grade.name))
     )
       errors.push(`${grade.name} chưa có thực đơn đã duyệt cho ngày này`);
   }
 
   // 2. Số suất của đợt theo khối; Đợt 2 tính riêng từng bữa (UC 22, BR-IMD-06).
-  const actualFor = (gradeId: string, mealType: MealType) =>
+  const actualFor = (gradeId: string, mealType: string) =>
     input.actualByMeal?.get(mealType)?.get(gradeId) ??
     input.actual?.get(gradeId) ??
     0;
@@ -274,7 +288,7 @@ export function computeFreshDemand(
     if (input.batchNo === 2) {
       if (!input.savedBatch1?.has(g.id) && !input.legacyBatch1)
         errors.push(`${g.name} chưa có mốc suất Đợt 1 đã lưu`);
-      meals = (["LUNCH", "AFTERNOON"] as const)
+      meals = mealCodes
         .filter((mealType) => assigned.has(`${g.id}:${mealType}`))
         .map((mealType) => {
           const mealActual = actualFor(g.id, mealType);
@@ -304,7 +318,7 @@ export function computeFreshDemand(
   const items = new Map<string, DemandItem>();
   const missingRecipes = new Set<string>();
   for (const g of grades) {
-    for (const mealType of ["LUNCH", "AFTERNOON"] as const) {
+    for (const mealType of mealCodes) {
       const menu = assigned.get(`${g.gradeId}:${mealType}`);
       if (!menu) continue;
       for (const dish of menu.dishes.filter((d) => d.mealType === mealType)) {
@@ -509,7 +523,8 @@ export async function loadFreshDemand(
   batchNo: 1 | 2,
 ): Promise<FreshDemandResult> {
   const day = dateOnly(date);
-  const [classes, gradeRows, menus, saved] = await Promise.all([
+  const [schoolMeals, classes, gradeRows, menus, saved] = await Promise.all([
+    kitchenRepository.findSchoolMeals(tx, schoolId),
     tx.class.findMany({
       where: { schoolId, status: "ACTIVE", registeredMealPortions: { gt: 0 } },
       select: {
@@ -540,7 +555,7 @@ export async function loadFreshDemand(
             menuDayDishes: {
               select: {
                 dishId: true,
-                mealType: true,
+                ...mealCodeSelect,
                 Dish: { select: { name: true } },
               },
               orderBy: { displayOrder: "asc" },
@@ -635,7 +650,7 @@ export async function loadFreshDemand(
       d.menuDayDishes.map((x) => ({
         dishId: x.dishId,
         dishName: x.Dish.name,
-        mealType: x.mealType,
+        mealType: mealCodeOf(x),
       })),
     ),
   }));
@@ -729,6 +744,7 @@ export async function loadFreshDemand(
     actual: null,
     actualByMeal: attendance?.actualByMeal ?? null,
     menus: menuInputs,
+    schoolMeals,
     recipes,
   });
   if (batchNo === 2) {
@@ -771,6 +787,7 @@ export async function loadFreshDemand(
         menuInputs,
         recipes,
         attendance?.actualByMeal ?? null,
+        schoolMeals,
       ),
     ]);
     result.items = applyCarryOver(
@@ -830,14 +847,19 @@ async function evaluateBatch2DecisionFromLoaded(
   grades: GradePortion[],
   menus: CalcInput["menus"],
   recipes: CalcInput["recipes"],
-  actualByMeal: Map<MealType, Map<string, number>> | null,
+  actualByMeal: Map<string, Map<string, number>> | null,
+  schoolMeals: readonly SchoolMealOrder[],
 ) {
+  const mealCodes = orderedMealCodes(
+    menus.flatMap((menu) => menu.dishes.map((dish) => dish.mealType)),
+    schoolMeals,
+  );
   const needed = new Map<
     string,
     { ingredientEntryId: string; name: string; unit: string; needed: number }
   >();
   for (const g of grades) {
-    for (const mealType of ["LUNCH", "AFTERNOON"] as const) {
+    for (const mealType of mealCodes) {
       // Mỗi bữa cần đủ cho sĩ số đã chốt của chính bữa đó (UC 22).
       const actualPortions =
         actualByMeal?.get(mealType)?.get(g.gradeId) ?? g.actualPortions ?? 0;
@@ -931,7 +953,8 @@ export async function evaluateBatch2Skip(
   date: string,
 ) {
   const day = dateOnly(date);
-  const [classes, gradeRows, menus, saved] = await Promise.all([
+  const [schoolMeals, classes, gradeRows, menus, saved] = await Promise.all([
+    kitchenRepository.findSchoolMeals(tx, schoolId),
     tx.class.findMany({
       where: { schoolId, status: "ACTIVE", registeredMealPortions: { gt: 0 } },
       select: { gradeId: true },
@@ -958,7 +981,7 @@ export async function evaluateBatch2Skip(
             menuDayDishes: {
               select: {
                 dishId: true,
-                mealType: true,
+                ...mealCodeSelect,
                 Dish: { select: { name: true } },
               },
               orderBy: { displayOrder: "asc" },
@@ -991,7 +1014,7 @@ export async function evaluateBatch2Skip(
       md.menuDayDishes.map((d) => ({
         dishId: d.dishId,
         dishName: d.Dish.name,
-        mealType: d.mealType,
+        mealType: mealCodeOf(d),
       })),
     ),
   }));
@@ -1091,6 +1114,7 @@ export async function evaluateBatch2Skip(
     menuInputs,
     recipes,
     attendance.actualByMeal,
+    schoolMeals,
   );
 }
 

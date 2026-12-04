@@ -1,4 +1,16 @@
 import type { Prisma } from "../../generated/prisma/client";
+import {
+  mealCodeSelect,
+  mealCodeWhere,
+  type schoolMealForWrite,
+} from "../../utils/school-meal-code";
+
+type SubmissionKey = { classId: string; mealDate: Date; mealType: string };
+type MealForWrite = ReturnType<typeof schoolMealForWrite>;
+
+function submissionWhere({ classId, mealDate, mealType }: SubmissionKey) {
+  return { classId, mealDate, ...mealCodeWhere(mealType) };
+}
 
 export const assignedClassSelect = {
   Class: {
@@ -56,13 +68,13 @@ export function createMealAttendanceRepository() {
         schoolId: string;
         classId: string;
         date: Date;
-        mealType: "LUNCH" | "AFTERNOON";
+        mealType: string;
       },
     ) {
       return tx.menuDay.findFirst({
         where: {
           menuDate: key.date,
-          menuDayDishes: { some: { mealType: key.mealType } },
+          menuDayDishes: { some: mealCodeWhere(key.mealType) },
           WeeklyMenu: {
             schoolId: key.schoolId,
             OR: [
@@ -80,13 +92,21 @@ export function createMealAttendanceRepository() {
         select: { id: true },
       });
     },
-    findSubmission(
+    findSchoolMeal(
       tx: Prisma.TransactionClient,
-      key: { classId: string; mealDate: Date; mealType: "LUNCH" | "AFTERNOON" },
+      schoolId: string,
+      code: string,
     ) {
-      return tx.dailyMealPortion.findUnique({
-        where: { classId_mealDate_mealType: key },
+      return tx.schoolMeal.findUnique({
+        where: { schoolId_code: { schoolId, code }, deletedAt: null },
+        select: { id: true, name: true },
+      });
+    },
+    findSubmission(tx: Prisma.TransactionClient, key: SubmissionKey) {
+      return tx.dailyMealPortion.findFirst({
+        where: submissionWhere(key),
         include: {
+          schoolMeal: mealCodeSelect.schoolMeal,
           dailyAllergyPortions: {
             select: {
               groupNo: true,
@@ -99,35 +119,33 @@ export function createMealAttendanceRepository() {
         },
       });
     },
-    findSubmissionState(
-      tx: Prisma.TransactionClient,
-      key: { classId: string; mealDate: Date; mealType: "LUNCH" | "AFTERNOON" },
-    ) {
-      return tx.dailyMealPortion.findUnique({
-        where: { classId_mealDate_mealType: key },
+    findSubmissionState(tx: Prisma.TransactionClient, key: SubmissionKey) {
+      return tx.dailyMealPortion.findFirst({
+        where: submissionWhere(key),
         select: { id: true, status: true },
       });
     },
     async saveDraft(
       tx: Prisma.TransactionClient,
-      existingId: string | null,
-      key: { classId: string; mealDate: Date; mealType: "LUNCH" | "AFTERNOON" },
+      key: Omit<SubmissionKey, "mealType">,
+      meal: MealForWrite,
       data: {
         confirmedByUserId: string;
         totalPortions: number;
         allergyNotes: string | null;
       },
     ) {
-      return existingId
-        ? tx.dailyMealPortion.update({
-            where: { id: existingId },
-            data,
-            select: { id: true },
-          })
-        : tx.dailyMealPortion.create({
-            data: { ...key, ...data, status: "DRAFT" },
-            select: { id: true },
-          });
+      return tx.dailyMealPortion.upsert({
+        where: {
+          classId_mealDate_schoolMealId: {
+            ...key,
+            schoolMealId: meal.schoolMealId,
+          },
+        },
+        update: data,
+        create: { ...key, ...meal, ...data, status: "DRAFT" },
+        select: { id: true },
+      });
     },
     async replaceAllergies(
       tx: Prisma.TransactionClient,
@@ -152,6 +170,7 @@ export function createMealAttendanceRepository() {
       return tx.dailyMealPortion.findUniqueOrThrow({
         where: { id },
         include: {
+          schoolMeal: mealCodeSelect.schoolMeal,
           dailyAllergyPortions: {
             select: {
               groupNo: true,
@@ -166,13 +185,20 @@ export function createMealAttendanceRepository() {
     finalizeSubmission(
       tx: Prisma.TransactionClient,
       id: string,
+      schoolMealId: string,
       confirmedByUserId: string,
       finalizedAt: Date,
     ) {
       return tx.dailyMealPortion.update({
         where: { id },
-        data: { status: "FINALIZED", finalizedAt, confirmedByUserId },
+        data: {
+          status: "FINALIZED",
+          finalizedAt,
+          confirmedByUserId,
+          schoolMealId,
+        },
         include: {
+          schoolMeal: mealCodeSelect.schoolMeal,
           dailyAllergyPortions: {
             select: {
               groupNo: true,

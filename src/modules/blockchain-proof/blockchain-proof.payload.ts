@@ -3,6 +3,7 @@ import {
   canonicalizeJson,
   computeCanonicalHash,
 } from "../../utils/canonical-hash";
+import { mealCodeOf, type MealCodeSource } from "./blockchain-proof.meal-code";
 
 /** Bump when a payload field list changes; old versions keep their own snapshot. */
 export const PAYLOAD_VERSION = 1;
@@ -240,9 +241,8 @@ export type MealDistributedInput = {
     dailyMealPortionId: string;
     distributedAt: Date | null;
     distributedByUserId: string | null;
-    DailyMealPortion: {
+    DailyMealPortion: MealCodeSource & {
       classId: string;
-      mealType: string;
       totalPortions: number;
     };
     mealAllocationBatches: {
@@ -296,7 +296,7 @@ export function buildMealDistributedPayload(
       mealAllocationId: a.id,
       dailyMealPortionId: a.dailyMealPortionId,
       classId: a.DailyMealPortion.classId,
-      mealType: a.DailyMealPortion.mealType,
+      mealType: mealCodeOf(a.DailyMealPortion),
       portions: integer(a.DailyMealPortion.totalPortions),
     })),
     batches: allocations
@@ -342,12 +342,11 @@ export function buildMealDistributedPayload(
   };
 }
 
-export type CookingCompletedInput = {
+export type CookingCompletedInput = MealCodeSource & {
   id: string;
   batchCode: string;
   batchGroupId: string;
   menuDayId: string;
-  mealType: string;
   cookingModeApplied: string;
   plannedPortions: number | DecimalLike | null;
   completedAt: Date | null;
@@ -397,7 +396,7 @@ export function buildCookingCompletedPayload(
     batchCode: input.batchCode,
     batchGroupId: input.batchGroupId,
     menuDayId: input.menuDayId,
-    mealType: input.mealType,
+    mealType: mealCodeOf(input),
     cookingMode: input.cookingModeApplied,
     plannedPortions: portionValue(input.plannedPortions),
     completedAt: iso(input.completedAt),

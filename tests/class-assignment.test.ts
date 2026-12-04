@@ -1380,4 +1380,16 @@ void test("meal day is done only when every required meal of every class is fina
     true,
   );
   assert.equal(isMealDayDone([], [{ gradeId: "g1", portions: [] }]), true);
+  assert.equal(
+    isMealDayDone(
+      [{ isSchoolWide: true, gradeIds: [], mealTypes: ["MEAL_3"] }],
+      [
+        {
+          gradeId: "g1",
+          portions: [{ ...served("LUNCH"), mealType: "MEAL_3" }],
+        },
+      ],
+    ),
+    true,
+  );
 });

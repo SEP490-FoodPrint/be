@@ -1,3 +1,4 @@
+import { mealCodeSelect, mealNameSelect } from "../../utils/school-meal-code";
 import type { Prisma } from "../../generated/prisma/client";
 import { recordSealProofsSelect } from "../blockchain-proof/blockchain-proof.repository";
 export const retainedSampleSelect = {
@@ -25,7 +26,8 @@ export const retainedSampleSelect = {
   CookingBatch: {
     select: {
       batchCode: true,
-      mealType: true,
+      ...mealCodeSelect,
+      schoolMeal: mealNameSelect,
       plannedPortions: true,
       BatchGroup: { select: { id: true, batchCode: true } },
     },
@@ -118,7 +120,8 @@ export function createRetainedSampleRepository(read?: ListReader) {
           id: true,
           status: true,
           completedAt: true,
-          mealType: true,
+          ...mealCodeSelect,
+          schoolMeal: mealNameSelect,
           MenuDay: { select: { menuDate: true } },
           dishes: {
             select: { dishId: true, sampleQuantity: true, sampleUnit: true },

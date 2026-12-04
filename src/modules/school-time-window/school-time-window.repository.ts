@@ -1,11 +1,12 @@
 import type { Prisma, SchoolProcess } from "../../generated/prisma/client";
 import { loadPrincipal } from "../../utils/authorization";
+import type { DefaultMealTimes } from "../../utils/school-meal-code";
+import { defaultMealTimesSelect } from "../school-meal/school-meal.repository";
 
 type Tx = Prisma.TransactionClient;
 
 const schoolTimeSettingsSelect = {
-  lunchTime: true,
-  afternoonMealTime: true,
+  schoolMeals: defaultMealTimesSelect,
   dryStockMinShelfDays: true,
 } as const satisfies Prisma.SchoolSelect;
 
@@ -48,9 +49,7 @@ export interface SchoolProcessWindowWrite {
   timeOfDay: Date;
 }
 
-export interface SchoolTimeSettingsWrite {
-  lunchTime: Date | null;
-  afternoonMealTime: Date | null;
+export interface SchoolTimeSettingsWrite extends DefaultMealTimes {
   dryStockMinShelfDays: number | null;
 }
 

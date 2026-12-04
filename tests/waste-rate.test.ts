@@ -127,6 +127,7 @@ void test("TCB-4: dry stock at 20% uses 10 g per portion for replenishment, cook
     menuDayId: "menu",
     dishId: "dish",
     mealType: "LUNCH" as const,
+    schoolMeal: { code: "LUNCH" },
     ingredientId: entry.ingredientId,
     quantityPerPortion,
     unit: "g",
@@ -134,6 +135,7 @@ void test("TCB-4: dry stock at 20% uses 10 g per portion for replenishment, cook
   const source = buildStockAlertSource(
     {
       entries: [entry],
+      schoolMeals: [{ code: "LUNCH", sortOrder: 1 }],
       menuDays: [{ id: "menu", menuDate: new Date(date) }],
       dishLines: [dishLine],
       classes: [
@@ -158,6 +160,7 @@ void test("TCB-4: dry stock at 20% uses 10 g per portion for replenishment, cook
     ingredients: [
       {
         ...dishLine,
+        schoolMealId: "school-lunch",
         ingredient: { name: entry.Ingredient.name, ingredientEntries: [entry] },
       },
     ],

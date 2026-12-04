@@ -1,3 +1,4 @@
+import { fixtureSchoolMealId } from "./helpers/meal-allocation-fixture";
 import type { Prisma } from "../src/generated/prisma/client";
 import { ROLES } from "../src/constants/roles";
 import { recordLocalTestDatabase } from "./helpers/local-test-database";
@@ -1046,6 +1047,7 @@ void test("authorization with real PostgreSQL, scoped HTTP APIs and concurrent a
             confirmedByUserId: teacher.id,
             mealDate: day.menuDate,
             mealType,
+            schoolMealId: await fixtureSchoolMealId(db, school.id, mealType),
             totalPortions: 120,
             status: "FINALIZED",
             finalizedAt: new Date(),
@@ -1476,6 +1478,7 @@ void test("authorization with real PostgreSQL, scoped HTTP APIs and concurrent a
           confirmedByUserId: teacher.id,
           mealDate: grDay.menuDate,
           mealType: "LUNCH",
+          schoolMealId: await fixtureSchoolMealId(db, school.id, "LUNCH"),
           totalPortions: 120,
           status: "FINALIZED",
           finalizedAt: new Date(),
@@ -11794,6 +11797,7 @@ void test("authorization with real PostgreSQL, scoped HTTP APIs and concurrent a
           confirmedByUserId: parent,
           mealDate: new Date("2026-11-20T00:00:00.000Z"),
           mealType: "LUNCH",
+          schoolMealId: await fixtureSchoolMealId(db, school.id, "LUNCH"),
           totalPortions: 30,
         },
       });
@@ -11864,6 +11868,11 @@ void test("authorization with real PostgreSQL, scoped HTTP APIs and concurrent a
           confirmedByUserId: unmappedParent,
           mealDate: new Date("2026-11-20T00:00:00.000Z"),
           mealType: "LUNCH",
+          schoolMealId: await fixtureSchoolMealId(
+            db,
+            unmappedSchool.id,
+            "LUNCH",
+          ),
           totalPortions: 30,
         },
       });
@@ -12154,6 +12163,16 @@ void test("authorization with real PostgreSQL, scoped HTTP APIs and concurrent a
             confirmedByUserId: by,
             mealDate: new Date("2026-11-20T00:00:00.000Z"),
             mealType,
+            schoolMealId: await fixtureSchoolMealId(
+              db,
+              (
+                await db.class.findUniqueOrThrow({
+                  where: { id: classId },
+                  select: { schoolId: true },
+                })
+              ).schoolId,
+              mealType,
+            ),
             totalPortions: 30,
           },
         });

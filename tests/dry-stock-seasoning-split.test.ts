@@ -73,6 +73,7 @@ const dishRow = (lines: Line[]) => ({
   description: null,
   categoryId: null,
   mealType: null,
+  schoolMeals: [],
   schoolCategory: null,
   standardQuantity: new Prisma.Decimal("100"),
   standardUnit: "g",
@@ -105,7 +106,7 @@ function dishFixture(savedLines: Line[] = [main(RICE)]) {
     dishIngredientEntry: { deleteMany: () => Promise.resolve({ count: 1 }) },
     dish: {
       findFirst: ({ where }: { where: { name?: unknown } }) =>
-        Promise.resolve(where.name ? null : { id: DISH }),
+        Promise.resolve(where.name ? null : dishRow(savedLines)),
       findMany: () => Promise.resolve([dishRow(savedLines)]),
       create: (args: {
         data: { dishIngredientEntries: { create: Line[] } };

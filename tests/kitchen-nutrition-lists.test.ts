@@ -58,6 +58,13 @@ function academicCalendarDatabase(configured = true) {
   return {
     calls,
     db: {
+      schoolMeal: {
+        findMany: () =>
+          Promise.resolve([
+            { code: "LUNCH", sortOrder: 1 },
+            { code: "AFTERNOON", sortOrder: 2 },
+          ]),
+      },
       schoolAcademicYear: {
         findMany: (args: Record<string, unknown>) => {
           calls.push(args);
@@ -85,7 +92,9 @@ void test("week schedule keeps grade menus separate and selects only an exact gr
         menuDate: new Date("2026-11-09"),
         approvalStatus: "APPROVED",
         note: null,
-        menuDayDishes: [{ dishId: "rice", mealType: "LUNCH" }],
+        menuDayDishes: [
+          { dishId: "rice", mealType: "LUNCH", schoolMeal: { code: "LUNCH" } },
+        ],
       },
     ],
   };
@@ -448,7 +457,7 @@ void test("list validators reject tenant overrides, malformed pagination, search
     HttpError,
   );
   assert.throws(
-    () => validateKitchenFilters({ status: "DRAFT", mealType: "BREAKFAST" }),
+    () => validateKitchenFilters({ status: "DRAFT", mealType: "breakfast" }),
     (error: unknown) =>
       error instanceof RequestValidationError && error.fields.length === 2,
   );
@@ -527,6 +536,7 @@ void test("kitchen batch list returns every menu a shared batch serves from the 
     menuDayId: menuA,
     dishId: "dish",
     mealType: "LUNCH",
+    schoolMeal: { code: "LUNCH", name: "Bữa trưa" },
     cookingModeApplied: "SEPARATE_BY_LOT",
     status: "COMPLETED",
     plannedPortions: null,
@@ -674,6 +684,7 @@ function sampleDatabase(fail = false) {
       batchCode: "CB-01",
       BatchGroup: { id: testAdmin.id, batchCode: "B-01" },
       mealType: "LUNCH",
+      schoolMeal: { code: "LUNCH", name: "Bữa trưa" },
       plannedPortions: 120,
       Dish: { name: "Cá kho", internal: "hidden" },
     },
@@ -902,6 +913,7 @@ void test("kitchen planning stock and detail support received standalone lots wi
           BatchGroup: { id: "group-1", batchCode: "CBG-1" },
           menuDayId: "day-1",
           mealType: "LUNCH",
+          schoolMeal: { code: "LUNCH", name: "Bữa trưa" },
           dishId: "dish-1",
           cookingModeApplied: "SEPARATE_BY_LOT",
           status: "CONFIRMED",

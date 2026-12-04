@@ -1,3 +1,4 @@
+import { fixtureSchoolMealId } from "./helpers/meal-allocation-fixture";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import test from "node:test";
@@ -204,6 +205,7 @@ void test("material allocation migration and lifecycle in an explicitly owned di
       menuDayId: first.menuDayId,
       dishId,
       mealType: "LUNCH",
+      schoolMealId: await fixtureSchoolMealId(db, school.id, "LUNCH"),
       ingredientId: ingredient.id,
       quantityPerPortion: "72",
       unit: "g",

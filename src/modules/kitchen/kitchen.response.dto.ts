@@ -1,7 +1,6 @@
 import type {
   CookingBatchStatus,
   CookingMode,
-  MealType,
   RetainedSampleStatus,
 } from "../../generated/prisma/enums";
 import type { SealViewDTO } from "../blockchain-proof/blockchain-proof.response.dto";
@@ -53,7 +52,7 @@ export interface CookingBatchDetailDTO {
     standardQuantitySnapshot?: string | null;
     cookingBatchLots: CookingBatchLotDTO[];
   }[];
-  mealType: MealType;
+  mealType: string;
   cookingModeApplied: CookingMode;
   status: CookingBatchStatus;
   plannedPortions: number | null;
@@ -80,7 +79,7 @@ export interface CookingBatchGroupResponseDTO {
   id: string;
   batchCode: string;
   menuDayId: string;
-  mealType: MealType;
+  mealType: string;
   status: "UNCONFIRMED" | "IN_PROGRESS" | "COMPLETED";
   batches: CookingBatchDetailDTO[];
 }
@@ -151,7 +150,7 @@ export interface CookingBatchSummaryDTO {
     sampleRatio?: string | null;
     standardQuantitySnapshot?: string | null;
   }[];
-  mealType: MealType;
+  mealType: string;
   cookingModeApplied: CookingMode;
   status: CookingBatchStatus;
   plannedPortions: number | null;
@@ -205,7 +204,7 @@ export type KitchenProgressStatus =
   "NOT_STARTED" | "IN_PROGRESS" | "COOKED_NO_SAMPLE" | "DONE";
 
 export interface KitchenDayProgressMealDTO {
-  mealType: "LUNCH" | "AFTERNOON";
+  mealType: string;
   status: KitchenProgressStatus;
   dishCount: number;
   /** Món chưa lập lô nấu. */

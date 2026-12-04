@@ -95,12 +95,21 @@ export interface MenuSummaryPageResponseDTO {
     hasNext: boolean;
   };
 }
+
+export interface MenuMealDTO<Dish, Seasoning, PortionGroup> {
+  mealType: string;
+  mealName: string | null;
+  dishes: Dish[];
+  seasonings: Seasoning[];
+  portionGroups: PortionGroup[];
+}
+
 export interface MenuCreationAllergyReportDTO {
   hasUnresolvedAllergies: boolean;
   allergyChecks: {
     menuDayId: string;
     menuDate: string;
-    mealType: "LUNCH" | "AFTERNOON";
+    mealType: string;
     hasConflict: boolean;
     hasUnresolvedConflicts: boolean;
     conflicts: {

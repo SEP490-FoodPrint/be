@@ -1,10 +1,16 @@
+import {
+  mealCodeSelect,
+  schoolMealCatalogSelect,
+} from "../../utils/school-meal-code";
 import type { Prisma, PrismaClient } from "../../generated/prisma/client";
 import { getPrisma } from "../../utils/database";
 import type { MenuCalendarYear } from "../../utils/menu-week";
 
 export const approvalDetailInclude = {
   grades: { select: { gradeId: true, grade: { select: { name: true } } } },
-  School: { select: { name: true } },
+  School: {
+    select: { name: true, schoolMeals: { select: schoolMealCatalogSelect } },
+  },
   User: { select: { fullName: true } },
   menuDays: {
     orderBy: { menuDate: "asc" as const },
@@ -12,6 +18,7 @@ export const approvalDetailInclude = {
       menuDayDishes: {
         orderBy: { displayOrder: "asc" as const },
         include: {
+          schoolMeal: mealCodeSelect.schoolMeal,
           ingredients: {
             include: {
               ingredient: {
@@ -53,10 +60,19 @@ export type ApprovalDetailRow = Prisma.WeeklyMenuGetPayload<{
 }>;
 
 export const approvalDecisionInclude = {
+  School: {
+    select: {
+      schoolMeals: {
+        select: { code: true, name: true, isActive: true, deletedAt: true },
+        orderBy: [{ sortOrder: "asc" }, { code: "asc" }],
+      },
+    },
+  },
   menuDays: {
     include: {
       menuDayDishes: {
         include: {
+          schoolMeal: mealCodeSelect.schoolMeal,
           ingredients: true,
           Dish: { select: { status: true } },
         },

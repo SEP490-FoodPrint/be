@@ -1,3 +1,4 @@
+import { findSchoolMealNames } from "../src/modules/school-meal/school-meal.repository";
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
@@ -305,10 +306,26 @@ function setup(
       return Promise.resolve(`snapshot-${version}`);
     },
     findSnapshot: () => Promise.resolve(options.snapshot ?? null),
+    findSchoolMealNames,
   };
   const service = createFoodSafetyIncidentService(
     repository as unknown as FoodSafetyIncidentRepository,
-    () => Promise.resolve(fakeClient(actor)),
+    () =>
+      Promise.resolve(
+        Object.assign(fakeClient(actor), {
+          schoolMeal: {
+            findMany: (args: { where: unknown }) => {
+              calls.push("mealNames");
+              assert.deepEqual(args.where, {
+                OR: [{ schoolId, code: { in: ["LUNCH"] } }],
+              });
+              return Promise.resolve([
+                { schoolId, code: "LUNCH", name: "Bữa trưa", deletedAt: NOW },
+              ]);
+            },
+          },
+        }),
+      ),
     () => NOW,
     options.storage,
   );
@@ -731,6 +748,7 @@ function traceRow(
         id: `${id.slice(0, -3)}900`,
         mealDate: new Date("2026-11-21T00:00:00.000Z"),
         mealType: "LUNCH",
+        schoolMeal: { code: "LUNCH", name: "Bữa trưa" },
         totalPortions: options.portions ?? 30,
         Class: { id: classId, name: "1A" },
       },
@@ -747,6 +765,7 @@ function traceRow(
                   batchCode: "CB-1",
                   menuDayId: "40000000-0000-4000-8000-000000000109",
                   mealType: "LUNCH",
+                  schoolMeal: { code: "LUNCH", name: "Bữa trưa" },
                   status: "COMPLETED",
                   completedAt: NOW,
                 },
@@ -763,6 +782,22 @@ function traceRow(
 
 const incident = { id: incidentId, code: "FP-IC-48213", schoolId };
 const otherAllocation = "40000000-0000-4000-8000-000000000006";
+
+void test("TC19-28 snapshot takes meal codes from the school meal", () => {
+  const row = traceRow(allocationId);
+  row.MealAllocation.DailyMealPortion.schoolMeal = {
+    code: "MEAL_3",
+    name: "Bữa sáng",
+  };
+  row.MealAllocation.mealAllocationBatches[0].CookingBatch.schoolMeal = {
+    code: "MEAL_3",
+    name: "Bữa sáng",
+  };
+
+  const { payload } = buildTraceSnapshot(incident, [row]);
+  assert.equal(payload.allocations[0].mealType, "MEAL_3");
+  assert.equal(payload.cookingBatches[0].mealType, "MEAL_3");
+});
 
 void test("trace payload: MISSING without allocations, COMPLETE with full chain, PARTIAL lists gaps", () => {
   const empty = buildTraceSnapshot(incident, []);
@@ -889,12 +924,12 @@ void test("trace snapshot read: reporters 403, missing 404, hash recomputed", as
     createdAt: NOW,
     createdByUser: { id: board.id, fullName: board.fullName },
   } as unknown as TraceSnapshotRow;
-  const ok = await setup(officer, { snapshot: row }).service.getTraceSnapshot(
-    incidentId,
-    1,
-    officer,
-  );
+  const snapshot = setup(officer, { snapshot: row });
+  const ok = await snapshot.service.getTraceSnapshot(incidentId, 1, officer);
+  assert.equal(snapshot.calls.filter((call) => call === "mealNames").length, 1);
   assert.equal(ok.hashMatches, true);
+  assert.equal(ok.payload.allocations[0].mealName, "Bữa trưa");
+  assert.equal(ok.payload.cookingBatches[0].mealName, "Bữa trưa");
   assert.equal(ok.completeness, "COMPLETE");
   const tampered = await setup(officer, {
     snapshot: { ...row, payloadHash: `0x${"0".repeat(64)}` },

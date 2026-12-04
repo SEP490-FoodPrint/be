@@ -194,7 +194,9 @@ function fixture(
     batchCode: string;
     menuDayId: string;
     dishId: string | null;
-    mealType: "LUNCH";
+    mealType: "LUNCH" | null;
+    schoolMeal: { code: string };
+    schoolMealId: string;
     cookingModeApplied: CookingMode;
     status: string;
     plannedPortions: number;
@@ -209,6 +211,7 @@ function fixture(
     dishes: {
       dishId: string;
       plannedPortions: number;
+      schoolMealId: string;
       Dish: { name: string };
     }[];
     cookingBatchLots: {
@@ -221,13 +224,15 @@ function fixture(
   };
   const children: Child[] = [];
   const menuDishRows: unknown[] = [];
-  const groups: { id: string; batchCode: string }[] = [];
+  const groups: { id: string; batchCode: string; schoolMealId: string }[] = [];
   const usage: {
     ingredientLotId: string;
     referenceId: string;
     quantity: Prisma.Decimal;
   }[] = [];
   const date = new Date("2026-11-11");
+  const schoolMealId = "school-lunch";
+  const schoolMeals = [{ id: schoolMealId, code: "LUNCH" }];
   const tx = {
     $queryRaw: () => Promise.resolve().then(() => []),
     $queryRawUnsafe: () => Promise.resolve().then(() => []),
@@ -253,6 +258,7 @@ function fixture(
           cookingMode: mode,
           lunchTime: date,
           afternoonMealTime: date,
+          schoolMeals,
         })),
     },
     schoolAcademicYear: { findFirst: () => Promise.resolve(null) },
@@ -261,12 +267,26 @@ function fixture(
         Promise.resolve([]),
     },
     menuDay: {
-      findFirst: () =>
+      findFirst: ({
+        select,
+      }: {
+        select?: {
+          menuDayDishes?: { where?: { schoolMeal?: { code: string } } };
+        };
+      }) =>
         Promise.resolve().then(() => ({
           menuDate: date,
           approvalStatus: "APPROVED",
           menuDayDishes: dishEntries.map(([dishId, entry]) => ({
             dishId,
+            schoolMealId: schoolMeals.find(
+              ({ code }) =>
+                code ===
+                (select?.menuDayDishes?.where?.schoolMeal?.code ?? "LUNCH"),
+            )?.id,
+            schoolMeal: {
+              code: select?.menuDayDishes?.where?.schoolMeal?.code ?? "LUNCH",
+            },
             Dish: {
               schoolId: principal.schoolId,
               status: "ACTIVE",
@@ -306,9 +326,17 @@ function fixture(
     menuMealSeasoning: { findMany: () => Promise.resolve().then(() => []) },
     menuMealSeasoningLot: { findMany: () => Promise.resolve().then(() => []) },
     cookingBatchGroup: {
-      create: ({ data }: { data: { batchCode: string } }) =>
+      create: ({
+        data,
+      }: {
+        data: { batchCode: string; schoolMealId: string };
+      }) =>
         Promise.resolve().then(() => {
-          const g = { id: `group-${groups.length}`, batchCode: data.batchCode };
+          const g = {
+            id: `group-${groups.length}`,
+            batchCode: data.batchCode,
+            schoolMealId: data.schoolMealId,
+          };
           groups.push(g);
           return g;
         }),
@@ -344,6 +372,7 @@ function fixture(
                 ...dish,
                 menuDayId: child.menuDayId,
                 mealType: child.mealType,
+                schoolMeal: child.schoolMeal,
                 CookingBatchDish: { CookingBatch: { status: child.status } },
               })),
             ),
@@ -354,11 +383,17 @@ function fixture(
       create: ({
         data,
       }: {
-        data: Omit<Child, "dishes"> & { dishes: { create: Child["dishes"] } };
+        data: Omit<Child, "dishes" | "schoolMeal"> & {
+          dishes: { create: Child["dishes"] };
+        };
       }) =>
         Promise.resolve().then(() => {
           const child: Child = {
             ...data,
+            schoolMeal: {
+              code: schoolMeals.find((meal) => meal.id === data.schoolMealId)!
+                .code,
+            },
             id: `child-${children.length}`,
             status: data.status,
             note: null,
@@ -372,6 +407,7 @@ function fixture(
             MenuDay: { menuDate: date },
             dishes: data.dishes.create.map((d) => ({
               ...d,
+              schoolMealId: data.schoolMealId,
               Dish: { name: d.dishId },
             })),
             cookingBatchLots: [],
@@ -494,6 +530,7 @@ function fixture(
     children,
     menuDishRows,
     groups,
+    schoolMeals,
     lots,
     usage,
   };
@@ -527,7 +564,11 @@ void test("unfinalized class lookup uses the menu school and grade, academic yea
   assert.deepEqual(where.AND[2], {
     status: "ACTIVE",
     dailyMealPortions: {
-      none: { mealDate: date, mealType: "LUNCH", status: "FINALIZED" },
+      none: {
+        mealDate: date,
+        schoolMeal: { code: "LUNCH" },
+        status: "FINALIZED",
+      },
     },
   });
   assert.match(JSON.stringify(where.AND[0]), new RegExp(principal.schoolId!));
@@ -556,6 +597,12 @@ void test("meal API creates one child per dish and lot, and retry never reserves
   assert.equal(result.batches.length, 5);
   // Mã thống nhất FP-XX-xxxxx cho nhóm lô và lô nấu.
   assert.equal(f.groups[0].batchCode, "FP-BG-00001");
+  assert.equal(f.groups[0].schoolMealId, f.schoolMeals[0].id);
+  for (const child of f.children) {
+    assert.equal(child.schoolMealId, f.schoolMeals[0].id);
+    for (const dish of child.dishes)
+      assert.equal(dish.schoolMealId, f.schoolMeals[0].id);
+  }
   assert.deepEqual(
     f.children.map((child) => child.batchCode),
     ["FP-CB-00001", "FP-CB-00002", "FP-CB-00003", "FP-CB-00004", "FP-CB-00005"],
@@ -581,6 +628,7 @@ void test("meal API creates one child per dish and lot, and retry never reserves
         dishId: dish.dishId,
         menuDayId: meal.menuDayId,
         mealType: meal.mealType,
+        schoolMealId: f.schoolMeals[0].id,
         plannedPortions: dish.plannedPortions,
       })),
     ),
@@ -671,6 +719,9 @@ void test("single-dish samples are idempotent and historical multi-dish samples 
     currentUsage: 0,
   };
   Object.assign(f.tx, {
+    schoolMeal: {
+      findUnique: () => Promise.resolve(f.schoolMeals[0]),
+    },
     mealAllocationDraft: {
       findUnique: () => Promise.resolve({ state: "DRAFT" }),
     },
@@ -735,6 +786,7 @@ void test("single-dish samples are idempotent and historical multi-dish samples 
               batchCode: child.batchCode,
               BatchGroup: child.BatchGroup,
               mealType: child.mealType,
+              schoolMeal: { ...child.schoolMeal, name: "Bữa trưa" },
               plannedPortions:
                 child.plannedPortions === null
                   ? null
@@ -934,4 +986,33 @@ void test("chỉ được nấu bữa của hôm nay; xem trước thì mọi ng
     // Xem trước không ghi gì nên vẫn được phép.
     await f.service.preview(validateKitchenPlan(meal), principal);
   }
+});
+
+void test("TC19-39 | kitchen lập mẻ cho MEAL_3", async () => {
+  const f = fixture("COMBINE_LOTS");
+  f.schoolMeals.push({ id: "school-extra", code: "MEAL_3" });
+  const input = validateKitchenPlan({ ...meal, mealType: "MEAL_3" });
+  assert.equal(input.mealType, "MEAL_3");
+  assert.throws(() => validateKitchenPlan({ ...meal, mealType: "meal_3" }), {
+    statusCode: 400,
+  });
+  await f.service.plan(input, principal);
+  assert.equal(f.groups[0].schoolMealId, "school-extra");
+  assert.ok(f.children.length > 0);
+  assert.ok(
+    f.children.every(
+      (child) =>
+        child.schoolMealId === "school-extra" && child.mealType === null,
+    ),
+  );
+});
+
+void test("TC19-20 | lập mẻ trả 409 nếu thiếu bữa cấu hình và món cũ chưa có liên kết", async () => {
+  const f = fixture("COMBINE_LOTS");
+  f.schoolMeals.length = 0;
+  await assert.rejects(f.service.plan(validateKitchenPlan(meal), principal), {
+    statusCode: 409,
+    message: "Không tìm thấy bữa ăn của trường.",
+  });
+  assert.equal(f.groups.length, 0);
 });

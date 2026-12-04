@@ -6,7 +6,12 @@ import type { AllocationDayResponse } from "./meal-allocation.response.dto";
 import { verifyStoredMaterialAllocations } from "./material-allocation";
 
 import { HttpError } from "../../utils/http-error";
+import { mealCodeOf } from "../../utils/school-meal-code";
 import { allergyDishDemand } from "./allergy-dish-demand";
+import {
+  allocationDayForRevision,
+  mealCodesForDay,
+} from "./allocation-day-meals";
 
 const D = Prisma.Decimal;
 export function materialDishDemand(
@@ -16,7 +21,7 @@ export function materialDishDemand(
   data?: AllocationDay,
 ): number {
   const groups = menu.portionGroups.filter(
-    (group) => group.mealType === demand.mealType,
+    (group) => mealCodeOf(group) === mealCodeOf(demand),
   );
   if (!groups.length)
     return data
@@ -37,7 +42,7 @@ export function materialDishDemand(
 export function projectMaterialHistory(
   data: AllocationDay,
   date: string,
-  mealType?: "LUNCH" | "AFTERNOON",
+  mealType?: string,
 ): AllocationDayResponse {
   const response: AllocationDayResponse = {
     supportsMaterialAllocation: true,
@@ -51,7 +56,13 @@ export function projectMaterialHistory(
     mealDistribution: [],
     missingSampleBatches: 0,
     revision: createHash("sha256")
-      .update(JSON.stringify({ date, mealType: mealType ?? null, data }))
+      .update(
+        JSON.stringify({
+          date,
+          mealType: mealType ?? null,
+          data: allocationDayForRevision(data),
+        }),
+      )
       .digest("hex"),
     demands: [],
     batches: [],
@@ -70,7 +81,7 @@ export function projectMaterialHistory(
   for (const demand of data.demands) {
     const menus = data.menus.filter(
       (menu) =>
-        menu.menuDayDishes.some((d) => d.mealType === demand.mealType) &&
+        menu.menuDayDishes.some((d) => mealCodeOf(d) === mealCodeOf(demand)) &&
         (menu.WeeklyMenu?.isSchoolWide !== false ||
           menu.WeeklyMenu.grades.some(
             (g) => g.gradeId === demand.Class.gradeId,
@@ -86,7 +97,7 @@ export function projectMaterialHistory(
         ? []
         : (demand.MealAllocation?.mealAllocationBatches ?? []);
     const expected = menu.menuDayDishes
-      .filter((d) => d.mealType === demand.mealType)
+      .filter((d) => mealCodeOf(d) === mealCodeOf(demand))
       .map((d) => ({
         dish: d,
         required: (() => {
@@ -136,13 +147,13 @@ export function projectMaterialHistory(
           locked: demand.MealAllocation?.status !== "ALLOCATED",
         });
       let group = grade.dishes.find(
-        (d) => d.dishId === dish.dishId && d.mealType === demand.mealType,
+        (d) => d.dishId === dish.dishId && d.mealType === mealCodeOf(demand),
       );
       if (!group) {
         group = {
           dishId: dish.dishId,
           dishName: dish.Dish?.name ?? "Món",
-          mealType: demand.mealType,
+          mealType: mealCodeOf(demand),
           totalRequiredPortions: 0,
           autoAssigned: false,
           batches: [],
@@ -155,7 +166,7 @@ export function projectMaterialHistory(
         className: demand.Class.name,
         requiredPortions: required,
         excludedPortions: menu.portionGroups.some(
-          (row) => row.mealType === demand.mealType,
+          (row) => mealCodeOf(row) === mealCodeOf(demand),
         )
           ? 0
           : demand.totalPortions - required,
@@ -165,7 +176,7 @@ export function projectMaterialHistory(
           (b) =>
             b.id === row.cookingBatchId &&
             servesMenu(b, menu.id) &&
-            b.mealType === demand.mealType &&
+            mealCodeOf(b) === mealCodeOf(demand) &&
             b.dishes.some((d) => d.dishId === row.dishId),
         );
         if (!batch) {
@@ -203,7 +214,7 @@ export function projectMaterialHistory(
     response.demands.push({
       id: demand.id,
       name: demand.Class.name,
-      mealType: demand.mealType,
+      mealType: mealCodeOf(demand),
       totalPortions: demand.totalPortions,
       locked: demand.MealAllocation?.status !== "ALLOCATED",
     });
@@ -211,7 +222,7 @@ export function projectMaterialHistory(
       id: demand.id,
       classId: demand.Class.id,
       className: demand.Class.name,
-      mealType: demand.mealType,
+      mealType: mealCodeOf(demand),
       requiredPortions: demand.totalPortions,
       allocatedPortions: allocated,
       allocationStatus: demand.MealAllocation?.status ?? null,
@@ -237,14 +248,16 @@ export function projectMaterialHistory(
     if (!fulfilled || demand.status !== "FINALIZED")
       response.distribution.status = "PENDING";
   }
-  for (const type of ["LUNCH", "AFTERNOON"] as const) {
+  for (const type of mealCodesForDay(data)) {
     const rows = response.distribution.demands.filter(
       (d) => d.mealType === type,
     );
     if (!rows.length) continue;
     const required = rows.reduce((sum, row) => sum + row.requiredPortions, 0);
     const allocated = rows.reduce((sum, row) => sum + row.allocatedPortions, 0);
-    const mealBatches = data.batches.filter((batch) => batch.mealType === type);
+    const mealBatches = data.batches.filter(
+      (batch) => mealCodeOf(batch) === type,
+    );
     const cooked =
       mealBatches.length > 0 &&
       mealBatches.every((batch) => batch.status === "COMPLETED")

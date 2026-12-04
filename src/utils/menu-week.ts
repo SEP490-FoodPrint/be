@@ -182,6 +182,13 @@ export function assertMenuDaysEditable(
     );
 }
 
+type MenuSchoolMeal = {
+  code: string;
+  name: string;
+  isActive?: boolean;
+  deletedAt?: Date | null;
+};
+
 export function assertCompleteMenuWeek(
   menu: {
     weekStartDate: Date;
@@ -191,7 +198,11 @@ export function assertCompleteMenuWeek(
     }[];
   },
   years: MenuCalendarYear[],
+  schoolMeals: readonly MenuSchoolMeal[],
 ): void {
+  const required = schoolMeals.filter(
+    (meal) => meal.isActive !== false && !meal.deletedAt,
+  );
   const week = getSchoolWeekSchedule(menu.weekStartDate);
   const holidays = new Set(
     years.flatMap((year) =>
@@ -211,11 +222,10 @@ export function assertCompleteMenuWeek(
     const stored = menu.menuDays.find(
       (row) => row.menuDate.toISOString().slice(0, 10) === day.date,
     );
-    const meals = new Set(stored?.menuDayDishes.map((row) => row.mealType));
-    const labels = [
-      ...(!meals.has("LUNCH") ? ["trưa"] : []),
-      ...(!meals.has("AFTERNOON") ? ["xế"] : []),
-    ];
+    const meals = new Set(stored?.menuDayDishes.map((dish) => dish.mealType));
+    const labels = required
+      .filter((meal) => !meals.has(meal.code))
+      .map((meal) => meal.name);
     return labels.length
       ? [
           `${day.dayLabel} (${day.date.slice(8, 10)}/${day.date.slice(5, 7)}): ${labels.join(", ")}`,

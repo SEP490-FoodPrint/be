@@ -1,5 +1,10 @@
 import type { Prisma, PrismaClient } from "../../generated/prisma/client";
 import { HttpError } from "../../utils/http-error";
+import { mealCodeOf, mealCodeSelect } from "../../utils/school-meal-code";
+import {
+  enqueueDraft,
+  findQueuedDraft,
+} from "./material-allocation-draft.repository";
 import { readAllocationDay } from "./meal-allocation.repository";
 import { projectAllocationDay } from "./meal-allocation.service";
 import {
@@ -7,16 +12,16 @@ import {
   allocationHash,
   draftRevision,
   readValidatedMaterialData,
+  draftSchoolMealForWrite,
 } from "./material-allocation.service";
 import { solveInWorker } from "./material-allocation-solver";
 
 export { solveInWorker };
 
-type MealType = "LUNCH" | "AFTERNOON";
 const dateText = (date: Date) => date.toISOString().slice(0, 10);
 // Đọc + ghi phương án nháp thường mất hơn 5s (mặc định của Prisma) trên DB cloud.
 const DRAFT_TX_LIMITS = { maxWait: 10_000, timeout: 60_000 };
-const parameters = (mealType: MealType) => ({ mealType, priorityClassIds: [] });
+const parameters = (mealType: string) => ({ mealType, priorityClassIds: [] });
 const saved = (day: Awaited<ReturnType<typeof readAllocationDay>>) =>
   day.demands.some((demand) => demand.MealAllocation !== null);
 
@@ -24,13 +29,11 @@ export async function queueAllocationDraft(
   tx: Prisma.TransactionClient,
   schoolId: string,
   mealDate: Date,
-  mealType: MealType,
+  mealType: string,
 ) {
-  const key = { schoolId, mealDate, mealType };
-  const existing = await tx.mealAllocationDraft.findUnique({
-    where: { schoolId_mealDate_mealType: key },
-    select: { state: true },
-  });
+  const write = await draftSchoolMealForWrite(tx, schoolId, mealType);
+  const key = { schoolId, mealDate, schoolMealId: write.schoolMealId };
+  const existing = await findQueuedDraft(tx, key);
   if (existing) return;
   const day = await readAllocationDay(tx, schoolId, mealDate, mealType);
   if (
@@ -38,10 +41,7 @@ export async function queueAllocationDraft(
     projectAllocationDay(day, dateText(mealDate), mealType).status !== "READY"
   )
     return;
-  await tx.mealAllocationDraft.createMany({
-    data: { ...key, state: "PENDING", revision: draftRevision() },
-    skipDuplicates: true,
-  });
+  await enqueueDraft(tx, key, write.mealType, draftRevision());
 }
 
 export const allocationDraftDeps = {
@@ -61,10 +61,11 @@ export async function processNextAllocationDraft(
       ],
     },
     orderBy: { updatedAt: "asc" },
+    include: { schoolMeal: mealCodeSelect.schoolMeal },
   });
   if (!candidate) return false;
-  const { schoolId, mealDate, mealType } = candidate;
-  const key = { schoolId, mealDate, mealType };
+  const { schoolId, mealDate, schoolMealId } = candidate;
+  const key = { schoolId, mealDate, schoolMealId };
   const revision = draftRevision();
   const claim = await db.mealAllocationDraft.updateMany({
     where: { ...key, revision: candidate.revision },
@@ -73,6 +74,7 @@ export async function processNextAllocationDraft(
   if (!claim.count) return false;
   const lease = { ...key, revision };
   try {
+    const mealType = mealCodeOf(candidate);
     const date = dateText(mealDate);
     const data = await db.$transaction(
       (tx) => deps.read(tx, schoolId, mealDate, mealType),
@@ -154,15 +156,18 @@ export function startAllocationDraftRuntime(db: PrismaClient) {
         },
         select: {
           WeeklyMenu: { select: { schoolId: true } },
-          menuDayDishes: { select: { mealType: true } },
+          menuDayDishes: {
+            select: mealCodeSelect,
+          },
         },
       });
-      const schools = new Map<string, Set<MealType>>();
+      const schools = new Map<string, Set<string>>();
       for (const menu of menus) {
         const id = menu.WeeklyMenu.schoolId;
         if (!schools.has(id)) schools.set(id, new Set());
-        for (const dish of menu.menuDayDishes)
-          schools.get(id)!.add(dish.mealType);
+        for (const dish of menu.menuDayDishes) {
+          schools.get(id)!.add(mealCodeOf(dish));
+        }
       }
       for (const [schoolId, meals] of schools) {
         for (const mealType of meals)

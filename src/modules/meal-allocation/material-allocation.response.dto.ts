@@ -3,7 +3,7 @@ import type { MaterialEntry, MaterialSource } from "./material-allocation";
 export interface MaterialPlanResponseDTO {
   status: "READY";
   date: string;
-  mealType: "LUNCH" | "AFTERNOON";
+  mealType: string;
   revision: string;
   algorithmVersion: 2;
   optimal: boolean;

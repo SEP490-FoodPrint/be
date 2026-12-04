@@ -154,7 +154,10 @@ model CookingBatchGroup {
   id              String         @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
   batchCode       String         @unique @map("batch_code") @db.VarChar(100)
   menuDayId       String         @map("menu_day_id") @db.Uuid
-  mealType        MealType       @map("meal_type")
+  mealType        MealType?      @map("meal_type")
+  /// TASK-19: bữa của trường (backfill theo meal_type; NOT NULL ở bước 4).
+  schoolMealId    String         @map("school_meal_id") @db.Uuid
+  schoolMeal      SchoolMeal     @relation(fields: [schoolMealId], references: [id], onDelete: Restrict, onUpdate: NoAction)
   createdByUserId String         @map("created_by_user_id") @db.Uuid
   createdAt       DateTime       @default(now()) @map("created_at") @db.Timestamptz(6)
   /// Supply round that planned this group automatically; NULL for groups planned manually by the kitchen.
@@ -168,10 +171,11 @@ model CookingBatchGroup {
   SupplyRound     SupplyRound?   @relation(fields: [supplyRoundId], references: [id], onDelete: Restrict, onUpdate: NoAction)
   cookingBatches  CookingBatch[]
 
-  @@unique([id, menuDayId, mealType])
-  @@index([menuDayId, mealType, createdAt], map: "idx_cooking_batch_groups_meal")
+  @@unique([id, menuDayId, schoolMealId])
+  @@index([menuDayId, schoolMealId, createdAt], map: "idx_cooking_batch_groups_meal")
   @@index([supplyRoundId], map: "idx_cooking_batch_groups_supply_round")
   @@index([schoolId, serviceDate], map: "idx_cooking_batch_groups_school_date")
+  @@index([schoolMealId], map: "idx_cooking_batch_groups_school_meal")
   @@map("cooking_batch_groups")
   @@schema("foodprint")
 }
@@ -182,14 +186,18 @@ model CookingBatchMenuDish {
   cookingBatchId   String           @map("cooking_batch_id") @db.Uuid
   dishId           String           @map("dish_id") @db.Uuid
   menuDayId        String           @map("menu_day_id") @db.Uuid
-  mealType         MealType         @map("meal_type")
+  mealType         MealType?        @map("meal_type")
+  /// TASK-19: bữa của trường (backfill theo meal_type; NOT NULL ở bước 4).
+  schoolMealId     String           @map("school_meal_id") @db.Uuid
+  schoolMeal       SchoolMeal       @relation(fields: [schoolMealId], references: [id], onDelete: Restrict, onUpdate: NoAction)
   plannedPortions  Decimal          @map("planned_portions") @db.Decimal(20, 2)
   createdAt        DateTime         @default(now()) @map("created_at") @db.Timestamptz(6)
   CookingBatchDish CookingBatchDish @relation(fields: [cookingBatchId, dishId], references: [cookingBatchId, dishId], onDelete: Cascade, onUpdate: NoAction)
-  MenuDayDish      MenuDayDish      @relation(fields: [menuDayId, dishId, mealType], references: [menuDayId, dishId, mealType], onDelete: Restrict, onUpdate: NoAction)
+  MenuDayDish      MenuDayDish      @relation(fields: [menuDayId, dishId, schoolMealId], references: [menuDayId, dishId, schoolMealId], onDelete: Restrict, onUpdate: NoAction)
 
   @@id([cookingBatchId, dishId, menuDayId])
-  @@index([menuDayId, mealType], map: "idx_cooking_batch_menu_dishes_menu_meal")
+  @@index([menuDayId, schoolMealId], map: "idx_cooking_batch_menu_dishes_menu_meal")
+  @@index([schoolMealId], map: "idx_cooking_batch_menu_dishes_school_meal")
   @@map("cooking_batch_menu_dishes")
   @@schema("foodprint")
 }
@@ -200,7 +208,10 @@ model CookingBatchDish {
   cookingBatchId           String                  @map("cooking_batch_id") @db.Uuid
   dishId                   String                  @map("dish_id") @db.Uuid
   menuDayId                String                  @map("menu_day_id") @db.Uuid
-  mealType                 MealType                @map("meal_type")
+  mealType                 MealType?               @map("meal_type")
+  /// TASK-19: bữa của trường (backfill theo meal_type; NOT NULL ở bước 4).
+  schoolMealId             String                  @map("school_meal_id") @db.Uuid
+  schoolMeal               SchoolMeal              @relation(fields: [schoolMealId], references: [id], onDelete: Restrict, onUpdate: NoAction)
   /// Fractional since TASK-10 v8: batches are split by ingredient lots, the allocation step serves portions.
   plannedPortions          Decimal?                @map("planned_portions") @db.Decimal(20, 2)
   /// Retained-sample snapshot taken when the batch was planned by a supply round; all four are NULL for older/manual batches (CHECK).
@@ -211,8 +222,8 @@ model CookingBatchDish {
   /// Dish standard unit at planning time (any measurement_units symbol: g, ml or a count unit). CHECK: non-empty.
   sampleUnit               String?                 @map("sample_unit") @db.VarChar(30)
   standardQuantitySnapshot Decimal?                @map("standard_quantity_snapshot") @db.Decimal(14, 3)
-  CookingBatch             CookingBatch            @relation(fields: [cookingBatchId, menuDayId, mealType], references: [id, menuDayId, mealType], onDelete: Cascade, onUpdate: NoAction)
-  MenuDayDish              MenuDayDish             @relation(fields: [menuDayId, dishId, mealType], references: [menuDayId, dishId, mealType], onDelete: Restrict, onUpdate: NoAction)
+  CookingBatch             CookingBatch            @relation(fields: [cookingBatchId, menuDayId, schoolMealId], references: [id, menuDayId, schoolMealId], onDelete: Cascade, onUpdate: NoAction)
+  MenuDayDish              MenuDayDish             @relation(fields: [menuDayId, dishId, schoolMealId], references: [menuDayId, dishId, schoolMealId], onDelete: Restrict, onUpdate: NoAction)
   Dish                     Dish                    @relation(fields: [dishId], references: [id], onDelete: Restrict, onUpdate: NoAction)
   cookingBatchLots         CookingBatchLot[]
   retainedFoodSamples      RetainedFoodSample[]
@@ -222,6 +233,7 @@ model CookingBatchDish {
 
   @@id([cookingBatchId, dishId])
   @@index([dishId], map: "idx_cooking_batch_dishes_dish")
+  @@index([schoolMealId], map: "idx_cooking_batch_dishes_school_meal")
   @@map("cooking_batch_dishes")
   @@schema("foodprint")
 }
@@ -240,7 +252,10 @@ model CookingBatch {
   /// Compatibility field: only populated for a single-dish child. dishes is authoritative.
   dishId                 String?               @map("dish_id") @db.Uuid
   /// Meal slot inherited from selected MenuDay-Dish entry.
-  mealType               MealType              @map("meal_type")
+  mealType               MealType?             @map("meal_type")
+  /// TASK-19: bữa của trường (backfill theo meal_type; NOT NULL ở bước 4).
+  schoolMealId           String                @map("school_meal_id") @db.Uuid
+  schoolMeal             SchoolMeal            @relation(fields: [schoolMealId], references: [id], onDelete: Restrict, onUpdate: NoAction)
   /// Snapshot of school policy at creation; old batches unaffected by later school configuration changes.
   cookingModeApplied     CookingMode           @map("cooking_mode_applied")
   createdByUserId        String                @map("created_by_user_id") @db.Uuid
@@ -268,25 +283,26 @@ model CookingBatch {
   updatedAt              DateTime              @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
   MenuDay                MenuDay               @relation("cooking_batches_menu_day_id__menu_days", fields: [menuDayId], references: [id], onDelete: Restrict, onUpdate: NoAction)
   School                 School                @relation("cooking_batches_school_id__schools", fields: [schoolId], references: [id], onDelete: Restrict, onUpdate: NoAction)
-  BatchGroup             CookingBatchGroup     @relation(fields: [batchGroupId, menuDayId, mealType], references: [id, menuDayId, mealType], onDelete: Restrict, onUpdate: NoAction, map: "fk_cooking_batch_group")
+  BatchGroup             CookingBatchGroup     @relation(fields: [batchGroupId, menuDayId, schoolMealId], references: [id, menuDayId, schoolMealId], onDelete: Restrict, onUpdate: NoAction, map: "fk_cooking_batch_group")
   dishes                 CookingBatchDish[]
   Dish                   Dish?                 @relation("cooking_batches_dish_id__dishes", fields: [dishId], references: [id], onDelete: Restrict, onUpdate: NoAction)
   createdByUser          User                  @relation("cooking_batches_created_by_user_id__users", fields: [createdByUserId], references: [id], onDelete: Restrict, onUpdate: NoAction)
   confirmedByUser        User?                 @relation("cooking_batches_confirmed_by_user_id__users", fields: [confirmedByUserId], references: [id], onDelete: Restrict, onUpdate: NoAction)
   completedByUser        User?                 @relation("cooking_batches_completed_by_user_id__users", fields: [completedByUserId], references: [id], onDelete: Restrict, onUpdate: NoAction)
   cookingStartedByUser   User?                 @relation("cooking_batches_cooking_started_by_user_id__users", fields: [cookingStartedByUserId], references: [id], onDelete: Restrict, onUpdate: NoAction)
-  MenuDayDish            MenuDayDish?          @relation("cooking_batches_menu_day_id_dish_id_meal_type__menu_day_dishes", fields: [menuDayId, dishId, mealType], references: [menuDayId, dishId, mealType], onDelete: Restrict, onUpdate: NoAction, map: "fk_cooking_batch_menu_dish_meal")
+  MenuDayDish            MenuDayDish?          @relation("cooking_batches_menu_day_id_dish_id_meal_type__menu_day_dishes", fields: [menuDayId, dishId, schoolMealId], references: [menuDayId, dishId, schoolMealId], onDelete: Restrict, onUpdate: NoAction, map: "fk_cooking_batch_menu_dish_meal")
   cookingBatchLots       CookingBatchLot[]     @relation("cooking_batch_lots_cooking_batch_id__cooking_batches")
   RetainedFoodSample     RetainedFoodSample[]  @relation("retained_food_samples_cooking_batch_id__cooking_batches")
   mealAllocationBatches  MealAllocationBatch[] @relation("meal_allocation_batches_cooking_batch_id__cooking_batches")
   blockchainProofs       BlockchainProof[]     @relation("blockchain_proofs_cooking_batch_id__cooking_batches")
 
   @@unique([batchCode])
-  @@unique([id, menuDayId, mealType])
+  @@unique([id, menuDayId, schoolMealId])
   @@index([menuDayId], map: "idx_cooking_batches_menu_day")
   @@index([dishId], map: "idx_cooking_batches_dish")
-  @@index([menuDayId, mealType, status], map: "idx_cooking_batches_meal_state")
-  @@index([schoolId, serviceDate, mealType], map: "idx_cooking_batches_school_date_meal")
+  @@index([menuDayId, schoolMealId, status], map: "idx_cooking_batches_meal_state")
+  @@index([schoolId, serviceDate, schoolMealId], map: "idx_cooking_batches_school_date_meal")
+  @@index([schoolMealId], map: "idx_cooking_batches_school_meal")
   @@map("cooking_batches")
   @@schema("foodprint")
 }
@@ -319,7 +335,10 @@ model DailyMealPortion {
   confirmedByUserId    String                  @map("confirmed_by_user_id") @db.Uuid
   mealDate             DateTime                @map("meal_date") @db.Date
   /// Demand scoped to LUNCH or AFTERNOON; unique per Class/date/meal.
-  mealType             MealType                @map("meal_type")
+  mealType             MealType?               @map("meal_type")
+  /// TASK-19: bữa của trường (backfill theo meal_type; NOT NULL ở bước 4).
+  schoolMealId         String                  @map("school_meal_id") @db.Uuid
+  schoolMeal           SchoolMeal              @relation(fields: [schoolMealId], references: [id], onDelete: Restrict, onUpdate: NoAction)
   totalPortions        Int                     @map("total_portions") @db.Integer
   allergyNotes         String?                 @map("allergy_notes") @db.Text
   status               MealPortionStatus       @default(DRAFT)
@@ -333,9 +352,10 @@ model DailyMealPortion {
   mealComplaints       MealComplaint[]
   portionGroups        DailyMealPortionGroup[]
 
-  @@unique([classId, mealDate, mealType])
+  @@unique([classId, mealDate, schoolMealId])
   @@index([mealDate], map: "idx_daily_meal_portions_date")
-  @@index([classId, mealDate, mealType], map: "idx_dmp_class_date_meal")
+  @@index([classId, mealDate, schoolMealId], map: "idx_dmp_class_date_meal")
+  @@index([schoolMealId], map: "idx_daily_meal_portions_school_meal")
   @@map("daily_meal_portions")
   @@schema("foodprint")
 }
@@ -509,15 +529,19 @@ model DishIngredientEntry {
 model MenuDayDishIngredient {
   menuDayId          String      @map("menu_day_id") @db.Uuid
   dishId             String      @map("dish_id") @db.Uuid
-  mealType           MealType    @map("meal_type")
+  mealType           MealType?   @map("meal_type")
+  /// TASK-19: bữa của trường (backfill theo meal_type; NOT NULL ở bước 4).
+  schoolMealId       String      @map("school_meal_id") @db.Uuid
+  schoolMeal         SchoolMeal  @relation(fields: [schoolMealId], references: [id], onDelete: Restrict, onUpdate: NoAction)
   ingredientId       String      @map("ingredient_id") @db.Uuid
   quantityPerPortion Decimal     @map("quantity_per_portion") @db.Decimal(14, 3)
   unit               String      @db.VarChar(30)
-  menuDish           MenuDayDish @relation(fields: [menuDayId, dishId, mealType], references: [menuDayId, dishId, mealType], onDelete: Cascade, onUpdate: NoAction, map: "fk_menu_dish_ingredient_menu_dish")
+  menuDish           MenuDayDish @relation(fields: [menuDayId, dishId, schoolMealId], references: [menuDayId, dishId, schoolMealId], onDelete: Cascade, onUpdate: NoAction, map: "fk_menu_dish_ingredient_menu_dish")
   ingredient         Ingredient  @relation(fields: [ingredientId], references: [id], onDelete: Restrict, onUpdate: NoAction, map: "fk_menu_dish_ingredient_ingredient")
 
-  @@id([menuDayId, dishId, mealType, ingredientId])
+  @@id([menuDayId, dishId, schoolMealId, ingredientId])
   @@index([ingredientId], map: "idx_menu_dish_ingredient_ingredient")
+  @@index([schoolMealId], map: "idx_menu_day_dish_ingredients_school_meal")
   @@map("menu_day_dish_ingredients")
   @@schema("foodprint")
 }
@@ -525,7 +549,10 @@ model MenuDayDishIngredient {
 /// Shared seasoning standard for ONE serving of the whole meal, never once per dish.
 model MenuMealSeasoning {
   menuDayId          String                 @map("menu_day_id") @db.Uuid
-  mealType           MealType               @map("meal_type")
+  mealType           MealType?              @map("meal_type")
+  /// TASK-19: bữa của trường (backfill theo meal_type; NOT NULL ở bước 4).
+  schoolMealId       String                 @map("school_meal_id") @db.Uuid
+  schoolMeal         SchoolMeal             @relation(fields: [schoolMealId], references: [id], onDelete: Restrict, onUpdate: NoAction)
   ingredientEntryId  String                 @map("ingredient_entry_id") @db.Uuid
   quantityPerPortion Decimal                @map("quantity_per_portion") @db.Decimal(14, 3)
   unit               String                 @db.VarChar(30)
@@ -533,8 +560,9 @@ model MenuMealSeasoning {
   ingredientEntry    IngredientEntry        @relation(fields: [ingredientEntryId], references: [id], onDelete: Restrict, onUpdate: NoAction, map: "fk_menu_meal_seasoning_entry")
   lots               MenuMealSeasoningLot[]
 
-  @@id([menuDayId, mealType, ingredientEntryId])
+  @@id([menuDayId, schoolMealId, ingredientEntryId])
   @@index([ingredientEntryId], map: "idx_menu_meal_seasoning_entry")
+  @@index([schoolMealId], map: "idx_menu_meal_seasonings_school_meal")
   @@map("menu_meal_seasonings")
   @@schema("foodprint")
 }
@@ -543,7 +571,10 @@ model MenuMealSeasoning {
 model MenuMealSeasoningLot {
   id                String            @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
   menuDayId         String            @map("menu_day_id") @db.Uuid
-  mealType          MealType          @map("meal_type")
+  mealType          MealType?         @map("meal_type")
+  /// TASK-19: bữa của trường (backfill theo meal_type; NOT NULL ở bước 4).
+  schoolMealId      String            @map("school_meal_id") @db.Uuid
+  schoolMeal        SchoolMeal        @relation(fields: [schoolMealId], references: [id], onDelete: Restrict, onUpdate: NoAction)
   ingredientEntryId String            @map("ingredient_entry_id") @db.Uuid
   ingredientLotId   String            @map("ingredient_lot_id") @db.Uuid
   plannedPortions   Int               @map("planned_portions") @db.Integer
@@ -552,11 +583,12 @@ model MenuMealSeasoningLot {
   sampleQuantity    Decimal           @default(0) @map("sample_quantity") @db.Decimal(14, 3)
   unit              String            @db.VarChar(30)
   usedAt            DateTime?         @map("used_at") @db.Timestamptz(6)
-  seasoning         MenuMealSeasoning @relation(fields: [menuDayId, mealType, ingredientEntryId], references: [menuDayId, mealType, ingredientEntryId], onDelete: Restrict, onUpdate: NoAction, map: "fk_menu_meal_seasoning_lot_standard")
+  seasoning         MenuMealSeasoning @relation(fields: [menuDayId, schoolMealId, ingredientEntryId], references: [menuDayId, schoolMealId, ingredientEntryId], onDelete: Restrict, onUpdate: NoAction, map: "fk_menu_meal_seasoning_lot_standard")
   ingredientLot     IngredientLot     @relation(fields: [ingredientLotId], references: [id], onDelete: Restrict, onUpdate: NoAction, map: "fk_menu_meal_seasoning_lot_lot")
 
-  @@unique([menuDayId, mealType, ingredientEntryId, ingredientLotId], map: "uq_menu_meal_seasoning_lot")
+  @@unique([menuDayId, schoolMealId, ingredientEntryId, ingredientLotId], map: "uq_menu_meal_seasoning_lot")
   @@index([ingredientLotId, usedAt], map: "idx_menu_meal_seasoning_lot_reserved")
+  @@index([schoolMealId], map: "idx_menu_meal_seasoning_lots_school_meal")
   @@map("menu_meal_seasoning_lots")
   @@schema("foodprint")
 }
@@ -584,6 +616,7 @@ model Dish {
   cookingBatchDishes    CookingBatchDish[]
   supplyRoundDishPlans  SupplyRoundDishPlan[]
   supplyRoundLeftovers  SupplyRoundLeftover[]
+  schoolMeals           DishSchoolMeal[]
 
   @@unique([id, schoolId])
   @@unique([schoolId, name])
@@ -1130,19 +1163,23 @@ model MealAllocationBatch {
 
 /// CHECK constraints are defined in the source SQL and are not represented in Prisma.
 model MealAllocationDraft {
-  schoolId       String   @map("school_id") @db.Uuid
-  mealDate       DateTime @map("meal_date") @db.Date
-  mealType       MealType @map("meal_type")
-  state          String   @db.VarChar(16)
-  revision       String   @db.VarChar(64)
-  sourceRevision String?  @map("source_revision") @db.VarChar(64)
+  schoolId       String      @map("school_id") @db.Uuid
+  mealDate       DateTime    @map("meal_date") @db.Date
+  mealType       MealType?   @map("meal_type")
+  /// TASK-19: bữa của trường (backfill theo meal_type; NOT NULL ở bước 4).
+  schoolMealId   String      @map("school_meal_id") @db.Uuid
+  schoolMeal     SchoolMeal  @relation(fields: [schoolMealId], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  state          String      @db.VarChar(16)
+  revision       String      @db.VarChar(64)
+  sourceRevision String?     @map("source_revision") @db.VarChar(64)
   plan           Json?
   error          String?
-  updatedAt      DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)
-  school         School   @relation(fields: [schoolId], references: [id], onDelete: Restrict)
+  updatedAt      DateTime    @updatedAt @map("updated_at") @db.Timestamptz(6)
+  school         School      @relation(fields: [schoolId], references: [id], onDelete: Restrict)
 
-  @@id([schoolId, mealDate, mealType])
+  @@id([schoolId, mealDate, schoolMealId])
   @@index([state, updatedAt])
+  @@index([schoolMealId], map: "idx_meal_allocation_drafts_school_meal")
   @@map("meal_allocation_drafts")
   @@schema("foodprint")
 }
@@ -1347,7 +1384,10 @@ model MenuDayDish {
   menuDayId              String                     @map("menu_day_id") @db.Uuid
   dishId                 String                     @map("dish_id") @db.Uuid
   /// Dish inclusion scoped to meal slot. A Dish can appear in both meal slots of one MenuDay.
-  mealType               MealType                   @map("meal_type")
+  mealType               MealType?                  @map("meal_type")
+  /// TASK-19: bữa của trường (backfill theo meal_type; NOT NULL ở bước 4).
+  schoolMealId           String                     @map("school_meal_id") @db.Uuid
+  schoolMeal             SchoolMeal                 @relation(fields: [schoolMealId], references: [id], onDelete: Restrict, onUpdate: NoAction)
   /// Optional planned dish portion presentation/size, NOT a recipe multiplier by default. Do not multiply required_quantity by portion_size and serving count again.
   portionSize            Decimal?                   @map("portion_size") @db.Decimal(12, 3)
   portionUnit            String?                    @map("portion_unit") @db.VarChar(30)
@@ -1359,8 +1399,9 @@ model MenuDayDish {
   portionGroups          MenuMealPortionGroupDish[]
   cookingBatchMenuDishes CookingBatchMenuDish[]
 
-  @@id([menuDayId, dishId, mealType])
-  @@index([menuDayId, mealType], map: "idx_menu_day_dishes_meal")
+  @@id([menuDayId, dishId, schoolMealId])
+  @@index([menuDayId, schoolMealId], map: "idx_menu_day_dishes_meal")
+  @@index([schoolMealId], map: "idx_menu_day_dishes_school_meal")
   @@map("menu_day_dishes")
   @@schema("foodprint")
 }
@@ -1594,6 +1635,7 @@ model SchoolSupplierRelationship {
 
 /// CHECK constraints are defined in the source SQL and are not represented in Prisma.
 model School {
+  schoolMeals                 SchoolMeal[]
   mealAllocationDrafts        MealAllocationDraft[]
   supplyRequestWeeks          SupplyRequestWeek[]
   id                          String                         @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
@@ -2730,7 +2772,10 @@ enum WeeklyMenuStatus {
 model MenuMealPortionGroup {
   id            String                          @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
   menuDayId     String                          @map("menu_day_id") @db.Uuid
-  mealType      MealType                        @map("meal_type")
+  mealType      MealType?                       @map("meal_type")
+  /// TASK-19: bữa của trường (backfill theo meal_type; NOT NULL ở bước 4).
+  schoolMealId  String                          @map("school_meal_id") @db.Uuid
+  schoolMeal    SchoolMeal                      @relation(fields: [schoolMealId], references: [id], onDelete: Restrict, onUpdate: NoAction)
   name          String                          @db.VarChar(120)
   isDefault     Boolean                         @default(false) @map("is_default")
   createdAt     DateTime                        @default(now()) @map("created_at") @db.Timestamptz(6)
@@ -2740,9 +2785,10 @@ model MenuMealPortionGroup {
   avoidances    MenuMealPortionGroupAvoidance[]
   dailyPortions DailyMealPortionGroup[]
 
-  @@unique([id, menuDayId, mealType], map: "uq_portion_group_meal")
-  @@unique([menuDayId, mealType, name], map: "uq_portion_group_name")
-  @@unique([menuDayId, mealType], map: "uq_menu_meal_default_group", where: raw("is_default"))
+  @@unique([id, menuDayId, schoolMealId], map: "uq_portion_group_meal")
+  @@unique([menuDayId, schoolMealId, name], map: "uq_portion_group_name")
+  @@unique([menuDayId, schoolMealId], map: "uq_menu_meal_default_group", where: raw("is_default"))
+  @@index([schoolMealId], map: "idx_menu_meal_portion_groups_school_meal")
   @@map("menu_meal_portion_groups")
   @@schema("foodprint")
 }
@@ -2750,13 +2796,17 @@ model MenuMealPortionGroup {
 model MenuMealPortionGroupDish {
   portionGroupId String               @map("portion_group_id") @db.Uuid
   menuDayId      String               @map("menu_day_id") @db.Uuid
-  mealType       MealType             @map("meal_type")
+  mealType       MealType?            @map("meal_type")
+  /// TASK-19: bữa của trường (backfill theo meal_type; NOT NULL ở bước 4).
+  schoolMealId   String               @map("school_meal_id") @db.Uuid
+  schoolMeal     SchoolMeal           @relation(fields: [schoolMealId], references: [id], onDelete: Restrict, onUpdate: NoAction)
   dishId         String               @map("dish_id") @db.Uuid
-  portionGroup   MenuMealPortionGroup @relation(fields: [portionGroupId, menuDayId, mealType], references: [id, menuDayId, mealType], onDelete: Cascade, onUpdate: NoAction, map: "fk_portion_group_dish_group")
-  menuDayDish    MenuDayDish          @relation(fields: [menuDayId, dishId, mealType], references: [menuDayId, dishId, mealType], onDelete: Restrict, onUpdate: NoAction, map: "fk_portion_group_dish_menu")
+  portionGroup   MenuMealPortionGroup @relation(fields: [portionGroupId, menuDayId, schoolMealId], references: [id, menuDayId, schoolMealId], onDelete: Cascade, onUpdate: NoAction, map: "fk_portion_group_dish_group")
+  menuDayDish    MenuDayDish          @relation(fields: [menuDayId, dishId, schoolMealId], references: [menuDayId, dishId, schoolMealId], onDelete: Restrict, onUpdate: NoAction, map: "fk_portion_group_dish_menu")
 
   @@id([portionGroupId, dishId])
-  @@index([menuDayId, mealType, dishId], map: "idx_portion_group_dish_meal")
+  @@index([menuDayId, schoolMealId, dishId], map: "idx_portion_group_dish_meal")
+  @@index([schoolMealId], map: "idx_menu_meal_portion_group_dishes_school_meal")
   @@map("menu_meal_portion_group_dishes")
   @@schema("foodprint")
 }
@@ -3104,7 +3154,10 @@ model SupplyRoundLeftover {
   id              String        @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
   supplyRoundId   String        @map("supply_round_id") @db.Uuid
   menuDayId       String        @map("menu_day_id") @db.Uuid
-  mealType        MealType      @map("meal_type")
+  mealType        MealType?     @map("meal_type")
+  /// TASK-19: bữa của trường (backfill theo meal_type; NOT NULL ở bước 4).
+  schoolMealId    String        @map("school_meal_id") @db.Uuid
+  schoolMeal      SchoolMeal    @relation(fields: [schoolMealId], references: [id], onDelete: Restrict, onUpdate: NoAction)
   dishId          String        @map("dish_id") @db.Uuid
   ingredientLotId String        @map("ingredient_lot_id") @db.Uuid
   quantity        Decimal       @db.Decimal(14, 3)
@@ -3119,6 +3172,7 @@ model SupplyRoundLeftover {
 
   @@index([supplyRoundId], map: "idx_supply_round_leftovers_round")
   @@index([ingredientLotId], map: "idx_supply_round_leftovers_lot")
+  @@index([schoolMealId], map: "idx_supply_round_leftovers_school_meal")
   @@map("supply_round_leftovers")
   @@schema("foodprint")
 }
@@ -3245,5 +3299,61 @@ model SupplyRequestWeekSource {
   @@id([weekId, ingredientEntryId])
   @@index([sourceFacilityId], map: "idx_supply_request_week_sources_facility")
   @@map("supply_request_week_sources")
+  @@schema("foodprint")
+}
+
+/// TASK-19: bữa ăn do Ban giám hiệu cấu hình. LUNCH/AFTERNOON là hai bữa mặc định, giữ mã vĩnh viễn (bằng chứng blockchain tham chiếu theo mã).
+/// Trigger school_meals_seed_defaults tạo hai bữa mặc định cho trường mới. CHECK constraints are defined in the migration SQL.
+model SchoolMeal {
+  id                        String                     @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  schoolId                  String                     @map("school_id") @db.Uuid
+  /// Mã cố định trong trường, ^[A-Z][A-Z0-9_]{1,39}$, duy nhất kể cả bữa đã xóa mềm.
+  code                      String                     @db.VarChar(40)
+  name                      String                     @db.VarChar(100)
+  /// Giờ Việt Nam; NULL khi trường chưa cấu hình (không tự đặt giờ).
+  servingStart              DateTime?                  @map("serving_start") @db.Time(6)
+  servingEnd                DateTime?                  @map("serving_end") @db.Time(6)
+  /// Hạn nấu xong; không muộn hơn giờ bắt đầu phát.
+  cookCutoff                DateTime?                  @map("cook_cutoff") @db.Time(6)
+  sortOrder                 Int                        @map("sort_order") @db.SmallInt
+  isActive                  Boolean                    @default(true) @map("is_active")
+  createdAt                 DateTime                   @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt                 DateTime                   @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+  deletedAt                 DateTime?                  @map("deleted_at") @db.Timestamptz(6)
+  school                    School                     @relation(fields: [schoolId], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  cookingBatchGroups        CookingBatchGroup[]
+  cookingBatchMenuDishs     CookingBatchMenuDish[]
+  cookingBatchDishs         CookingBatchDish[]
+  cookingBatchs             CookingBatch[]
+  dailyMealPortions         DailyMealPortion[]
+  menuDayDishIngredients    MenuDayDishIngredient[]
+  menuMealSeasonings        MenuMealSeasoning[]
+  menuMealSeasoningLots     MenuMealSeasoningLot[]
+  mealAllocationDrafts      MealAllocationDraft[]
+  menuDayDishs              MenuDayDish[]
+  menuMealPortionGroups     MenuMealPortionGroup[]
+  menuMealPortionGroupDishs MenuMealPortionGroupDish[]
+  supplyRoundLeftovers      SupplyRoundLeftover[]
+  dishSchoolMeals           DishSchoolMeal[]
+
+  @@unique([schoolId, code], map: "uq_school_meals_school_code")
+  @@unique([id, schoolId], map: "uq_school_meals_id_school")
+  @@index([schoolId, sortOrder], map: "idx_school_meals_school_active", where: raw("(deleted_at IS NULL)"))
+  @@map("school_meals")
+  @@schema("foodprint")
+}
+
+/// TASK-19 (C7): món ăn dùng cho bữa nào của trường. Thay dần dishes.meal_type (BOTH = 2 dòng).
+model DishSchoolMeal {
+  dishId       String     @map("dish_id") @db.Uuid
+  schoolMealId String     @map("school_meal_id") @db.Uuid
+  schoolId     String     @map("school_id") @db.Uuid
+  createdAt    DateTime   @default(now()) @map("created_at") @db.Timestamptz(6)
+  dish         Dish       @relation(fields: [dishId, schoolId], references: [id, schoolId], onDelete: Cascade, onUpdate: NoAction, map: "dish_school_meals_dish_fkey")
+  schoolMeal   SchoolMeal @relation(fields: [schoolMealId, schoolId], references: [id, schoolId], onDelete: Restrict, onUpdate: NoAction, map: "dish_school_meals_school_meal_fkey")
+
+  @@id([dishId, schoolMealId])
+  @@index([schoolMealId], map: "idx_dish_school_meals_school_meal")
+  @@map("dish_school_meals")
   @@schema("foodprint")
 }

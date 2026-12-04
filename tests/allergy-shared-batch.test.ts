@@ -13,6 +13,7 @@ function sharedBatch(mealType: "LUNCH" | "AFTERNOON" = "LUNCH") {
   return {
     menuDayId: "menu-grade-1-3",
     mealType,
+    schoolMeal: { code: mealType },
     dishes: [{ dishId: SOUP }],
     cookingBatchLots: [
       {
@@ -36,6 +37,7 @@ const menuGrade45 = {
     {
       dishId: SOUP,
       mealType: "LUNCH",
+      schoolMeal: { code: "LUNCH" },
       ingredients: [fish],
       Dish: { name: "Canh chua" },
     },
@@ -45,6 +47,7 @@ const menuGrade45 = {
 // Lớp 4B: 30 suất, 2 em dị ứng tôm.
 const class4B = {
   mealType: "LUNCH",
+  schoolMeal: { code: "LUNCH" },
   totalPortions: 30,
   Class: { name: "4B" },
   dailyAllergyPortions: [

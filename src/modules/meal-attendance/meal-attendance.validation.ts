@@ -2,12 +2,18 @@
 export { parseListQuery as validateMealAttendanceListQuery } from "../../utils/list-query";
 import { calendarDate, objectBody, uuid } from "../../utils/auth-validation";
 import { HttpError } from "../../utils/http-error";
+
+function parseMealCode(code: unknown): string {
+  if (typeof code !== "string" || !/^[A-Z][A-Z0-9_]{1,39}$/.test(code))
+    throw new HttpError(400, "Mã bữa ăn không hợp lệ");
+  return code;
+}
+
 export function validateMealSummaryQuery(query: Record<string, unknown>) {
   if (Object.keys(query).some((k) => !["date", "mealType"].includes(k)))
     throw new HttpError(400, "Yêu cầu không hợp lệ.");
-  if (query.mealType !== "LUNCH" && query.mealType !== "AFTERNOON")
-    throw new HttpError(400, "Ca ăn không hợp lệ");
-  return { date: calendarDate(query.date), mealType: query.mealType } as const;
+  const mealType = parseMealCode(query.mealType);
+  return { date: calendarDate(query.date), mealType } as const;
 }
 export type MealSummaryQuery = ReturnType<typeof validateMealSummaryQuery>;
 export const validateMyClassMealQuery = validateMealSummaryQuery;
@@ -20,8 +26,7 @@ export function validateDailyMealPortion(value: unknown) {
     "allergyNotes",
     "allergies",
   ]);
-  if (body.mealType !== "LUNCH" && body.mealType !== "AFTERNOON")
-    throw new HttpError(400, "Ca ăn không hợp lệ");
+  const mealType = parseMealCode(body.mealType);
   if (
     typeof body.totalPortions !== "number" ||
     !Number.isSafeInteger(body.totalPortions) ||
@@ -65,7 +70,7 @@ export function validateDailyMealPortion(value: unknown) {
   }
   return {
     date: calendarDate(body.date),
-    mealType: body.mealType,
+    mealType,
     totalPortions,
     allergyNotes,
     allergies,

@@ -68,7 +68,7 @@ export interface ProofLinkCheckDTO {
 
 /** One grade's meal on a day, for picking one to trace. */
 export interface BlockchainProofGradeMealDTO {
-  /** `<gradeId|none>:<mealType>`, unique within one school and day. */
+  /** `<gradeId|none>:<mealCode>`, unique within one school and day. */
   key: string;
   schoolId: string;
   schoolName: string;
@@ -76,6 +76,7 @@ export interface BlockchainProofGradeMealDTO {
   gradeId: string | null;
   gradeName: string | null;
   mealType: string;
+  mealName: string | null;
   classCount: number;
   portions: number;
   /** FINALIZED, DISTRIBUTED, PARTIAL, CANCELLED or ALLOCATED across classes. */
@@ -132,6 +133,7 @@ export interface BlockchainProofChainResponseDTO {
     gradeId: string | null;
     gradeName: string | null;
     mealType: string;
+    mealName: string | null;
     portions: number;
     status: string;
     distributedAt: string | null;

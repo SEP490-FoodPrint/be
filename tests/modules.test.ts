@@ -99,6 +99,7 @@ void test("kitchen list and statistics share school-scoped database filters and 
     dishId: testAdmin.id,
     menuDayId: testAdmin.id,
     mealType: "LUNCH",
+    schoolMeal: { code: "LUNCH" },
     dishes: [
       { dishId: testAdmin.id, plannedPortions: 120, Dish: { name: "Cơm" } },
     ],
@@ -1859,7 +1860,7 @@ void test("menu standards reject invalid precision, duplicates and kitchen-enter
       }),
     HttpError,
   );
-  assert.throws(() => validateMenuMeal(id, "BREAKFAST"), HttpError);
+  assert.throws(() => validateMenuMeal(id, "meal_3"), HttpError);
   assert.throws(() => validateMenuMeal("not-a-uuid", "LUNCH"), HttpError);
   assert.equal(
     validateMenuStandards({
