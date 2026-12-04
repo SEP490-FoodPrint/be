@@ -674,6 +674,17 @@ void test("single-dish samples are idempotent and historical multi-dish samples 
     mealAllocationDraft: {
       findUnique: () => Promise.resolve({ state: "DRAFT" }),
     },
+    measurementUnitAlias: {
+      findUnique: () =>
+        Promise.resolve({
+          unit: {
+            id: "gram-unit",
+            symbol: "g",
+            group: "MASS",
+            status: "ACTIVE",
+          },
+        }),
+    },
     retainedFoodSample: {
       findUnique: ({
         where,

@@ -202,6 +202,7 @@ function mapSamplePolicy(row: SamplePolicyRow | null): SamplePolicyResponseDTO {
     ? {
         sampleGrams: row.sampleGrams.toString(),
         sampleMilliliters: row.sampleMilliliters.toString(),
+        sampleCountUnits: row.sampleCountUnits.toString(),
       }
     : { ...DEFAULT_SAMPLE_POLICY };
   return {
@@ -410,7 +411,11 @@ export function createOrganizationService(
           const values = mapSamplePolicy(current);
           if (
             Number(values.sampleGrams) !== Number(input.sampleGrams) ||
-            Number(values.sampleMilliliters) !== Number(input.sampleMilliliters)
+            Number(values.sampleMilliliters) !==
+              Number(input.sampleMilliliters) ||
+            (input.sampleCountUnits !== undefined &&
+              Number(values.sampleCountUnits) !==
+                Number(input.sampleCountUnits))
           )
             await assertSchoolMealSettingsUnlocked(
               tx,
@@ -420,6 +425,9 @@ export function createOrganizationService(
           return data.saveSamplePolicy(tx, schoolId, {
             sampleGrams: input.sampleGrams,
             sampleMilliliters: input.sampleMilliliters,
+            ...(input.sampleCountUnits === undefined
+              ? {}
+              : { sampleCountUnits: input.sampleCountUnits }),
             updatedByUserId: actor.id,
           });
         },

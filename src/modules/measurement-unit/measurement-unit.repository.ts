@@ -1,4 +1,4 @@
-import type { Prisma } from "../../generated/prisma/client";
+import { Prisma } from "../../generated/prisma/client";
 import { loadPrincipal } from "../../utils/authorization";
 const select = {
   id: true,
@@ -97,6 +97,14 @@ export const measurementUnitRepository = {
     },
   ) {
     return tx.measurementUnit.update({ where: { id }, data, select });
+  },
+  findAliasGroups(tx: Tx, aliases: string[]) {
+    return tx.$queryRaw<{ alias: string; group: string }[]>`
+      SELECT a.alias, u."group"
+      FROM foodprint.measurement_unit_aliases AS a
+      JOIN foodprint.measurement_units AS u ON u.id = a.unit_id
+      WHERE a.alias IN (${Prisma.join(aliases)})
+    `;
   },
   async resolve(tx: Tx, alias: string) {
     const row = await tx.measurementUnitAlias.findUnique({

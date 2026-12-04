@@ -2,10 +2,7 @@
 export { parseListQuery as validateDishListQuery } from "../../utils/list-query";
 
 import { z } from "zod";
-import {
-  DISH_STANDARD_UNITS,
-  standardQuantityIssue,
-} from "../../utils/dish-portion";
+import { standardQuantityIssue } from "../../utils/dish-portion";
 import { DishCategory, DishMealType } from "../../generated/prisma/enums";
 import {
   parseRequest,
@@ -52,12 +49,7 @@ export const dishRecipeWriteSchema = z
     standardQuantity: positiveQuantity(
       "Mốc chuẩn phải dương, tối đa 3 chữ số thập phân",
     ),
-    standardUnit: z
-      .string()
-      .transform((v) => v.trim().toLowerCase())
-      .pipe(
-        z.enum(DISH_STANDARD_UNITS, { error: "Mốc chuẩn chỉ dùng g hoặc ml" }),
-      ),
+    standardUnit: requiredText(30).transform((v) => v.toLowerCase()),
     name: requiredText(255),
     mealType: z
       .enum(DishMealType, {
@@ -88,6 +80,7 @@ export const dishRecipeWriteSchema = z
       }),
   })
   .superRefine((value, ctx) => {
+    if (value.standardUnit !== "g" && value.standardUnit !== "ml") return;
     const issue = standardQuantityIssue(
       value.lines,
       value.standardQuantity,

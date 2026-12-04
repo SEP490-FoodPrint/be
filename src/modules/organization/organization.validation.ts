@@ -90,6 +90,7 @@ function sampleAmount(label: string) {
 export const samplePolicyBodySchema = z.strictObject({
   sampleGrams: sampleAmount("Lượng mẫu theo gam"),
   sampleMilliliters: sampleAmount("Lượng mẫu theo mililít"),
+  sampleCountUnits: sampleAmount("Lượng mẫu theo đơn vị đếm").optional(),
 });
 
 function positiveIntegerQuery(name: string, fallback: number) {

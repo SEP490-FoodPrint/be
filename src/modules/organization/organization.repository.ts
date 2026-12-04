@@ -26,6 +26,7 @@ export type SchoolListDbRow = Prisma.SchoolGetPayload<{
 const samplePolicySelect = {
   sampleGrams: true,
   sampleMilliliters: true,
+  sampleCountUnits: true,
   updatedAt: true,
   updatedByUser: { select: { fullName: true } },
 } as const satisfies Prisma.SchoolSamplePolicySelect;
@@ -303,7 +304,7 @@ export interface OrganizationRepository {
     schoolId: string,
     data: { lunchTime: Date | null; afternoonMealTime: Date | null },
   ): Promise<{ lunchTime: Date | null; afternoonMealTime: Date | null }>;
-  /** null nghĩa là trường chưa lưu cấu hình; caller dùng mặc định 100 g / 150 ml. */
+  /** null nghĩa là trường chưa lưu cấu hình mẫu. */
   findSamplePolicy(
     schoolId: string,
     tx?: Prisma.TransactionClient,
@@ -314,6 +315,7 @@ export interface OrganizationRepository {
     data: {
       sampleGrams: string;
       sampleMilliliters: string;
+      sampleCountUnits?: string;
       updatedByUserId: string;
     },
   ): Promise<SamplePolicyRow>;

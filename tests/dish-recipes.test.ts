@@ -375,7 +375,7 @@ void test("exact dish quantity keeps the fraction until the caller rounds the to
   );
 });
 
-void test("count units keep the declared quantity while g/ml lines scale", () => {
+void test("all recipe lines scale with the grade portion", () => {
   const lines = scaleDishLines("100", "80", [
     { requiredQuantity: "60", unit: "g" },
     { requiredQuantity: "5", unit: "ml" },
@@ -385,10 +385,42 @@ void test("count units keep the declared quantity while g/ml lines scale", () =>
   ]);
   assert.deepEqual(
     lines.map((line) => line.requiredQuantity.toString()),
-    ["48", "4", "1", "1", "0.026"],
+    ["48", "4", "0.8", "0.8", "0.021"],
   );
   assert.equal(isScaledUnit(" ML "), true);
   assert.equal(isScaledUnit("phần"), false);
+});
+
+void test("TC3: grade ratios scale all lines for mass and count standards", () => {
+  const eggs = scaleDishLines("100", "150", [
+    { requiredQuantity: "1", unit: "quả" },
+  ]);
+  assert.equal(eggs[0].requiredQuantity.toString(), "1.5");
+  const bread = scaleDishLines("1", "2", [
+    { requiredQuantity: "1", unit: "cái" },
+    { requiredQuantity: "20", unit: "g" },
+  ]);
+  assert.deepEqual(
+    bread.map((line) => line.requiredQuantity.toString()),
+    ["2", "40"],
+  );
+});
+
+void test("TC1: count standard equals same-unit total or is positive without same-unit lines", () => {
+  const lines = [
+    { requiredQuantity: "1", unit: "cái" },
+    { requiredQuantity: "20", unit: "g" },
+  ];
+  assert.equal(standardQuantityIssue(lines, "1", "cái", "COUNT"), null);
+  assert.equal(
+    standardQuantityIssue(lines, "2", "cái", "COUNT"),
+    "Mốc chuẩn phải bằng 1 cái (tổng nguyên liệu và gia vị cùng đơn vị)",
+  );
+  assert.equal(standardQuantityIssue(lines, "0.5", "hộp", "COUNT"), null);
+  assert.equal(
+    standardQuantityIssue(lines, "0", "hộp", "COUNT"),
+    "Mốc chuẩn phải lớn hơn 0",
+  );
 });
 
 void test("standard quantity covers every same-unit line, including seasonings", () => {
@@ -454,7 +486,19 @@ void test("dish write validates standard unit, threshold and grade portions", ()
   const parsed = validateDishRecipe(base);
   assert.equal(parsed.standardUnit, "g");
   assert.equal(parsed.gradeRecipes?.[0].portionQuantity, "120");
-  assert.throws(() => validateDishRecipe({ ...base, standardUnit: "kg" }));
+  assert.equal(
+    validateDishRecipe({ ...base, standardUnit: "kg" }).standardUnit,
+    "kg",
+  );
+  assert.equal(
+    validateDishRecipe({
+      ...base,
+      standardUnit: " CÁI ",
+      lines: [{ ...base.lines[0], unit: "cái", requiredQuantity: "0.5" }],
+    }).standardUnit,
+    "cái",
+  );
+  assert.throws(() => validateDishRecipe({ ...base, standardUnit: " " }));
   assert.throws(() => validateDishRecipe({ ...base, standardQuantity: "60" }));
   assert.throws(() => validateDishRecipe({ ...base, standardQuantity: "0" }));
   assert.throws(() =>

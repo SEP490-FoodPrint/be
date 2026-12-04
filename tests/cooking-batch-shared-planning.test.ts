@@ -41,6 +41,7 @@ function planningFixture(input: {
     incoming?: boolean;
   }[];
   mode?: "SEPARATE_BY_LOT" | "COMBINE_LOTS";
+  countStandard?: boolean;
   /** Đợt 2: lô Đợt 1 sẵn có (nấu chung) để gộp phần cùng nguồn. */
   round1Batches?: { id: string; lotId: string; facility: string }[];
 }) {
@@ -54,8 +55,8 @@ function planningFixture(input: {
   };
   const dish = {
     name: "Bánh mì kẹp thịt",
-    standardQuantity: D(12),
-    standardUnit: "g",
+    standardQuantity: D(input.countStandard ? 2 : 12),
+    standardUnit: input.countStandard ? "hộp" : "g",
     dishIngredientEntries: [
       {
         ingredientEntryId: entryId,
@@ -152,7 +153,16 @@ function planningFixture(input: {
     };
   };
   const tx = {
-    $queryRaw: () => Promise.resolve([]),
+    $queryRaw: (query: TemplateStringsArray | Prisma.Sql) => {
+      const sql = "sql" in query ? query.sql : query[0];
+      if (sql.includes("foodprint.measurement_unit_aliases"))
+        return Promise.resolve([
+          input.countStandard
+            ? { alias: "hộp", group: "COUNT" }
+            : { alias: "g", group: "MASS" },
+        ]);
+      return Promise.resolve([]);
+    },
     school: {
       findFirst: () =>
         Promise.resolve({
@@ -351,6 +361,23 @@ function planningFixture(input: {
 
 const sum = (values: Prisma.Decimal[]) =>
   values.reduce((total, value) => total.add(value), D(0));
+
+void test("a count-based round plan stores the standard unit and cuts a fractional sample line", async () => {
+  const fixture = planningFixture({
+    menus: [{ id: "menu", gradeId: "grade", perPortion: 1 }],
+    gradePortions: { grade: 10 },
+    lots: [{ id: "lot", quantity: 12, facility: "facility" }],
+    countStandard: true,
+  });
+  await fixture.plan();
+  assert.equal(fixture.batches.length, 1);
+  const [batch] = fixture.batches;
+  const snapshot = batch.data.dishes.create;
+  assert.equal(snapshot.sampleUnit, "hộp");
+  assert.deepEqual(snapshot.sampleRatio, D("0.5"));
+  assert.deepEqual(snapshot.sampleQuantity, D(1));
+  assert.equal(batch.lots[0].sampleQuantity.toString(), "0.5");
+});
 
 void test("TC1/TC2: hai thực đơn khối cùng món, 2 lô → 2 lô nấu chung, mỗi lô lấy mẫu 9 cái", async () => {
   const fixture = planningFixture({

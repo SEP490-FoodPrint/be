@@ -4,6 +4,7 @@ import {
   assignSampleLots,
   batch2Decision,
   ceilToThree,
+  DEFAULT_SAMPLE_POLICY,
   sampleAmountFor,
   sampleLines,
   samplePolicyWarnings,
@@ -17,22 +18,65 @@ import {
 const str = (value: { toString(): string }) => value.toString();
 
 void test("lượng mẫu theo đơn vị mốc chuẩn, mặc định 100 g / 150 ml khi chưa cấu hình (D8, D24)", () => {
-  assert.equal(str(sampleAmountFor("g", null).amount), "100");
-  assert.equal(str(sampleAmountFor(" ML ", null).amount), "150");
+  assert.equal(str(sampleAmountFor("g", "MASS", null).amount), "100");
+  assert.equal(str(sampleAmountFor(" ML ", "VOLUME", null).amount), "150");
   assert.equal(
     str(
-      sampleAmountFor("g", { sampleGrams: "80", sampleMilliliters: "200" })
-        .amount,
+      sampleAmountFor("g", "MASS", {
+        ...DEFAULT_SAMPLE_POLICY,
+        sampleGrams: "80",
+        sampleMilliliters: "200",
+      }).amount,
     ),
     "80",
   );
-  assert.throws(() => sampleAmountFor("hộp", null), { statusCode: 409 });
+  assert.throws(() => sampleAmountFor("hộp", undefined, null), {
+    statusCode: 409,
+  });
   assert.deepEqual(
-    samplePolicyWarnings({ sampleGrams: "80", sampleMilliliters: "150" }),
+    samplePolicyWarnings({ ...DEFAULT_SAMPLE_POLICY, sampleGrams: "80" }),
     ["Thấp hơn mức tối thiểu 100 g theo QĐ 1246/QĐ-BYT"],
   );
+  assert.deepEqual(samplePolicyWarnings(DEFAULT_SAMPLE_POLICY), []);
+});
+
+void test("TC4: mẫu đếm dùng cấu hình của trường và giữ đơn vị mốc", () => {
+  const defaults = sampleAmountFor("cái", "COUNT", null);
+  assert.equal(defaults.unit, "cái");
+  assert.equal(str(defaults.amount), "1");
+  const custom = sampleAmountFor("hộp", "COUNT", {
+    ...DEFAULT_SAMPLE_POLICY,
+    sampleCountUnits: "2.5",
+  });
+  assert.equal(custom.unit, "hộp");
+  assert.equal(str(custom.amount), "2.5");
+  for (const [unit, group] of [
+    ["kg", "MASS"],
+    ["l", "VOLUME"],
+    ["muỗng", "OTHER"],
+    ["g", undefined],
+  ] as const) {
+    assert.throws(() => sampleAmountFor(unit, group, null), {
+      statusCode: 409,
+    });
+  }
+  assert.throws(
+    () =>
+      sampleAmountFor("cái", "COUNT", {
+        ...DEFAULT_SAMPLE_POLICY,
+        sampleCountUnits: 0,
+      }),
+    { statusCode: 409 },
+  );
+});
+
+void test("TC6: chỉ cảnh báo mức mẫu đếm thấp hơn 1", () => {
   assert.deepEqual(
-    samplePolicyWarnings({ sampleGrams: "100", sampleMilliliters: "150" }),
+    samplePolicyWarnings({ ...DEFAULT_SAMPLE_POLICY, sampleCountUnits: "0.5" }),
+    ["Thấp hơn 1 đơn vị (nguyên một quả/hộp/cái)"],
+  );
+  assert.deepEqual(
+    samplePolicyWarnings({ ...DEFAULT_SAMPLE_POLICY, sampleCountUnits: "1" }),
     [],
   );
 });
@@ -44,27 +88,40 @@ void test("làm tròn lên 3 chữ số thập phân (D12)", () => {
 });
 
 void test("tỉ lệ mẫu: món chỉ g/ml dùng r = M / S (D9)", () => {
-  const result = sampleRatio("300", "150", [
-    { requiredQuantity: "200", unit: "ml" },
-    { requiredQuantity: "50", unit: "g" },
-  ]);
+  const result = sampleRatio(
+    "300",
+    "150",
+    [
+      { requiredQuantity: "200", unit: "ml" },
+      { requiredQuantity: "50", unit: "g" },
+    ],
+    "VOLUME",
+  );
   assert.equal(str(result.ratio), "0.5");
   assert.equal(str(result.sampleQuantity), "150");
   assert.equal(result.roundedUp, false);
 });
 
 void test("tỉ lệ mẫu: đơn vị đếm làm tròn lên, cả món tăng tỉ lệ thuận (D10, N1, N4)", () => {
-  const milk = sampleRatio("180", "150", [
-    { requiredQuantity: "1", unit: "hộp" },
-  ]);
+  const milk = sampleRatio(
+    "180",
+    "150",
+    [{ requiredQuantity: "1", unit: "hộp" }],
+    "VOLUME",
+  );
   assert.equal(str(milk.ratio), "1");
   assert.equal(str(milk.sampleQuantity), "180");
   assert.equal(milk.roundedUp, true);
 
-  const egg = sampleRatio("120", "100", [
-    { requiredQuantity: "2", unit: "quả" },
-    { requiredQuantity: "10", unit: "g" },
-  ]);
+  const egg = sampleRatio(
+    "120",
+    "100",
+    [
+      { requiredQuantity: "2", unit: "quả" },
+      { requiredQuantity: "10", unit: "g" },
+    ],
+    "MASS",
+  );
   assert.equal(str(egg.ratio), "1");
   assert.equal(str(egg.sampleQuantity), "120");
   const lines = sampleLines(
@@ -87,6 +144,7 @@ void test("tỉ lệ mẫu: đơn vị đếm làm tròn lên, cả món tăng t
       },
     ],
     egg.ratio,
+    "MASS",
   );
   assert.deepEqual(
     lines.map((line) => [line.ingredientEntryId, str(line.net)]),
@@ -95,6 +153,37 @@ void test("tỉ lệ mẫu: đơn vị đếm làm tròn lên, cả món tăng t
       ["oil", "10"],
     ],
   );
+});
+
+void test("TC5: mốc 2 cái, mẫu 1 cái giữ tỉ lệ 0.5 và dòng đếm lẻ", () => {
+  const recipe = [
+    {
+      ingredientEntryId: "bread",
+      ingredientRole: "MAIN",
+      requiredQuantity: "1",
+      unit: "cái",
+      handlingType: "DIRECT_USE",
+      wasteRate: 0,
+    },
+  ];
+  const result = sampleRatio("2", "1", recipe, "COUNT");
+  assert.equal(str(result.ratio), "0.5");
+  assert.equal(str(result.sampleQuantity), "1");
+  assert.equal(result.roundedUp, false);
+  assert.equal(str(sampleLines(recipe, result.ratio, "COUNT")[0].net), "0.5");
+  assert.equal(str(sampleLines(recipe, result.ratio, "MASS")[0].net), "1");
+
+  const recurring = sampleRatio("3", "1", recipe, "COUNT");
+  assert.equal(str(recurring.ratio), "0.333333334");
+  assert.equal(str(recurring.sampleQuantity), "1");
+  assert.equal(recurring.roundedUp, false);
+});
+
+void test("TC5: mốc 4 cái giữ lượng mẫu lẻ 2.5 cái", () => {
+  const result = sampleRatio("4", "2.5", [], "COUNT");
+  assert.equal(str(result.ratio), "0.625");
+  assert.equal(str(result.sampleQuantity), "2.5");
+  assert.equal(result.roundedUp, false);
 });
 
 void test("lượng sống cho mẫu: nguyên liệu chính có hao hụt, gia vị luôn hao hụt 0 (D11, N2)", () => {
@@ -118,6 +207,7 @@ void test("lượng sống cho mẫu: nguyên liệu chính có hao hụt, gia v
       },
     ],
     "0.5",
+    "MASS",
   );
   assert.equal(str(lines[0].net), "60");
   assert.equal(str(lines[0].gross), "75");
@@ -138,6 +228,7 @@ const chickenLines = (requiredInStandard: string, ratio: string) =>
       },
     ],
     ratio,
+    "MASS",
   );
 
 void test("pha B: ví dụ 7.4 — một lô gà cho 3 mẻ, tổng lấy thêm 0,175 kg (D3)", () => {
@@ -245,6 +336,7 @@ void test("pha B: lô đồ khô còn chỗ thì giữ từ kho, không lấy th
       },
     ],
     "1",
+    "MASS",
   );
   const used = [{ ingredientEntryId: "rice", ingredientLotId: "DRY" }];
   const enough = assignSampleLots(
@@ -382,6 +474,7 @@ void test("gia vị dùng chung: cộng phần mẫu theo bữa, mỗi mẻ làm
         },
       ],
       ratio,
+      "MASS",
     );
   const totals = seasoningSampleNeeds(
     [{ lines: salt("0.5") }, { lines: salt("0.5") }, { lines: salt("0.5") }],

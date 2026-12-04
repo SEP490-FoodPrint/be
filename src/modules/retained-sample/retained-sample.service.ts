@@ -1,5 +1,5 @@
 ﻿import { portionsOrNull } from "../../utils/portions";
-import type { PrismaClient } from "../../generated/prisma/client";
+import { Prisma, type PrismaClient } from "../../generated/prisma/client";
 import type { AuthPrincipal } from "../../types/auth";
 import { queueAllocationDraft } from "../meal-allocation/material-allocation-runtime";
 import { recordPhotoUrl, type RecordPhoto } from "../../utils/record-photo";
@@ -16,6 +16,10 @@ import {
 import { HttpError } from "../../utils/http-error";
 import { isSampleSealed, sealedError } from "../blockchain-proof/sealed-record";
 import { listScopes } from "../../utils/resource-access";
+import { DEFAULT_SAMPLE_POLICY } from "../kitchen/sample-planner";
+import { resolveMeasurementUnit } from "../measurement-unit/measurement-unit.service";
+import { organizationRepository } from "../organization/organization.repository";
+import { minimumSampleQuantityError } from "./retained-sample.validation";
 import type {
   FoodSampleInput,
   SampleDisposalInput,
@@ -120,21 +124,45 @@ export function createRetainedSampleService(
           const dish = batch.dishes.find((d) => d.dishId === dishId);
           if (!dish)
             throw new HttpError(400, "Cần chọn đúng món trong mẻ để lưu mẫu");
-          const hasPlannedSample =
-            dish.sampleQuantity !== null &&
-            dish.sampleQuantity !== undefined &&
-            dish.sampleUnit !== null &&
-            dish.sampleUnit !== undefined;
-          if (hasPlannedSample) {
+          let quantity: string;
+          let sampleUnit: string;
+          if (dish.sampleQuantity != null && dish.sampleUnit != null) {
             if (input.quantity !== undefined || input.unit !== undefined)
               throw new HttpError(400, "Lượng mẫu đã được định sẵn.");
-          } else if (input.quantity === undefined || input.unit === undefined) {
-            throw new HttpError(400, "Vui lòng nhập lượng mẫu và đơn vị");
+            quantity = dish.sampleQuantity.toString();
+            sampleUnit = dish.sampleUnit;
+          } else {
+            if (input.quantity === undefined || input.unit === undefined)
+              throw new HttpError(400, "Vui lòng nhập lượng mẫu và đơn vị");
+            quantity = input.quantity;
+            const { symbol, group } = await resolveMeasurementUnit(
+              tx,
+              input.unit,
+            );
+            sampleUnit = symbol;
+            if (symbol === "g" || symbol === "ml") {
+              const message = minimumSampleQuantityError(quantity, symbol);
+              if (message) throw new HttpError(400, message);
+            } else if (group === "COUNT") {
+              const policy = await organizationRepository.findSamplePolicy(
+                schoolId,
+                tx,
+              );
+              const minimum =
+                policy?.sampleCountUnits.toString() ??
+                DEFAULT_SAMPLE_POLICY.sampleCountUnits;
+              if (new Prisma.Decimal(quantity).lt(minimum))
+                throw new HttpError(
+                  400,
+                  `Mẫu theo đơn vị đếm tối thiểu ${minimum} ${symbol} theo cấu hình lưu mẫu của trường`,
+                );
+            } else {
+              throw new HttpError(
+                400,
+                "Đơn vị mẫu lưu phải là g, ml hoặc đơn vị đếm (quả, hộp, cái…)",
+              );
+            }
           }
-          const quantity = hasPlannedSample
-            ? dish.sampleQuantity!.toString()
-            : input.quantity!;
-          const sampleUnit = hasPlannedSample ? dish.sampleUnit! : input.unit!;
           const unit = await repository.lockStorageUnit(
             tx,
             input.storageUnitId,

@@ -3,20 +3,12 @@ import { Prisma } from "../generated/prisma/client";
 const Decimal = Prisma.Decimal;
 type DecimalInput = Prisma.Decimal | string | number;
 
-/** Đơn vị được phép cho mốc chuẩn của món. */
-export const DISH_STANDARD_UNITS = ["g", "ml"] as const;
-export type DishStandardUnit = (typeof DISH_STANDARD_UNITS)[number];
-
-/**
- * Đơn vị khối lượng/thể tích: dòng công thức dùng các đơn vị này được nhân theo tỉ lệ khẩu phần.
- * Đơn vị đếm (quả, hộp, cái, phần, miếng, suất, chai…) giữ nguyên số lượng đã khai báo cho mọi khối.
- */
 const SCALED_UNITS = new Set(["g", "mg", "kg", "ml", "l", "lít", "lit"]);
 
 const normalizeUnit = (unit: string) =>
   unit.normalize("NFC").trim().toLowerCase();
 
-/** Dòng công thức có được nhân theo tỉ lệ khẩu phần hay không (FR-003). */
+/** Nhận diện các đơn vị khối lượng/thể tích dùng trong tính mẫu và lập mẻ. */
 export function isScaledUnit(unit: string) {
   return SCALED_UNITS.has(normalizeUnit(unit));
 }
@@ -24,15 +16,16 @@ export function isScaledUnit(unit: string) {
 /**
  * Kiểm tra mốc chuẩn so với công thức (FR-004). Không quy đổi đơn vị.
  * S = tổng `requiredQuantity` của mọi dòng (nguyên liệu chính và gia vị) có đơn vị trùng mốc chuẩn.
- * - Mọi dòng cùng đơn vị: mốc chuẩn ≥ S.
- * - Có dòng cùng đơn vị và có dòng khác đơn vị: mốc chuẩn > S.
  * - Không dòng nào cùng đơn vị: mốc chuẩn > 0.
+ * - Mốc dùng đơn vị đếm và có dòng cùng đơn vị: mốc chuẩn = S.
+ * - Mốc thuộc nhóm khác: mốc chuẩn ≥ S nếu mọi dòng cùng đơn vị, > S nếu có dòng khác đơn vị.
  * Trả về thông báo lỗi, hoặc null nếu hợp lệ.
  */
 export function standardQuantityIssue(
   lines: readonly { requiredQuantity: DecimalInput; unit: string }[],
   standardQuantity: DecimalInput,
   standardUnit: string,
+  standardGroup?: "MASS" | "VOLUME" | "COUNT" | "OTHER",
 ): string | null {
   const standard = new Decimal(standardQuantity);
   if (!standard.isFinite() || !standard.gt(0))
@@ -44,6 +37,11 @@ export function standardQuantityIssue(
     (sum, line) => sum.add(new Decimal(line.requiredQuantity)),
     new Decimal(0),
   );
+  if (standardGroup === "COUNT") {
+    return standard.eq(total)
+      ? null
+      : `Mốc chuẩn phải bằng ${total.toString()} ${unit} (tổng nguyên liệu và gia vị cùng đơn vị)`;
+  }
   const strict = same.length !== lines.length;
   if (strict ? standard.gt(total) : standard.gte(total)) return null;
   return strict
@@ -84,7 +82,7 @@ export function scaleDishQuantity(
 
 /**
  * Tính định lượng 1 suất cho từng dòng công thức mốc chuẩn.
- * Dòng khối lượng/thể tích nhân theo tỉ lệ; dòng đơn vị đếm giữ nguyên.
+ * Nhân tỉ lệ khẩu phần cho tất cả các đơn vị.
  * `portionQuantity` null/undefined nghĩa là dùng đúng mốc chuẩn (tỉ lệ 1, thực đơn toàn trường).
  * `exact`: không làm tròn định lượng 1 suất (người gọi tự làm tròn ở tổng).
  */
@@ -100,9 +98,7 @@ export function scaleDishLines<
   const scale = exact ? exactDishQuantity : scaleDishQuantity;
   return lines.map((line) => ({
     ...line,
-    requiredQuantity: isScaledUnit(line.unit)
-      ? scale(line.requiredQuantity, portion, standardQuantity)
-      : new Decimal(line.requiredQuantity),
+    requiredQuantity: scale(line.requiredQuantity, portion, standardQuantity),
   }));
 }
 

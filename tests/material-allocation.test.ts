@@ -177,6 +177,47 @@ const lot = (ingredientId: string, quantity: string, unit: string, n = 1) => ({
   unit,
 });
 
+void test("TC8: milk boxes cover each class with fractional portions within each batch's stock", () => {
+  const lines = [
+    { ingredientId: "milk", quantityPerPortion: "1", unit: "hộp" },
+  ];
+  const demands = [
+    roundedDemand("c1", 3, lines),
+    roundedDemand("c2", 4, lines),
+  ];
+  for (const item of demands) item.recipes.push({ batchId: "b2", lines });
+  const sources = [
+    lot("milk", "2.5", "hộp"),
+    { ...lot("milk", "4.5", "hộp", 2), batchId: "b2" },
+  ];
+  const plan = planMaterialAllocation(demands, sources);
+  for (const item of demands) {
+    const allocated = plan.entries
+      .filter((entry) => entry.demandId === item.id)
+      .reduce(
+        (sum, entry) => sum.add(entry.allocatedPortions),
+        new Prisma.Decimal(0),
+      );
+    assert.ok(allocated.eq(item.portions));
+  }
+  assert.ok(
+    plan.entries.some(
+      (entry) => !new Prisma.Decimal(entry.allocatedPortions).isInteger(),
+    ),
+  );
+  for (const source of sources) {
+    const supplied = plan.entries
+      .filter((entry) => entry.batchId === source.batchId)
+      .flatMap((entry) => entry.materials)
+      .reduce((sum, material) => {
+        assert.equal(material.ingredientLotId, source.ingredientLotId);
+        assert.equal(material.unit, "hộp");
+        return sum.add(material.quantity);
+      }, new Prisma.Decimal(0));
+    assert.ok(supplied.gt(0) && supplied.lte(source.quantity));
+  }
+});
+
 void test("lot quantities rounded to the gram still allocate every class", () => {
   // 18/12 bữa xế: thịt lưu 4.798 kg nhưng định lượng 8,333 g × 398 suất cần 3.316,534 g.
   const lines = [
