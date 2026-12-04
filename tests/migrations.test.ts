@@ -1360,8 +1360,25 @@ void test("versioned migrations on a fresh disposable local PostgreSQL database"
         "SELECT count(*)::int AS count,bool_and(c.convalidated) AS validated FROM pg_constraint c JOIN pg_class t ON t.oid=c.conrelid JOIN pg_namespace n ON n.oid=t.relnamespace WHERE n.nspname='foodprint' AND t.relname=ANY($1::text[]) AND c.contype='f'",
         [tables],
       );
-      assert.equal(foreignKeys.rows[0].count, 8);
+      // 8 ownership FKs + 2 school_meal_id FKs added by 20261220000100_school_meals (TASK-19).
+      assert.equal(foreignKeys.rows[0].count, 10);
       assert.equal(foreignKeys.rows[0].validated, true);
+      const schoolMealKeys = await db.query<{ conname: string }>(
+        "SELECT conname FROM pg_constraint WHERE contype='f' AND conname=ANY($1::text[]) ORDER BY conname",
+        [
+          [
+            "menu_meal_portion_group_dishes_school_meal_id_fkey",
+            "menu_meal_portion_groups_school_meal_id_fkey",
+          ],
+        ],
+      );
+      assert.deepEqual(
+        schoolMealKeys.rows.map((row) => row.conname),
+        [
+          "menu_meal_portion_group_dishes_school_meal_id_fkey",
+          "menu_meal_portion_groups_school_meal_id_fkey",
+        ],
+      );
       const index = await db.query<{ indexdef: string }>(
         "SELECT indexdef FROM pg_indexes WHERE schemaname='foodprint' AND indexname='uq_menu_meal_default_group'",
       );
