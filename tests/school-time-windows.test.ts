@@ -15,6 +15,7 @@ import {
   DEFAULT_SCHOOL_REMINDER_ROLES,
   DELIVERY_RECEIPT_PROCESSES,
   SCHOOL_PROCESSES,
+  SCHOOL_WINDOW_PROCESSES,
 } from "../src/modules/school-time-window/school-process";
 import type { SchoolTimeWindowRepository } from "../src/modules/school-time-window/school-time-window.repository";
 import {
@@ -93,8 +94,6 @@ function validWindows() {
     { process: "MEAL_ATTENDANCE", time: "07:30" },
     { process: "SUPPLY_REQUEST_BATCH_2", time: null },
     { process: "DELIVERY_RECEIPT_BATCH_2", dayOfWeek: null, time: "09:00" },
-    { process: "LUNCH", time: "10:45" },
-    { process: "AFTERNOON_MEAL", time: "14:30" },
   ];
 }
 
@@ -106,7 +105,9 @@ const withWindow = (index: number, patch: Record<string, unknown>) =>
 void test("school-process constants match the Prisma enum and the role catalog", () => {
   assert.deepEqual(
     [...SCHOOL_PROCESSES].sort(),
-    Object.values(SchoolProcess).sort(),
+    Object.values(SchoolProcess)
+      .filter((process) => process !== "LUNCH" && process !== "AFTERNOON_MEAL")
+      .sort(),
   );
   const schoolRoles = new Set<string>(
     INITIAL_ROLES.filter((role) => role.type === "SCHOOL").map(
@@ -187,9 +188,11 @@ void test("time-window body: rejects Sunday 23:59, bad times and wrong day usage
     [{ windows: withWindow(0, { dayOfWeek: null }) }, "windows.0.dayOfWeek"],
     [{ windows: withWindow(0, { time: null }) }, "windows.0.dayOfWeek"],
     [{ windows: withWindow(1, { dayOfWeek: 2 }) }, "windows.1.dayOfWeek"],
-    [{ windows: withWindow(7, { time: "10:45" }) }, "windows.7.time"],
     // Trùng quy trình: báo ở lần xuất hiện sau.
-    [{ windows: withWindow(2, { process: "LUNCH" }) }, "windows.6.process"],
+    [
+      { windows: withWindow(2, { process: "SUPPLY_REQUEST_BATCH_2" }) },
+      "windows.4.process",
+    ],
     [{ windows: withWindow(2, { process: "BREAKFAST" }) }, "windows.2.process"],
     [{ windows: validWindows().slice(1) }, "windows"],
   ];
@@ -439,7 +442,7 @@ const settingsRow = {
   dryStockMinShelfDays: 30,
 };
 
-void test("time-window reads return all 8 processes for the session school only", async () => {
+void test("time-window reads return the six school-configured windows for the session school only", async () => {
   const seen: string[] = [];
   const repository = {
     findSchoolSettings: (_tx: unknown, id: string) => {
@@ -473,7 +476,7 @@ void test("time-window reads return all 8 processes for the session school only"
   ]);
   assert.deepEqual(
     result.windows.map((window) => window.process),
-    [...SCHOOL_PROCESSES],
+    [...SCHOOL_WINDOW_PROCESSES],
   );
   assert.deepEqual(result.windows[0], {
     process: "MENU_SUBMISSION",
@@ -483,7 +486,7 @@ void test("time-window reads return all 8 processes for the session school only"
   });
   assert.deepEqual(
     result.windows.map((window) => window.time),
-    ["16:00", null, null, "07:30", null, null, "10:45", null],
+    ["16:00", null, null, "07:30", null, null],
   );
   assert.equal(result.dryStockMinShelfDays, 30);
 
@@ -495,7 +498,7 @@ void test("time-window reads return all 8 processes for the session school only"
     await assert.rejects(service.getMine(principal), isHttp(403));
 });
 
-void test("TC19-26: time-window replace writes windows and both sources in one school transaction even for meals in use", async () => {
+void test("TC19-26: time-window replace writes windows and shelf life in one transaction without changing meal times", async () => {
   const { db, tx, transactions, meals, mealWrites } = fakeDatabase({
     [board.id]: board,
   });
@@ -525,10 +528,8 @@ void test("TC19-26: time-window replace writes windows and both sources in one s
   assert.deepEqual(transactions, [
     { isolationLevel: "Serializable", maxWait: 20000, timeout: 60000 },
   ]);
-  assert.deepEqual(mealWrites, [
-    { id: lunch.id, servingStart: time("10:45") },
-    { id: afternoon.id, servingStart: time("14:30") },
-  ]);
+  assert.deepEqual(mealWrites, []);
+  assert.deepEqual(meals, [lunch, afternoon]);
   assert.deepEqual(
     calls.map((call) => call.name),
     ["replaceWindows", "updateSchoolSettings", "listWindows"],
@@ -566,13 +567,9 @@ void test("TC19-26: time-window replace writes windows and both sources in one s
     },
   ]);
   assert.deepEqual(calls[1].args[2], {
-    lunchTime: new Date("1970-01-01T10:45:00.000Z"),
-    afternoonMealTime: new Date("1970-01-01T14:30:00.000Z"),
     dryStockMinShelfDays: 30,
   });
-  assert.equal(result.windows.length, 8);
-  assert.equal(result.windows[6].time, "10:45");
-  assert.equal(result.windows[7].time, "14:30");
+  assert.equal(result.windows.length, 6);
   assert.equal(result.windows[0].time, null);
 
   // Có quyền nhưng không phải BGH, hoặc quyền bị thu hồi giữa chừng: 403, không ghi.
@@ -596,46 +593,33 @@ void test("TC19-26: time-window replace writes windows and both sources in one s
   assert.equal(calls.length, 0);
 });
 
-void test("TC19-26: time-window replace rejects invalid and overlapping default meal windows before writing", async () => {
-  const extra = {
-    ...lunch,
-    id: "third-id",
-    code: "MEAL_3",
-    name: "Bữa bổ sung",
-    servingStart: time("10:00"),
-    servingEnd: time("10:30"),
-  };
-  const { db, mealWrites } = fakeDatabase({ [board.id]: board }, [
-    lunch,
-    afternoon,
-    extra,
-  ]);
-  const service = createSchoolTimeWindowService(undefined, () =>
-    Promise.resolve(db),
-  );
-  for (const [start, message] of [
-    ["12:00", /Bữa trưa.*kết thúc/],
-    ["10:15", /Bữa trưa.*chồng.*Bữa bổ sung/],
-    ["09:59", /Bữa trưa.*Hạn nấu xong/],
-  ] as const) {
-    const windows = validWindows().map((window) =>
-      window.process === "LUNCH" ? { ...window, time: start } : window,
+void test("TC19-26: time-window validation rejects all meal codes and reminder validation accepts MEAL", () => {
+  for (const process of ["LUNCH", "AFTERNOON_MEAL", "MEAL"]) {
+    const fields = fieldsOf(() =>
+      validateSchoolTimeWindows({
+        windows: withWindow(5, { process }),
+        dryStockMinShelfDays: 30,
+      }),
     );
-    await assert.rejects(
-      service.replaceMine(
-        validateSchoolTimeWindows({
-          windows,
-          dryStockMinShelfDays: 30,
-        }),
-        board,
-      ),
-      { statusCode: 400, message },
+    assert.equal(fields[0].field, "windows.5.process");
+  }
+  const body = {
+    reminders: [{ minutesBefore: 15, isActive: true }],
+    roleCodes: ["SCHOOL_KITCHEN_STAFF"],
+  };
+  for (const process of ["LUNCH", "AFTERNOON_MEAL"]) {
+    assert.equal(
+      fieldsOf(() => validateProcessReminder({ ...body, process }))[0].field,
+      "process",
     );
   }
-  assert.deepEqual(mealWrites, []);
+  assert.equal(
+    validateProcessReminder({ ...body, process: "MEAL" }).process,
+    "MEAL",
+  );
 });
 
-void test("process reminders list all 8 processes with defaults and replace one process for System Admin", async () => {
+void test("process reminders list seven processes with defaults and replace MEAL for System Admin", async () => {
   const replaced: unknown[][] = [];
   let schoolRoleCodes = ["HOMEROOM_TEACHER", "SCHOOL_MANAGEMENT_BOARD"];
   const repository = {
@@ -693,22 +677,23 @@ void test("process reminders list all 8 processes with defaults and replace one 
   assert.deepEqual(result.processes[0].defaultRoleCodes, [
     "SCHOOL_NUTRITION_OFFICER",
   ]);
-  assert.deepEqual(result.processes[6].defaultRoleCodes, [
-    "SCHOOL_KITCHEN_STAFF",
-  ]);
+  assert.deepEqual(result.processes[6], {
+    process: "MEAL",
+    label: "Bữa ăn",
+    rolesConfigurable: true,
+    reminders: [],
+    roleCodes: [],
+    defaultRoleCodes: ["SCHOOL_KITCHEN_STAFF"],
+  });
 
   const input = validateProcessReminder({
-    process: "MEAL_ATTENDANCE",
+    process: "MEAL",
     reminders: [{ minutesBefore: 15, isActive: true }],
     roleCodes: ["HOMEROOM_TEACHER"],
   });
   await service.replaceReminders(input, admin);
   assert.deepEqual(replaced, [
-    [
-      "MEAL_ATTENDANCE",
-      [{ minutesBefore: 15, isActive: true }],
-      ["HOMEROOM_TEACHER"],
-    ],
+    ["MEAL", [{ minutesBefore: 15, isActive: true }], ["HOMEROOM_TEACHER"]],
   ]);
 
   // Vai trò không thuộc nhóm trường: 400 theo field, không ghi.

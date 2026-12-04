@@ -2,19 +2,25 @@
 // File thuần: không truy cập DB, dùng được cho API cấu hình và các job cảnh báo.
 import { ROLES } from "../../constants/roles";
 
-/** Tám quy trình theo đúng thứ tự trong ngày; trùng giá trị enum `school_process`. */
-export const SCHOOL_PROCESSES = [
+/** Các quy trình có mốc do trường cấu hình. */
+export const SCHOOL_WINDOW_PROCESSES = [
   "MENU_SUBMISSION",
   "SUPPLY_REQUEST_BATCH_1",
   "DELIVERY_RECEIPT_BATCH_1",
   "MEAL_ATTENDANCE",
   "SUPPLY_REQUEST_BATCH_2",
   "DELIVERY_RECEIPT_BATCH_2",
-  "LUNCH",
-  "AFTERNOON_MEAL",
+] as const;
+
+/** Giờ bữa ăn lấy từ school_meals. */
+export const MEAL_TIME_PROCESSES = ["MEAL"] as const;
+export const SCHOOL_PROCESSES = [
+  ...SCHOOL_WINDOW_PROCESSES,
+  ...MEAL_TIME_PROCESSES,
 ] as const;
 
 export type SchoolProcessCode = (typeof SCHOOL_PROCESSES)[number];
+export type SchoolWindowProcessCode = (typeof SCHOOL_WINDOW_PROCESSES)[number];
 
 export const SCHOOL_PROCESS_LABELS: Readonly<
   Record<SchoolProcessCode, string>
@@ -25,19 +31,12 @@ export const SCHOOL_PROCESS_LABELS: Readonly<
   MEAL_ATTENDANCE: "Điểm danh",
   SUPPLY_REQUEST_BATCH_2: "Tạo yêu cầu nhập hàng đợt 2",
   DELIVERY_RECEIPT_BATCH_2: "Nhận đơn hàng đợt 2",
-  LUNCH: "Ăn trưa",
-  AFTERNOON_MEAL: "Ăn bữa xế",
+  MEAL: "Bữa ăn",
 };
 
 /** Quy trình có mốc theo thứ trong tuần (thuộc tuần liền trước tuần áp dụng); các quy trình khác là mốc hằng ngày. */
 export const WEEKLY_SCHOOL_PROCESS =
   "MENU_SUBMISSION" satisfies SchoolProcessCode;
-
-/** Giờ ăn lấy từ school_meals, đồng bộ sang School để nhắc việc trong Đợt 1. */
-export const MEAL_TIME_PROCESSES = [
-  "LUNCH",
-  "AFTERNOON_MEAL",
-] as const satisfies readonly SchoolProcessCode[];
 
 /** Hai quy trình nhận hàng: người nhận cảnh báo là nhà cung cấp, cố định trong code. */
 export const DELIVERY_RECEIPT_PROCESSES = [
@@ -75,8 +74,7 @@ export const DEFAULT_SCHOOL_REMINDER_ROLES: Readonly<
   SUPPLY_REQUEST_BATCH_1: [ROLES.INGREDIENT_MANAGEMENT],
   MEAL_ATTENDANCE: [ROLES.HOMEROOM_TEACHER],
   SUPPLY_REQUEST_BATCH_2: [ROLES.INGREDIENT_MANAGEMENT],
-  LUNCH: [ROLES.SCHOOL_KITCHEN_STAFF],
-  AFTERNOON_MEAL: [ROLES.SCHOOL_KITCHEN_STAFF],
+  MEAL: [ROLES.SCHOOL_KITCHEN_STAFF],
 };
 
 /** Tối đa số cảnh báo của một quy trình và khoảng `minutesBefore` hợp lệ (FR-004). */

@@ -36,6 +36,14 @@ export const schoolMealUpdateSchema = schoolMealCreateSchema.partial().extend({
 
 const schoolMealParamsSchema = z.strictObject({ id: requestUuidSchema });
 const emptyQuerySchema = z.strictObject({});
+const dateMessage = "Ngày phải hợp lệ và có định dạng YYYY-MM-DD";
+
+export const schoolMealOverdueQuerySchema = z.strictObject({
+  date: z.iso
+    .date({ error: dateMessage })
+    .refine((value) => !value.startsWith("0000-"), { error: dateMessage })
+    .optional(),
+});
 
 export const validateSchoolMealCreate = (body: unknown) =>
   parseRequest(schoolMealCreateSchema, body);
@@ -45,3 +53,5 @@ export const validateSchoolMealParams = (params: unknown) =>
   parseRequest(schoolMealParamsSchema, params);
 export const validateSchoolMealQuery = (query: unknown) =>
   parseRequest(emptyQuerySchema, query);
+export const validateSchoolMealOverdueQuery = (query: unknown) =>
+  parseRequest(schoolMealOverdueQuerySchema, query);

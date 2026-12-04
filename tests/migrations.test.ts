@@ -844,6 +844,7 @@ void test("versioned migrations on a fresh disposable local PostgreSQL database"
         "DELIVERY_RECEIPT_BATCH_2",
         "LUNCH",
         "AFTERNOON_MEAL",
+        "MEAL",
       ]);
       // Expand-only: trường cũ chưa cấu hình ngưỡng hạn dùng; migration không seed cấu hình cảnh báo.
       assert.equal(
@@ -1004,7 +1005,7 @@ void test("versioned migrations on a fresh disposable local PostgreSQL database"
           );
         await rejects(
           insertRole,
-          ["LUNCH", "STW_MISSING_ROLE"],
+          ["MEAL", "STW_MISSING_ROLE"],
           "23503",
           "process_reminder_roles_role_code_fkey",
         );
@@ -1062,6 +1063,155 @@ void test("versioned migrations on a fresh disposable local PostgreSQL database"
           );
       } finally {
         await db.query("ROLLBACK");
+      }
+    },
+  );
+
+  await context.test(
+    "meal reminders merge legacy rules and roles and deduplicate by meal including NULL",
+    async () => {
+      const reminderMigration = "20261223000200_meal_reminders";
+      const name = `foodprint_migration_test_meal_${randomUUID().replaceAll("-", "")}`;
+      await db.query(`CREATE DATABASE "${name}"`);
+      recordLocalTestDatabase(name);
+      const target = new URL(url);
+      target.pathname = `/${name}`;
+      const client = new Client({ connectionString: target.toString() });
+      const apply = async (migration: string) =>
+        client.query(
+          await readFile(
+            path.join(root, "prisma/migrations", migration, "migration.sql"),
+            "utf8",
+          ),
+        );
+      try {
+        await client.connect();
+        await client.query(
+          "CREATE SCHEMA IF NOT EXISTS foodprint; SET search_path = foodprint, public;",
+        );
+        for (const migration of migrationNames.filter(
+          (value) => value < reminderMigration,
+        ))
+          await apply(migration);
+
+        const school = (
+          await client.query<{ id: string }>(
+            "INSERT INTO foodprint.schools(name) VALUES ('Meal reminder migration school') RETURNING id",
+          )
+        ).rows[0].id;
+        await client.query(
+          `INSERT INTO foodprint.roles(code,name,type)
+           VALUES ('STW_MEAL_ROLE','Meal reminder role','SCHOOL'),
+                  ('SCHOOL_KITCHEN_STAFF','Kitchen staff','SCHOOL')
+           ON CONFLICT (code) DO NOTHING`,
+        );
+        await client.query(
+          `INSERT INTO foodprint.process_reminder_rules(process,minutes_before,is_active)
+           VALUES ('LUNCH',30,false),('AFTERNOON_MEAL',30,true),('AFTERNOON_MEAL',60,false);
+           INSERT INTO foodprint.process_reminder_roles(process,role_code)
+           VALUES ('LUNCH','STW_MEAL_ROLE');`,
+        );
+        await client.query(
+          `INSERT INTO foodprint.process_reminder_dispatches(school_id,process,occurrence_date,minutes_before)
+           VALUES ($1,'LUNCH','2026-12-01',30),($1,'MEAL_ATTENDANCE','2026-12-01',30)`,
+          [school],
+        );
+
+        await apply(reminderMigration);
+
+        assert.deepEqual(
+          (
+            await client.query(
+              "SELECT process,minutes_before,is_active FROM foodprint.process_reminder_rules ORDER BY process,minutes_before",
+            )
+          ).rows,
+          [
+            { process: "MEAL", minutes_before: 30, is_active: true },
+            { process: "MEAL", minutes_before: 60, is_active: false },
+          ],
+        );
+        assert.deepEqual(
+          (
+            await client.query(
+              "SELECT process,role_code FROM foodprint.process_reminder_roles ORDER BY process,role_code",
+            )
+          ).rows,
+          [
+            { process: "MEAL", role_code: "SCHOOL_KITCHEN_STAFF" },
+            { process: "MEAL", role_code: "STW_MEAL_ROLE" },
+          ],
+        );
+        assert.deepEqual(
+          (
+            await client.query(
+              "SELECT process,school_meal_id FROM foodprint.process_reminder_dispatches WHERE process = 'LUNCH'",
+            )
+          ).rows,
+          [{ process: "LUNCH", school_meal_id: null }],
+        );
+        await assert.rejects(
+          client.query(
+            "INSERT INTO foodprint.process_reminder_rules(process,minutes_before) VALUES ('LUNCH',15)",
+          ),
+          (error: unknown) =>
+            sqlState(
+              error,
+              "23514",
+              "process_reminder_rules_legacy_meal_check",
+            ),
+        );
+
+        const meals = (
+          await client.query<{ id: string }>(
+            "SELECT id FROM foodprint.school_meals WHERE school_id = $1 ORDER BY sort_order",
+            [school],
+          )
+        ).rows;
+        assert.equal(meals.length, 2);
+        const insertDispatch =
+          "INSERT INTO foodprint.process_reminder_dispatches(school_id,process,school_meal_id,occurrence_date,minutes_before) VALUES ($1,$2,$3,'2026-12-01',30)";
+        for (const meal of meals)
+          await client.query(insertDispatch, [school, "MEAL", meal.id]);
+        for (const [process, mealId] of [
+          ["MEAL", meals[0].id],
+          ["MEAL_ATTENDANCE", null],
+        ]) {
+          await assert.rejects(
+            client.query(insertDispatch, [school, process, mealId]),
+            (error: unknown) =>
+              sqlState(
+                error,
+                "23505",
+                "uq_process_reminder_dispatches_occurrence",
+              ),
+          );
+        }
+        for (const [process, mealId] of [
+          ["MEAL", null],
+          ["MEAL_ATTENDANCE", meals[0].id],
+        ]) {
+          await assert.rejects(
+            client.query(insertDispatch, [school, process, mealId]),
+            (error: unknown) =>
+              sqlState(
+                error,
+                "23514",
+                "process_reminder_dispatches_school_meal_check",
+              ),
+          );
+        }
+        await assert.rejects(
+          client.query(insertDispatch, [school, "MEAL", randomUUID()]),
+          (error: unknown) =>
+            sqlState(
+              error,
+              "23503",
+              "process_reminder_dispatches_school_meal_id_fkey",
+            ),
+        );
+      } finally {
+        await client.end();
+        await db.query(`DROP DATABASE "${name}"`);
       }
     },
   );

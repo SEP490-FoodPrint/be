@@ -7,6 +7,11 @@ import {
 } from "./material-allocation-history";
 import { Prisma } from "../../generated/prisma/client";
 import { createHash } from "node:crypto";
+import {
+  hasBatchSamples,
+  isMealDistributed,
+  isServedAllocation,
+} from "./meal-distribution-status";
 import { ROLES } from "../../constants/roles";
 import {
   assertPermission,
@@ -343,7 +348,7 @@ export function projectAllocationDay(
   day.mealDistribution = selectedCodes.map((type) => {
     const demands = demandsByMeal.get(type) ?? [];
     const mealName = names.get(type) ?? null;
-    if (demands.length > 0 && demands.every(isServedAllocation)) {
+    if (isMealDistributed(demands)) {
       const timestamps = demands.flatMap((row) => {
         const timestamp = row.MealAllocation?.distributedAt;
         return timestamp ? [timestamp.toISOString()] : [];
@@ -385,11 +390,6 @@ export function projectAllocationDay(
     };
   });
   return day;
-}
-
-function isServedAllocation(demand: AllocationDay["demands"][number]) {
-  const status = demand.MealAllocation?.status;
-  return status === "DISTRIBUTED" || status === "FINALIZED";
 }
 
 function allocationDataForMeal(
@@ -448,9 +448,7 @@ function projectAllocationView(
       plannedPortions: batch.plannedPortions,
       note: batch.note,
       status: batch.status,
-      hasSample:
-        batch.dishes.length > 0 &&
-        batch.dishes.every((dish) => dish.retainedFoodSamples.length > 0),
+      hasSample: hasBatchSamples(batch.dishes),
       entries: [],
     }),
   );

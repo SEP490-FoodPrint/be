@@ -7,6 +7,7 @@ import {
   MIN_DRY_STOCK_MIN_SHELF_DAYS,
   MIN_REMINDER_MINUTES_BEFORE,
   SCHOOL_PROCESSES,
+  SCHOOL_WINDOW_PROCESSES,
   WEEKLY_SCHOOL_PROCESS,
   isDeliveryReceiptProcess,
 } from "./school-process";
@@ -39,15 +40,17 @@ export const schoolTimeWindowsBodySchema = z
     windows: z
       .array(
         z.strictObject({
-          process: processSchema,
+          process: z.enum(SCHOOL_WINDOW_PROCESSES, {
+            error: "Quy trình không hợp lệ",
+          }),
           dayOfWeek: dayOfWeekSchema.nullable().optional(),
           time: timeSchema.nullable(),
         }),
         { error: "Danh sách mốc thời gian phải là một mảng" },
       )
       .length(
-        SCHOOL_PROCESSES.length,
-        `Phải gửi đủ ${SCHOOL_PROCESSES.length} quy trình`,
+        SCHOOL_WINDOW_PROCESSES.length,
+        `Phải gửi đủ ${SCHOOL_WINDOW_PROCESSES.length} quy trình`,
       ),
     dryStockMinShelfDays: z
       .number({ error: shelfDaysMessage })
@@ -58,7 +61,6 @@ export const schoolTimeWindowsBodySchema = z
   })
   .superRefine((value, context) => {
     const seen = new Set<string>();
-    const timeOf = new Map<string, { index: number; time: string | null }>();
     value.windows.forEach((item, index) => {
       if (seen.has(item.process))
         context.addIssue({
@@ -67,7 +69,6 @@ export const schoolTimeWindowsBodySchema = z
           message: "Mỗi quy trình chỉ được khai báo một lần",
         });
       seen.add(item.process);
-      timeOf.set(item.process, { index, time: item.time });
       const dayOfWeek = item.dayOfWeek ?? null;
       if (item.process === WEEKLY_SCHOOL_PROCESS) {
         if ((dayOfWeek === null) !== (item.time === null))
@@ -92,14 +93,6 @@ export const schoolTimeWindowsBodySchema = z
         });
       }
     });
-    const lunch = timeOf.get("LUNCH");
-    const afternoon = timeOf.get("AFTERNOON_MEAL");
-    if (lunch?.time && afternoon?.time && lunch.time >= afternoon.time)
-      context.addIssue({
-        code: "custom",
-        path: ["windows", afternoon.index, "time"],
-        message: "Giờ ăn trưa phải trước giờ ăn bữa xế",
-      });
   });
 
 const minutesBeforeMessage = `Số phút trước mốc phải là số nguyên từ ${MIN_REMINDER_MINUTES_BEFORE} đến ${MAX_REMINDER_MINUTES_BEFORE}`;

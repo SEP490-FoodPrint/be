@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { Prisma, type PrismaClient } from "../src/generated/prisma/client";
 import { createKitchenLifecycle } from "../src/modules/kitchen/kitchen.service";
+import { parseMealTime } from "../src/utils/school-meal-code";
 import { testStaff } from "./helpers/authorization";
 
 const uuid = (suffix: number) =>
@@ -75,6 +76,7 @@ function fixture(action: Action, options: Scenario = {}) {
     batchGroupId: uuid(501),
     BatchGroup: { id: uuid(501), batchCode: "FP-BG-00001" },
     menuDayId,
+    serviceDate: date,
     mealType,
     schoolMeal: options.schoolMeal ?? { code: mealType },
     dishId,
@@ -193,12 +195,43 @@ function fixture(action: Action, options: Scenario = {}) {
     school: {
       findUnique: ({ where }: { where: { id: string } }) => {
         schoolLookups.push(where.id);
-        return Promise.resolve({
-          status: "ACTIVE",
-          lunchTime: options.noLunchCutoff
-            ? null
-            : new Date("1970-01-01T12:00:00Z"),
-        });
+        return Promise.resolve({ status: "ACTIVE" });
+      },
+    },
+    schoolMeal: {
+      findMany: ({ where }: { where: { schoolId: string } }) => {
+        assert.equal(where.schoolId, schoolId);
+        const lunch = {
+          code: "LUNCH",
+          name: "Bữa trưa",
+          sortOrder: 1,
+          servingStart: parseMealTime("11:00"),
+          servingEnd: options.noLunchCutoff ? null : parseMealTime("12:00"),
+          menuDayDishs: [{ dishId }],
+          dailyMealPortions: [
+            { totalPortions: 30, MealAllocation: { status: "DISTRIBUTED" } },
+          ],
+        };
+        return Promise.resolve([
+          lunch,
+          {
+            ...lunch,
+            code: "AFTERNOON",
+            name: "Bữa xế",
+            sortOrder: 2,
+            servingStart: parseMealTime("14:00"),
+            servingEnd: parseMealTime("15:00"),
+            menuDayDishs: [],
+          },
+          {
+            ...lunch,
+            code: "MEAL_3",
+            name: "Bữa bổ sung",
+            sortOrder: 3,
+            servingStart: parseMealTime("16:00"),
+            servingEnd: parseMealTime("17:00"),
+          },
+        ]);
       },
     },
     cookingBatch: {
@@ -484,7 +517,7 @@ const foreign = {
 };
 const conflict = (message: string) => ({ statusCode: 409, message });
 const lunchClosed = conflict(
-  "Đã qua giờ bữa trưa (12:00). Chỉ xử lý lô bữa xế.",
+  "Đã qua giờ kết thúc Bữa trưa (12:00). Không tạo/bắt đầu mẻ mới",
 );
 const changedPortions = conflict(
   "Chicken: số suất đã thay đổi (30 → 31). Kiểm tra lại mẻ.",
@@ -511,8 +544,8 @@ const confirmCases: ConfirmCase[] = [
     options: { mealType: "AFTERNOON", clock: "12:01:00" },
   },
   {
-    name: "accepts lunch at 12:00:59 in the final permitted minute",
-    options: { clock: "12:00:59" },
+    name: "accepts lunch exactly at serving_end",
+    options: { clock: "12:00:00" },
   },
   {
     name: "rejects lunch after the cutoff",
@@ -522,11 +555,12 @@ const confirmCases: ConfirmCase[] = [
   {
     name: "rejects an afternoon batch before its time window",
     options: { mealType: "AFTERNOON", clock: "11:45:00" },
-    reject: { error: conflict("Chưa tới khung giờ bữa xế (sau 12:00).") },
+    reject: { error: conflict("Bữa xế mở sau 12:00 (giờ kết thúc Bữa trưa)") },
   },
   {
-    name: "confirms an afternoon batch when the lunch cutoff is unset",
+    name: "blocks an afternoon batch when the previous meal has no serving_end",
     options: { mealType: "AFTERNOON", noLunchCutoff: true },
+    reject: { error: conflict("BGH cần cấu hình giờ phát của Bữa trưa trước") },
   },
   {
     name: "rejects an actor without confirmation permission",
@@ -744,11 +778,6 @@ const completeRejections: (Rejection & { name: string; options?: Scenario })[] =
       error: foreign,
     },
     {
-      name: "rejects lunch completion after the cutoff",
-      options: { clock: "12:15:00" },
-      error: lunchClosed,
-    },
-    {
       name: "rejects changed finalized portions",
       options: { portions: 31 },
       error: changedPortions,
@@ -801,6 +830,14 @@ void test("completeCookingBatch UTCID13 marks a lot depleted when its full balan
   checkCompletedStock(f, "0");
 });
 
+void test("TC4: complete records a started lunch batch after serving_end", async () => {
+  const f = fixture("complete", { clock: "12:15:00" });
+  const result = await f.service.complete(batchId, f.principal);
+  assert.equal(result.status, "COMPLETED");
+  assert.equal(result.inventoryDeducted, true);
+  checkCompletedStock(f);
+});
+
 void test("completeCookingBatch UTCID14 rolls back main stock when shared seasoning is short", async () => {
   const f = fixture("complete", { seasoningStock: "0.099" });
   const before = f.snapshot();
@@ -839,7 +876,7 @@ void test("completeCookingBatch UTCID15 rolls back and returns 503 when proof pr
   );
 });
 
-void test("TC19-22 | mẻ bữa mới đọc mã cấu hình và không bị chặn bởi giờ trưa", async () => {
+void test("TC19-22 | mẻ bữa mới đọc mã cấu hình và mở khi bữa trước đã giao và qua giờ", async () => {
   const f = fixture("confirm", {
     state: "CONFIRMED",
     notStarted: true,

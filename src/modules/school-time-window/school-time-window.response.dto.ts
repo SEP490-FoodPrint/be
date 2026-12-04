@@ -1,7 +1,10 @@
-import type { SchoolProcessCode } from "./school-process";
+import type {
+  SchoolProcessCode,
+  SchoolWindowProcessCode,
+} from "./school-process";
 
 export interface SchoolProcessWindowResponseDTO {
-  process: SchoolProcessCode;
+  process: SchoolWindowProcessCode;
   label: string;
   /** 1 = Thứ Hai … 7 = Chủ nhật; chỉ có với MENU_SUBMISSION đã cấu hình. */
   dayOfWeek: number | null;

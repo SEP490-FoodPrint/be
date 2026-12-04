@@ -10,7 +10,10 @@ import { vietnamToday } from "../../utils/date-time";
 import { HttpError } from "../../utils/http-error";
 import { withReadTransaction } from "../../utils/read-transaction";
 import { RequestValidationError } from "../../utils/request-validation";
-import { schoolMealReadScope } from "../../utils/resource-access";
+import {
+  schoolMealOverdueScope,
+  schoolMealReadScope,
+} from "../../utils/resource-access";
 import {
   formatMealTime,
   isLegacyMealCode,
@@ -25,9 +28,14 @@ import {
 } from "./school-meal.repository";
 import type {
   SchoolMealCreateRequestDTO,
+  SchoolMealOverdueQueryDTO,
   SchoolMealUpdateRequestDTO,
 } from "./school-meal.request.dto";
-import type { SchoolMealResponseDTO } from "./school-meal.response.dto";
+import type {
+  SchoolMealOverdueResponseDTO,
+  SchoolMealResponseDTO,
+} from "./school-meal.response.dto";
+import { mealStepStatuses } from "./meal-step-status";
 import { MAX_SCHOOL_MEAL_SORT_ORDER } from "./school-meal.validation";
 
 export const SCHOOL_MEAL_MANAGE_PERMISSION = "school_meal.manage";
@@ -158,6 +166,7 @@ export async function syncDefaultMealServingStarts(
 export function createSchoolMealService(
   repository: SchoolMealRepository = schoolMealRepository,
   connect: () => Promise<PrismaClient> = getPrisma,
+  now: () => Date = () => new Date(),
 ) {
   async function writeForSchool<T>(
     principal: AuthPrincipal,
@@ -196,6 +205,44 @@ export function createSchoolMealService(
   }
 
   return {
+    async overdue(
+      input: SchoolMealOverdueQueryDTO,
+      principal: AuthPrincipal,
+    ): Promise<SchoolMealOverdueResponseDTO[]> {
+      const scope = schoolMealOverdueScope(principal);
+      const timestamp = now();
+      const date = input.date ? new Date(input.date) : vietnamToday(timestamp);
+      return withReadTransaction(async (tx) => {
+        const schools = await repository.findMealProgress(tx, scope, date);
+        return schools.flatMap((school) =>
+          mealStepStatuses(school, date, timestamp).flatMap((meal) => {
+            const {
+              schoolMealId,
+              code,
+              name,
+              servingEnd,
+              currentStep,
+              overdue,
+            } = meal;
+            if (!overdue || servingEnd === null || currentStep === null)
+              return [];
+            const result = {
+              schoolMealId,
+              code,
+              name,
+              servingEnd,
+              currentStep,
+            };
+            if (scope.kind === "SCHOOL") return [result];
+            if (currentStep > 2) return [];
+            return [
+              { ...result, schoolId: school.id, schoolName: school.name },
+            ];
+          }),
+        );
+      }, connect);
+    },
+
     async list(principal: AuthPrincipal): Promise<SchoolMealResponseDTO[]> {
       const schoolId = schoolMealReadScope(principal);
       return withReadTransaction(async (tx) => {

@@ -1,4 +1,5 @@
 import { HttpError } from "./http-error";
+import { isoDateOnly } from "./date-time";
 
 export type MealCodeSource = {
   mealType?: string | null;
@@ -19,6 +20,14 @@ export function parseMealTime(value: string | null): Date | null {
 
 export function formatMealTime(value: Date | null): string | null {
   return value ? value.toISOString().slice(11, 16) : null;
+}
+
+export function hasPassedMealTime(
+  date: Date,
+  time: string,
+  now: Date,
+): boolean {
+  return now.getTime() > Date.parse(`${isoDateOnly(date)}T${time}:00+07:00`);
 }
 
 export type DefaultMealTimes = {

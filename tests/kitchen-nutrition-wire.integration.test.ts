@@ -311,6 +311,7 @@ void test("kitchen and nutrition wire contracts use real scoped PostgreSQL data"
           "cookingMode",
           "id",
           "lunchTime",
+          ...(url.includes("/kitchen/") ? ["meals"] : []),
           "name",
         ]);
         assert.equal(data.id, schoolA.id);

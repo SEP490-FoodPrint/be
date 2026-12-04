@@ -11,21 +11,15 @@ import { getPrisma } from "../../utils/database";
 import { HttpError } from "../../utils/http-error";
 import { withReadTransaction } from "../../utils/read-transaction";
 import { RequestValidationError } from "../../utils/request-validation";
-import {
-  defaultMealTimesOf,
-  formatMealTime,
-  parseMealTime,
-} from "../../utils/school-meal-code";
-import { syncDefaultMealServingStarts } from "../school-meal/school-meal.service";
+import { formatMealTime, parseMealTime } from "../../utils/school-meal-code";
 import {
   DELIVERY_RECEIPT_REMINDER_ROLES,
   SCHOOL_PROCESSES,
+  SCHOOL_WINDOW_PROCESSES,
   SCHOOL_PROCESS_LABELS,
   WEEKLY_SCHOOL_PROCESS,
   defaultSchoolReminderRoles,
   isDeliveryReceiptProcess,
-  isMealTimeProcess,
-  type SchoolProcessCode,
 } from "./school-process";
 import {
   schoolTimeWindowRepository,
@@ -83,20 +77,8 @@ function mapWindows(
   rows: readonly SchoolProcessWindowRow[],
 ): SchoolTimeWindowsResponseDTO {
   const byProcess = new Map(rows.map((row) => [row.process, row]));
-  const { lunchTime, afternoonMealTime } = defaultMealTimesOf(
-    school.schoolMeals,
-  );
   return {
-    windows: SCHOOL_PROCESSES.map((process) => {
-      if (isMealTimeProcess(process))
-        return {
-          process,
-          label: SCHOOL_PROCESS_LABELS[process],
-          dayOfWeek: null,
-          time: formatMealTime(
-            process === "LUNCH" ? lunchTime : afternoonMealTime,
-          ),
-        };
+    windows: SCHOOL_WINDOW_PROCESSES.map((process) => {
       const row = byProcess.get(process);
       return {
         process,
@@ -115,7 +97,7 @@ function windowWrites(
 ): SchoolProcessWindowWrite[] {
   return input.windows.flatMap((window) => {
     const timeOfDay = parseMealTime(window.time);
-    if (isMealTimeProcess(window.process) || !timeOfDay) return [];
+    if (!timeOfDay) return [];
     return [
       {
         process: window.process,
@@ -127,15 +109,6 @@ function windowWrites(
       },
     ];
   });
-}
-
-function inputTime(
-  input: SchoolTimeWindowsRequestDTO,
-  process: SchoolProcessCode,
-): Date | null {
-  return parseMealTime(
-    input.windows.find((window) => window.process === process)?.time ?? null,
-  );
 }
 
 function mapReminders(
@@ -184,7 +157,6 @@ export function createSchoolTimeWindowService(
       }, connect);
     },
 
-    // Ghi đè cấu hình và đồng bộ hai nguồn giờ bữa trong cùng transaction.
     async replaceMine(
       input: SchoolTimeWindowsRequestDTO,
       principal: AuthPrincipal,
@@ -196,11 +168,6 @@ export function createSchoolTimeWindowService(
         SCHOOL_TIME_WINDOWS_MANAGE_PERMISSION,
         async (tx, actor, schoolId) => {
           requireBoard(actor);
-          const times = {
-            lunchTime: inputTime(input, "LUNCH"),
-            afternoonMealTime: inputTime(input, "AFTERNOON_MEAL"),
-          };
-          await syncDefaultMealServingStarts(tx, schoolId, times);
           await repository.replaceWindows(
             tx,
             schoolId,
@@ -208,7 +175,6 @@ export function createSchoolTimeWindowService(
             windowWrites(input),
           );
           const school = await repository.updateSchoolSettings(tx, schoolId, {
-            ...times,
             dryStockMinShelfDays: input.dryStockMinShelfDays,
           });
           return mapWindows(school, await repository.listWindows(tx, schoolId));

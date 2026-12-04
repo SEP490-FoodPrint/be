@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { parseMealTime } from "../src/utils/school-meal-code";
 import { test } from "node:test";
 import { Prisma, type CookingMode } from "../src/generated/prisma/client";
 import {
@@ -139,6 +140,7 @@ function fixture(
   shared = false,
   proofs?: Parameters<typeof createKitchenLifecycle>[1],
   today?: string,
+  clock = "10:30",
 ) {
   type Lot = {
     id: string;
@@ -193,6 +195,7 @@ function fixture(
     BatchGroup: { id: string; batchCode: string };
     batchCode: string;
     menuDayId: string;
+    serviceDate: Date;
     dishId: string | null;
     mealType: "LUNCH" | null;
     schoolMeal: { code: string };
@@ -232,7 +235,16 @@ function fixture(
   }[] = [];
   const date = new Date("2026-11-11");
   const schoolMealId = "school-lunch";
-  const schoolMeals = [{ id: schoolMealId, code: "LUNCH" }];
+  const schoolMeals = [
+    {
+      id: schoolMealId,
+      code: "LUNCH",
+      name: "Bữa trưa",
+      sortOrder: 1,
+      servingStart: parseMealTime("11:00"),
+      servingEnd: parseMealTime("12:00"),
+    },
+  ];
   const tx = {
     $queryRaw: () => Promise.resolve().then(() => []),
     $queryRawUnsafe: () => Promise.resolve().then(() => []),
@@ -262,6 +274,18 @@ function fixture(
         })),
     },
     schoolAcademicYear: { findFirst: () => Promise.resolve(null) },
+    schoolMeal: {
+      findMany: () =>
+        Promise.resolve(
+          schoolMeals.map((meal) => ({
+            ...meal,
+            menuDayDishs: meal.code === "LUNCH" ? [{ dishId: "dish" }] : [],
+            dailyMealPortions: [
+              { totalPortions: 30, MealAllocation: { status: "DISTRIBUTED" } },
+            ],
+          })),
+        ),
+    },
     class: {
       findMany: (): Promise<{ id: string; name: string }[]> =>
         Promise.resolve([]),
@@ -524,6 +548,7 @@ function fixture(
       },
       // Cố định "hôm nay" đúng ngày thực đơn của fixture (chỉ nấu bữa hôm nay).
       () => today ?? date.toISOString().slice(0, 10),
+      () => new Date(`2026-11-11T${clock}:00+07:00`),
     ),
     db,
     tx,
@@ -989,8 +1014,15 @@ void test("chỉ được nấu bữa của hôm nay; xem trước thì mọi ng
 });
 
 void test("TC19-39 | kitchen lập mẻ cho MEAL_3", async () => {
-  const f = fixture("COMBINE_LOTS");
-  f.schoolMeals.push({ id: "school-extra", code: "MEAL_3" });
+  const f = fixture("COMBINE_LOTS", false, undefined, undefined, "12:30");
+  f.schoolMeals.push({
+    id: "school-extra",
+    code: "MEAL_3",
+    name: "Bữa bổ sung",
+    sortOrder: 3,
+    servingStart: parseMealTime("13:00"),
+    servingEnd: parseMealTime("14:00"),
+  });
   const input = validateKitchenPlan({ ...meal, mealType: "MEAL_3" });
   assert.equal(input.mealType, "MEAL_3");
   assert.throws(() => validateKitchenPlan({ ...meal, mealType: "meal_3" }), {
@@ -1005,6 +1037,31 @@ void test("TC19-39 | kitchen lập mẻ cho MEAL_3", async () => {
         child.schoolMealId === "school-extra" && child.mealType === null,
     ),
   );
+});
+
+void test("TC4: lập mẻ quá giờ trả 409 và xem trước vẫn dùng được", async () => {
+  const f = fixture("COMBINE_LOTS", false, undefined, undefined, "12:30");
+  const input = validateKitchenPlan(meal);
+  await assert.rejects(f.service.plan(input, principal), {
+    statusCode: 409,
+    message: "Đã qua giờ kết thúc Bữa trưa (12:00). Không tạo/bắt đầu mẻ mới",
+  });
+  await f.service.preview(input, principal);
+  assert.equal(f.groups.length, 0);
+  assert.equal(f.children.length, 0);
+});
+
+void test("TC5: lập mẻ thiếu serving_start hoặc serving_end trả 409", async () => {
+  for (const missing of ["servingStart", "servingEnd"] as const) {
+    const f = fixture("COMBINE_LOTS");
+    f.schoolMeals[0][missing] = null;
+    await assert.rejects(f.service.plan(validateKitchenPlan(meal), principal), {
+      statusCode: 409,
+      message: "BGH cần cấu hình giờ phát của Bữa trưa trước",
+    });
+    assert.equal(f.groups.length, 0);
+    assert.equal(f.children.length, 0);
+  }
 });
 
 void test("TC19-20 | lập mẻ trả 409 nếu thiếu bữa cấu hình và món cũ chưa có liên kết", async () => {

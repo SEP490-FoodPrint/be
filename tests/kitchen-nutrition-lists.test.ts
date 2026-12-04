@@ -281,6 +281,16 @@ void test("nutrition context reads current school meal times with menu.view and 
           cookingMode: "COMBINE_LOTS",
           lunchTime: new Date("1970-01-01T11:15:00Z"),
           afternoonMealTime: null,
+          schoolMeals: [
+            {
+              code: "MEAL_3",
+              name: "Bữa sáng",
+              sortOrder: 1,
+              servingStart: new Date("1970-01-01T07:15:00Z"),
+              servingEnd: new Date("1970-01-01T08:00:00Z"),
+              cookCutoff: null,
+            },
+          ],
           academicYears: [],
         });
       },
@@ -292,6 +302,7 @@ void test("nutrition context reads current school meal times with menu.view and 
   const result = await service.getContext(principal);
   assert.equal(result.lunchTime, "11:15");
   assert.equal(result.afternoonMealTime, null);
+  assert.equal("meals" in result, false);
   assert.deepEqual(calls[0].where, {
     id: principal.schoolId,
     status: "ACTIVE",
@@ -311,6 +322,23 @@ void test("nutrition context reads current school meal times with menu.view and 
     service.getContext({ ...principal, permissions: [] }),
     HttpError,
   );
+  const kitchenService = createKitchenService(undefined, () =>
+    Promise.resolve(db as never),
+  );
+  const kitchen = await kitchenService.getContext({
+    ...principal,
+    permissions: ["cooking_batch.view"],
+  });
+  assert.deepEqual(kitchen.meals, [
+    {
+      code: "MEAL_3",
+      name: "Bữa sáng",
+      sortOrder: 1,
+      servingStart: "07:15",
+      servingEnd: "08:00",
+      cookCutoff: null,
+    },
+  ]);
 });
 
 void test("academic weeks start at one from the configured school start and continue through January", async (context) => {

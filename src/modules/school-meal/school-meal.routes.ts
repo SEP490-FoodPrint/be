@@ -17,6 +17,7 @@ export function createSchoolMealRouter(
   const canManage = requirePermission(SCHOOL_MEAL_MANAGE_PERMISSION);
   router.use(authHandler);
   router.get("/", controller.list);
+  router.get("/overdue", controller.overdue);
   router.post("/", canManage, controller.create);
   router.patch("/:id", canManage, controller.update);
   router.delete("/:id", canManage, controller.remove);
