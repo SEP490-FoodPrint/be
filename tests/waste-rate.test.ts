@@ -175,6 +175,7 @@ void test("TCB-4: dry stock at 20% uses 10 g per portion for replenishment, cook
       },
     ],
     "1",
+    "MASS",
   );
   assert.equal(sample.net.toString(), "10");
   assert.equal(sample.gross.toString(), "10");

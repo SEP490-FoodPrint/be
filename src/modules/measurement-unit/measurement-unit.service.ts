@@ -38,15 +38,34 @@ function dto(r: MeasurementUnitRow): MeasurementUnitResponse {
 export async function resolveMeasurementUnit(
   tx: Prisma.TransactionClient,
   value: string,
-  allowInactive = false,
+  allowInactive: boolean | string = false,
 ) {
   const unit = await repo.resolve(tx, normalizedUnitText(value));
   if (!unit)
     throw new HttpError(422, `Đơn vị “${value}” chưa có trong danh mục`);
-  if (unit.status !== "ACTIVE" && !allowInactive)
+  if (
+    unit.status !== "ACTIVE" &&
+    allowInactive !== true &&
+    allowInactive !== unit.symbol
+  )
     throw new HttpError(422, `Đơn vị “${value}” đã ngừng sử dụng`);
-  return { id: unit.id, symbol: unit.symbol };
+  return {
+    id: unit.id,
+    symbol: unit.symbol,
+    group: unit.group as UnitCreateRequest["group"],
+  };
 }
+
+/** Tra cả đơn vị đã ngừng sử dụng để đọc được đơn vị đã lưu của mẻ cũ. */
+export async function measurementUnitGroups(
+  tx: Prisma.TransactionClient,
+  units: readonly string[],
+): Promise<Map<string, string>> {
+  const aliases = [...new Set(units.map(normalizedUnitText))];
+  const rows = aliases.length ? await repo.findAliasGroups(tx, aliases) : [];
+  return new Map(rows.map(({ alias, group }) => [alias, group]));
+}
+
 export function createMeasurementUnitService(connect = getPrisma) {
   async function write<T>(
     principal: AuthPrincipal,

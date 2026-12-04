@@ -4665,6 +4665,7 @@ void test("authorization with real PostgreSQL, scoped HTTP APIs and concurrent a
       assert.deepEqual(record(defaults.body).data, {
         sampleGrams: "100",
         sampleMilliliters: "150",
+        sampleCountUnits: "1",
         isDefault: true,
         updatedAt: null,
         updatedBy: null,
@@ -4691,6 +4692,7 @@ void test("authorization with real PostgreSQL, scoped HTTP APIs and concurrent a
       assert.equal(policy.isDefault, false);
       assert.equal(policy.sampleGrams, values.sampleGrams);
       assert.equal(policy.sampleMilliliters, values.sampleMilliliters);
+      assert.equal(policy.sampleCountUnits, "1");
       assert.deepEqual(policy.warnings, [
         "Thấp hơn mức tối thiểu 100 g theo QĐ 1246/QĐ-BYT",
       ]);

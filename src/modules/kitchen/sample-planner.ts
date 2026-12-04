@@ -7,22 +7,25 @@ import { isScaledUnit } from "../../utils/dish-portion";
 import { HttpError } from "../../utils/http-error";
 import { convertQuantity } from "../../utils/quantity-conversion";
 import { directUseWasteRate, grossFromNet } from "../../utils/waste-rate";
+import { normalizedUnitText } from "../measurement-unit/measurement-unit.validation";
 
 const Decimal = Prisma.Decimal;
 type DecimalValue = Prisma.Decimal;
 type DecimalInput = Prisma.Decimal | string | number;
 
-/** D8, D24: mặc định khi trường chưa lưu cấu hình; cũng là mức tối thiểu theo QĐ 1246/QĐ-BYT. */
+/** Mức mặc định khi trường chưa lưu cấu hình. Mức g/ml theo QĐ 1246/QĐ-BYT. */
 export const DEFAULT_SAMPLE_POLICY = {
   sampleGrams: "100",
   sampleMilliliters: "150",
+  sampleCountUnits: "1",
 } as const;
 
-export type SampleUnit = "g" | "ml";
+export type SampleUnit = string;
 
 export interface SamplePolicyValues {
   sampleGrams: DecimalInput;
   sampleMilliliters: DecimalInput;
+  sampleCountUnits: DecimalInput;
 }
 
 /** Làm tròn LÊN 3 chữ số thập phân (D12): tồn lô lưu numeric(14,3). */
@@ -36,18 +39,23 @@ function positiveDecimal(value: DecimalInput, message: string): DecimalValue {
   return decimal;
 }
 
-function normalizeUnit(unit: string): string {
-  return unit.normalize("NFC").trim().toLowerCase();
-}
-
-/** Lượng mẫu M theo đơn vị mốc chuẩn của món (D8). Không quy đổi g ↔ ml. */
+/** Lượng mẫu M theo đơn vị mốc chuẩn của món. */
 export function sampleAmountFor(
   standardUnit: string,
+  standardGroup: string | undefined,
   policy: SamplePolicyValues | null,
 ): { amount: DecimalValue; unit: SampleUnit } {
-  const unit = normalizeUnit(standardUnit);
+  const unit = normalizedUnitText(standardUnit);
   const values = policy ?? DEFAULT_SAMPLE_POLICY;
-  if (unit === "g")
+  if (standardGroup === "COUNT")
+    return {
+      amount: positiveDecimal(
+        values.sampleCountUnits,
+        "Lượng mẫu theo đơn vị đếm phải lớn hơn 0",
+      ),
+      unit,
+    };
+  if (standardGroup === "MASS" && unit === "g")
     return {
       amount: positiveDecimal(
         values.sampleGrams,
@@ -55,7 +63,7 @@ export function sampleAmountFor(
       ),
       unit,
     };
-  if (unit === "ml")
+  if (standardGroup === "VOLUME" && unit === "ml")
     return {
       amount: positiveDecimal(
         values.sampleMilliliters,
@@ -63,10 +71,13 @@ export function sampleAmountFor(
       ),
       unit,
     };
-  throw new HttpError(409, "Khẩu phần món phải tính theo g hoặc ml.");
+  throw new HttpError(
+    409,
+    "Mốc chuẩn của món phải là g, ml hoặc đơn vị đếm để tính lượng mẫu.",
+  );
 }
 
-/** Cảnh báo (không chặn) khi cấu hình thấp hơn mức tối thiểu của QĐ 1246 (D8). */
+/** Cảnh báo khi mức mẫu thấp hơn mức mặc định của từng đơn vị. */
 export function samplePolicyWarnings(policy: SamplePolicyValues): string[] {
   const warnings: string[] = [];
   if (new Decimal(policy.sampleGrams).lt(DEFAULT_SAMPLE_POLICY.sampleGrams))
@@ -81,28 +92,35 @@ export function samplePolicyWarnings(policy: SamplePolicyValues): string[] {
     warnings.push(
       `Thấp hơn mức tối thiểu ${DEFAULT_SAMPLE_POLICY.sampleMilliliters} ml theo QĐ 1246/QĐ-BYT`,
     );
+  if (
+    new Decimal(policy.sampleCountUnits).lt(
+      DEFAULT_SAMPLE_POLICY.sampleCountUnits,
+    )
+  )
+    warnings.push("Thấp hơn 1 đơn vị (nguyên một quả/hộp/cái)");
   return warnings;
 }
 
 export interface SampleRatio {
   /** r₀ = M / S. */
   baseRatio: DecimalValue;
-  /** r sau khi làm tròn đơn vị đếm (≥ r₀), 9 chữ số thập phân làm tròn lên. */
+  /** r lưu 9 chữ số thập phân làm tròn lên, sau khi áp dụng quy tắc của mốc chuẩn. */
   ratio: DecimalValue;
-  /** M* = làm tròn lên 3 chữ số của r × S, đơn vị = đơn vị mốc chuẩn. */
+  /** M* làm tròn lên 3 chữ số từ M với mốc đếm, từ r × S với mốc g/ml. */
   sampleQuantity: DecimalValue;
   /** Có dòng đơn vị đếm làm r tăng so với r₀. */
   roundedUp: boolean;
 }
 
 /**
- * Tỉ lệ mẫu của món (spec 7.3, D9, D10). Dòng đơn vị đếm (không phải g/mg/kg/ml/l) làm tròn lên số nguyên;
+ * Mốc đếm dùng r₀ cho cả món. Với mốc g/ml, dòng đếm làm tròn lên số nguyên;
  * khi phải làm tròn, cả món dùng tỉ lệ mới nên dòng g/ml và M* tăng tỉ lệ thuận.
  */
 export function sampleRatio(
   standardQuantity: DecimalInput,
   sampleAmount: DecimalInput,
   lines: readonly { requiredQuantity: DecimalInput; unit: string }[],
+  standardGroup: string | undefined,
 ): SampleRatio {
   const standard = positiveDecimal(
     standardQuantity,
@@ -110,20 +128,25 @@ export function sampleRatio(
   );
   const amount = positiveDecimal(sampleAmount, "Lượng mẫu phải lớn hơn 0");
   const baseRatio = amount.div(standard);
+  const isCountStandard = standardGroup === "COUNT";
   let ratio = baseRatio;
-  for (const line of lines) {
-    if (isScaledUnit(line.unit)) continue;
-    const required = new Decimal(line.requiredQuantity);
-    if (!required.gt(0)) continue;
-    const whole = required.mul(baseRatio).ceil();
-    const candidate = whole.div(required);
-    if (candidate.gt(ratio)) ratio = candidate;
+  if (!isCountStandard) {
+    for (const line of lines) {
+      if (isScaledUnit(line.unit)) continue;
+      const required = new Decimal(line.requiredQuantity);
+      if (!required.gt(0)) continue;
+      const whole = required.mul(baseRatio).ceil();
+      const candidate = whole.div(required);
+      if (candidate.gt(ratio)) ratio = candidate;
+    }
   }
   const stored = ratio.toDecimalPlaces(9, Decimal.ROUND_UP);
   return {
     baseRatio,
     ratio: stored,
-    sampleQuantity: ceilToThree(stored.mul(standard)),
+    sampleQuantity: ceilToThree(
+      isCountStandard ? amount : stored.mul(standard),
+    ),
     roundedUp: ratio.gt(baseRatio),
   };
 }
@@ -150,17 +173,19 @@ export interface SampleLine {
   unit: string;
 }
 
-/** Lượng thành phẩm và lượng sống của từng dòng công thức cho mẫu của một mẻ (spec 7.3). */
+/** Tính lượng thành phẩm và lượng sống cho mẫu. Mốc g/ml làm tròn lên dòng đếm, mốc đếm cho phép lẻ. */
 export function sampleLines(
   lines: readonly SampleRecipeLine[],
   ratio: DecimalInput,
+  standardGroup: string | undefined,
 ): SampleLine[] {
   const r = positiveDecimal(ratio, "Tỉ lệ mẫu phải lớn hơn 0");
   return lines.map((line) => {
-    const required = new Decimal(line.requiredQuantity);
-    const net = isScaledUnit(line.unit)
-      ? required.mul(r)
-      : required.mul(r).ceil();
+    const scaled = new Decimal(line.requiredQuantity).mul(r);
+    const net =
+      standardGroup === "COUNT" || isScaledUnit(line.unit)
+        ? scaled
+        : scaled.ceil();
     const gross =
       line.ingredientRole === "SEASONING"
         ? net

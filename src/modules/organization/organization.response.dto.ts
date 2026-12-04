@@ -15,6 +15,8 @@ export interface SamplePolicyResponseDTO {
   sampleGrams: string;
   /** Lượng mẫu cho món có mốc chuẩn tính theo ml (chuỗi thập phân). */
   sampleMilliliters: string;
+  /** Lượng mẫu cho món có mốc chuẩn là đơn vị đếm (chuỗi thập phân). */
+  sampleCountUnits: string;
   /** true khi trường chưa lưu cấu hình và đang dùng mặc định. */
   isDefault: boolean;
   updatedAt: string | null;

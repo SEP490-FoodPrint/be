@@ -40,7 +40,7 @@ const cases = [
     { lines: [{ ...line, ingredientRole: "SEASONING" }] },
     400,
   ],
-  ["A", "Standard unit kg", { standardUnit: "kg" }, 400],
+  ["N", "Standard unit kg", { standardUnit: "kg" }, 201],
   [
     "B",
     "Grade portion zero",
@@ -69,11 +69,31 @@ const cases = [
     },
     400,
   ],
+  ["A", "Unknown standard unit", { standardUnit: "unknown" }, 422],
+  ["A", "Inactive standard unit", { standardUnit: "hộp" }, 422],
+  [
+    "N",
+    "Standard unit alias is stored as its symbol",
+    { standardUnit: "gram" },
+    201,
+  ],
+  [
+    "B",
+    "Count standard compares canonical line units",
+    {
+      standardUnit: "cái",
+      standardQuantity: "2",
+      lines: [{ ...line, unit: "piece", requiredQuantity: "1" }],
+    },
+    400,
+  ],
 ] as const;
 for (const [index, [kind, label, change, status]] of cases.entries()) {
   void test(`create UTCID${String(index + 1).padStart(2, "0")} | ${kind} | ${label} | ${status}`, async (t) => {
     const input = { ...body, ...change };
-    const writes: unknown[] = [];
+    const writes: {
+      data: { standardQuantity: string; standardUnit: string };
+    }[] = [];
     const gradeWrites: unknown[] = [];
     const entry = {
       id: ingredient,
@@ -95,6 +115,7 @@ for (const [index, [kind, label, change, status]] of cases.entries()) {
     const dishRow = () => ({
       id: "dish",
       ...input,
+      standardUnit: writes[0]?.data.standardUnit ?? input.standardUnit,
       dishIngredientEntries: input.lines.map((item) => ({
         ...item,
         IngredientEntry: entry,
@@ -115,7 +136,7 @@ for (const [index, [kind, label, change, status]] of cases.entries()) {
                   status: label.startsWith("Active") ? "ACTIVE" : "INACTIVE",
                 }
               : null,
-          create: (args: unknown) => {
+          create: (args: (typeof writes)[number]) => {
             writes.push(args);
             return dishRow();
           },
@@ -130,9 +151,50 @@ for (const [index, [kind, label, change, status]] of cases.entries()) {
           findMany: () => (label === "Unknown ingredient" ? [] : [entry]),
         },
         measurementUnitAlias: {
-          findUnique: () => ({
-            unit: { id: "grams", symbol: "g", status: "ACTIVE" },
-          }),
+          findUnique: ({ where: { alias } }: { where: { alias: string } }) => {
+            switch (alias) {
+              case "g":
+              case "gram":
+                return {
+                  unit: {
+                    id: "grams",
+                    symbol: "g",
+                    group: "MASS",
+                    status: "ACTIVE",
+                  },
+                };
+              case "kg":
+                return {
+                  unit: {
+                    id: "kilograms",
+                    symbol: "kg",
+                    group: "MASS",
+                    status: "ACTIVE",
+                  },
+                };
+              case "cái":
+              case "piece":
+                return {
+                  unit: {
+                    id: "pieces",
+                    symbol: "cái",
+                    group: "COUNT",
+                    status: "ACTIVE",
+                  },
+                };
+              case "hộp":
+                return {
+                  unit: {
+                    id: "boxes",
+                    symbol: "hộp",
+                    group: "COUNT",
+                    status: "INACTIVE",
+                  },
+                };
+              default:
+                return null;
+            }
+          },
         },
       },
     );
@@ -148,7 +210,15 @@ for (const [index, [kind, label, change, status]] of cases.entries()) {
               ? "Khối không thuộc trường đang đăng nhập"
               : label === "Unknown ingredient"
                 ? "Nguyên liệu phải thuộc kho trường và đang hoạt động"
-                : "Khẩu phần quá nhỏ. Kiểm tra lại.",
+                : label === "Unknown standard unit"
+                  ? "Đơn vị “unknown” chưa có trong danh mục"
+                  : label === "Inactive standard unit"
+                    ? "Đơn vị “hộp” đã ngừng sử dụng"
+                    : "Khẩu phần quá nhỏ. Kiểm tra lại.",
+        }),
+        ...(label === "Count standard compares canonical line units" && {
+          message:
+            "Mốc chuẩn phải bằng 1 cái (tổng nguyên liệu và gia vị cùng đơn vị)",
         }),
       });
       assert.equal(writes.length, 0);
@@ -158,18 +228,19 @@ for (const [index, [kind, label, change, status]] of cases.entries()) {
     const result = await run;
     assert.equal(result.statusCode, 201);
     assert.equal(writes.length, 1);
-    assert.deepEqual(
-      (writes[0] as { data: { standardQuantity: string } }).data
-        .standardQuantity,
-      input.standardQuantity,
-    );
+    assert.equal(writes[0].data.standardQuantity, input.standardQuantity);
+    const expectedUnit =
+      input.standardUnit === "gram" ? "g" : input.standardUnit;
+    assert.equal(writes[0].data.standardUnit, expectedUnit);
     assert.equal(gradeWrites.length, input.gradeRecipes?.length ?? 0);
     const resultDish = result.data as {
+      standardUnit: string;
       gradeRecipes: {
         portionQuantity: string;
         lines: { requiredQuantity: string }[];
       }[];
     };
+    assert.equal(resultDish.standardUnit, expectedUnit);
     if (input.gradeRecipes) {
       assert.deepEqual((gradeWrites[0] as { create: unknown }).create, {
         schoolId: testStaff.schoolId,

@@ -8,6 +8,16 @@ import {
 } from "../../utils/request-validation";
 /** QĐ 1246/QĐ-BYT: mẫu thức ăn đặc tối thiểu 100 g, thức ăn lỏng tối thiểu 150 ml. */
 export const MINIMUM_SAMPLE_QUANTITY = { g: 100, ml: 150 } as const;
+
+export function minimumSampleQuantityError(quantity: string, unit: string) {
+  if (unit !== "g" && unit !== "ml") return;
+  const minimum = MINIMUM_SAMPLE_QUANTITY[unit];
+  if (Number(quantity) < minimum)
+    return unit === "g"
+      ? `Mẫu thức ăn đặc tối thiểu ${minimum} g (QĐ 1246/QĐ-BYT)`
+      : `Mẫu thức ăn lỏng tối thiểu ${minimum} ml (QĐ 1246/QĐ-BYT)`;
+}
+
 const timestampSchema = z
   .string({ error: "Thời gian không hợp lệ." })
   .transform((value, context) => {
@@ -52,12 +62,7 @@ export const foodSampleSchema = z
         { error: "Lượng mẫu phải dương, tối đa 3 chữ số thập phân" },
       )
       .optional(),
-    unit: requiredText(30)
-      .toLowerCase()
-      .refine((value) => ["g", "ml"].includes(value), {
-        error: "Đơn vị mẫu lưu phải là g hoặc ml",
-      })
-      .optional(),
+    unit: requiredText(30).toLowerCase().optional(),
     /** Tủ lưu mẫu của trường (bắt buộc); hệ thống kiểm tra trạng thái và sức chứa. */
     storageUnitId: requestUuidSchema,
     /** Ngăn đã khai báo của tủ; số ngăn tối đa được kiểm tra theo tủ trong service. */
@@ -77,19 +82,13 @@ export const foodSampleSchema = z
       });
       return;
     }
-    if (!hasQuantity || !hasUnit) return;
-    const minimum =
-      MINIMUM_SAMPLE_QUANTITY[
-        sample.unit as keyof typeof MINIMUM_SAMPLE_QUANTITY
-      ];
-    if (minimum !== undefined && Number(sample.quantity) < minimum)
+    if (sample.quantity === undefined || sample.unit === undefined) return;
+    const message = minimumSampleQuantityError(sample.quantity, sample.unit);
+    if (message)
       context.addIssue({
         code: "custom",
         path: ["quantity"],
-        message:
-          sample.unit === "g"
-            ? `Mẫu thức ăn đặc tối thiểu ${minimum} g (QĐ 1246/QĐ-BYT)`
-            : `Mẫu thức ăn lỏng tối thiểu ${minimum} ml (QĐ 1246/QĐ-BYT)`,
+        message,
       });
   });
 export const sampleDisposalSchema = z.strictObject({

@@ -5,8 +5,47 @@ import {
   validateUnitQuery,
   validateUnitUpdate,
 } from "../src/modules/measurement-unit/measurement-unit.validation";
-import { createMeasurementUnitService } from "../src/modules/measurement-unit/measurement-unit.service";
+import type { Prisma } from "../src/generated/prisma/client";
+import {
+  createMeasurementUnitService,
+  measurementUnitGroups,
+} from "../src/modules/measurement-unit/measurement-unit.service";
 import { testAdmin } from "./helpers/authorization";
+
+void test("unit groups use one query for distinct normalized aliases and include inactive units", async () => {
+  const lookups: Prisma.Sql[] = [];
+  const tx = {
+    $queryRaw: (sql: TemplateStringsArray, aliases: Prisma.Sql) => {
+      const query = sql.join("?");
+      assert.match(query, /FROM foodprint\.measurement_unit_aliases/);
+      assert.doesNotMatch(query, /status/i);
+      lookups.push(aliases);
+      return Promise.resolve([
+        { alias: "hộp", group: "COUNT" },
+        { alias: "g", group: "MASS" },
+      ]);
+    },
+  } as unknown as Prisma.TransactionClient;
+  const groups = await measurementUnitGroups(tx, [
+    " HỘP ",
+    "hộp".normalize("NFD"),
+    "G",
+    "lạ",
+  ]);
+  assert.deepEqual(
+    lookups.map(({ values }) => values),
+    [["hộp", "g", "lạ"]],
+  );
+  assert.deepEqual(
+    groups,
+    new Map([
+      ["hộp", "COUNT"],
+      ["g", "MASS"],
+    ]),
+  );
+  assert.deepEqual(await measurementUnitGroups(tx, []), new Map());
+  assert.equal(lookups.length, 1);
+});
 
 void test("unit catalogue validates precision, normalization and immutable fields", () => {
   const input = {

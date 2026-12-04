@@ -1039,8 +1039,8 @@ function sampleTx(existing: boolean, disposed: boolean) {
     dishId: A,
     recordedByUserId: B,
     sampledAt: new Date(Date.now() - 48 * 3600000),
-    quantity: new Prisma.Decimal("0.1"),
-    unit: "kg",
+    quantity: new Prisma.Decimal("100"),
+    unit: "g",
     storageLocation: "Tủ 1 – Ngăn 1",
     photoPublicId: null,
     photoHash: null,
@@ -1076,6 +1076,12 @@ function sampleTx(existing: boolean, disposed: boolean) {
         }),
     },
     school: { findUnique: () => Promise.resolve({ status: "ACTIVE" }) },
+    measurementUnitAlias: {
+      findUnique: () =>
+        Promise.resolve({
+          unit: { id: A, symbol: "g", group: "MASS", status: "ACTIVE" },
+        }),
+    },
     cookingBatch: {
       findFirst: () =>
         Promise.resolve({
@@ -1135,8 +1141,8 @@ function sampleTx(existing: boolean, disposed: boolean) {
 void test("sample create and dispose prepare a version once and schedule it after commit", async () => {
   const fresh = sampleTx(false, false);
   const input = {
-    quantity: "0.1",
-    unit: "kg",
+    quantity: "100",
+    unit: "g",
     storageUnitId: C,
     storageLocation: "Ngăn 1",
     sampledAt: new Date(Date.now() - 3600000),
@@ -1183,8 +1189,8 @@ void test("a stored sample is sealed: different data is rejected, a second dispo
       stored.service.create(
         B,
         {
-          quantity: "0.2",
-          unit: "kg",
+          quantity: "200",
+          unit: "g",
           storageUnitId: C,
           storageLocation: "Ngăn 1",
           sampledAt: stored.sample.sampledAt,

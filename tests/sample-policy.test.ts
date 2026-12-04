@@ -51,6 +51,14 @@ void test("sample policy body: strict, positive, at most 3 decimals; below minim
     validateSamplePolicy({ sampleGrams: 80, sampleMilliliters: "150.125" }),
     { sampleGrams: "80", sampleMilliliters: "150.125" },
   );
+  assert.deepEqual(
+    validateSamplePolicy({
+      sampleGrams: 100,
+      sampleMilliliters: 150,
+      sampleCountUnits: 0.5,
+    }),
+    { sampleGrams: "100", sampleMilliliters: "150", sampleCountUnits: "0.5" },
+  );
   for (const body of [
     {},
     null,
@@ -63,15 +71,20 @@ void test("sample policy body: strict, positive, at most 3 decimals; below minim
     { sampleGrams: null, sampleMilliliters: 150 },
     { sampleGrams: 1000000000, sampleMilliliters: 150 },
     { sampleGrams: 100, sampleMilliliters: 150, schoolId: board.schoolId },
+    { sampleGrams: 100, sampleMilliliters: 150, sampleCountUnits: 0 },
+    { sampleGrams: 100, sampleMilliliters: 150, sampleCountUnits: -1 },
+    { sampleGrams: 100, sampleMilliliters: 150, sampleCountUnits: "0.1234" },
+    { sampleGrams: 100, sampleMilliliters: 150, sampleCountUnits: null },
   ])
     assert.throws(() => validateSamplePolicy(body), isHttp(400));
 });
 
-void test("sample policy falls back to 100 g / 150 ml and is read from the session school", async () => {
+void test("sample policy defaults to 100 g, 150 ml and 1 count unit for the session school", async () => {
   const seen: unknown[] = [];
   assert.deepEqual(await serviceWithRow(null, seen).getSamplePolicy(board), {
     sampleGrams: "100",
     sampleMilliliters: "150",
+    sampleCountUnits: "1",
     isDefault: true,
     updatedAt: null,
     updatedBy: null,
@@ -85,16 +98,21 @@ void test("sample policy maps saved values and warns below the minimum", async (
     await serviceWithRow({
       sampleGrams: new Prisma.Decimal("80.500"),
       sampleMilliliters: new Prisma.Decimal("180"),
+      sampleCountUnits: new Prisma.Decimal("0.500"),
       updatedAt: new Date("2026-11-24T01:00:00.000Z"),
       updatedByUser: { fullName: "Người cập nhật" },
     }).getSamplePolicy(board),
     {
       sampleGrams: "80.5",
       sampleMilliliters: "180",
+      sampleCountUnits: "0.5",
       isDefault: false,
       updatedAt: "2026-11-24T01:00:00.000Z",
       updatedBy: "Người cập nhật",
-      warnings: ["Thấp hơn mức tối thiểu 100 g theo QĐ 1246/QĐ-BYT"],
+      warnings: [
+        "Thấp hơn mức tối thiểu 100 g theo QĐ 1246/QĐ-BYT",
+        "Thấp hơn 1 đơn vị (nguyên một quả/hộp/cái)",
+      ],
     },
   );
 });
@@ -149,6 +167,20 @@ void test("sample policy routes require the permission and validate the body", a
   );
   assert.deepEqual(calls, [{ sampleGrams: "80", sampleMilliliters: "150" }]);
   assert.equal((await patch({ sampleGrams: 80 })).status, 400);
+  const zeroCount = await patch({
+    sampleGrams: 100,
+    sampleMilliliters: 150,
+    sampleCountUnits: 0,
+  });
+  assert.equal(zeroCount.status, 400);
+  const errorBody = (await zeroCount.json()) as { error: { fields: unknown } };
+  assert.deepEqual(errorBody.error.fields, [
+    {
+      field: "sampleCountUnits",
+      message:
+        "Lượng mẫu theo đơn vị đếm phải lớn hơn 0 và có tối đa 3 chữ số thập phân",
+    },
+  ]);
 
   current = { ...board, permissions: ["school_meal_times.manage"] };
   assert.equal((await fetch(url)).status, 403);

@@ -398,7 +398,7 @@ void test("retained samples and kitchen filters reject malformed quantities, tim
   );
   for (const quantity of [0, -1, 0.0001, Infinity, { toString: "bad" }])
     assert.throws(() => validateFoodSample({ ...input, quantity }), HttpError);
-  assert.throws(() => validateFoodSample({ ...input, unit: "kg" }), HttpError);
+  assert.equal(validateFoodSample({ ...input, unit: " KG " }).unit, "kg");
   assert.throws(
     () =>
       validateSampleDisposal({

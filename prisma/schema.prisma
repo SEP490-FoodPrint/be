@@ -204,11 +204,11 @@ model CookingBatchDish {
   /// Fractional since TASK-10 v8: batches are split by ingredient lots, the allocation step serves portions.
   plannedPortions          Decimal?                @map("planned_portions") @db.Decimal(20, 2)
   /// Retained-sample snapshot taken when the batch was planned by a supply round; all four are NULL for older/manual batches (CHECK).
-  /// Sample amount M* in sample_unit, already rounded up for count-unit recipe lines.
+  /// Sample amount M* in sample_unit. g/ml standard: rounded up for count-unit recipe lines; count-unit standard: r = M/S, not rounded (TASK-18 D6).
   sampleQuantity           Decimal?                @map("sample_quantity") @db.Decimal(14, 3)
   /// Sample ratio r applied to the dish standard recipe.
   sampleRatio              Decimal?                @map("sample_ratio") @db.Decimal(18, 9)
-  /// Dish standard unit at planning time: g or ml.
+  /// Dish standard unit at planning time (any measurement_units symbol: g, ml or a count unit). CHECK: non-empty.
   sampleUnit               String?                 @map("sample_unit") @db.VarChar(30)
   standardQuantitySnapshot Decimal?                @map("standard_quantity_snapshot") @db.Decimal(14, 3)
   CookingBatch             CookingBatch            @relation(fields: [cookingBatchId, menuDayId, mealType], references: [id, menuDayId, mealType], onDelete: Cascade, onUpdate: NoAction)
@@ -494,7 +494,7 @@ model DishIngredientEntry {
   ingredientRole    String?         @map("ingredient_role") @db.VarChar(12)
   dishId            String          @map("dish_id") @db.Uuid
   ingredientEntryId String          @map("ingredient_entry_id") @db.Uuid
-  /// Cooked (finished) ingredient quantity inside the Dish standard (Dish.standard_quantity + standard_unit), NOT per serving. Per-serving quantity for a grade = required_quantity × DishGradeRecipe.portion_quantity / Dish.standard_quantity for g/ml lines; count-unit lines (quả, hộp, cái…) keep required_quantity (src/utils/dish-portion.ts). Raw demand = per-serving × serving count / (1 - IngredientEntry.waste_rate).
+  /// Cooked (finished) ingredient quantity inside the Dish standard (Dish.standard_quantity + standard_unit), NOT per serving. Per-serving quantity for a grade = required_quantity × DishGradeRecipe.portion_quantity / Dish.standard_quantity for every line, count units included (TASK-18 D2, src/utils/dish-portion.ts). Raw demand = per-serving × serving count / (1 - IngredientEntry.waste_rate).
   requiredQuantity  Decimal         @map("required_quantity") @db.Decimal(14, 3)
   unit              String          @db.VarChar(30)
   Dish              Dish            @relation("dish_ingredient_entries_dish_id__dishes", fields: [dishId], references: [id], onDelete: Cascade, onUpdate: NoAction)
@@ -571,7 +571,7 @@ model Dish {
   categoryId            String?               @map("category_id") @db.Uuid
   schoolCategory        SchoolDishCategory?   @relation(fields: [categoryId, schoolId], references: [id, schoolId], onDelete: Restrict, onUpdate: NoAction)
   description           String?               @db.Text
-  /// Dish standard amount (e.g. 100 g). CHECK: > 0, unit in ('g','ml').
+  /// Dish standard amount (e.g. 100 g, 1 hộp). CHECK: > 0, unit non-empty; unit must be an ACTIVE measurement_units entry (validated in BE).
   standardQuantity      Decimal               @map("standard_quantity") @db.Decimal(14, 3)
   standardUnit          String                @map("standard_unit") @db.VarChar(30)
   status                EntityStatus          @default(ACTIVE)
@@ -2963,7 +2963,7 @@ model SupplyBatch1Carryover {
   @@schema("foodprint")
 }
 
-/// supply-round-sample-planning: school retained-sample amounts. No row means code defaults (100 g / 150 ml).
+/// supply-round-sample-planning: school retained-sample amounts. No row means code defaults (100 g / 150 ml / 1 count unit).
 /// CHECK constraints (> 0) are defined in the migration SQL.
 model SchoolSamplePolicy {
   schoolId          String   @id @map("school_id") @db.Uuid
@@ -2971,6 +2971,8 @@ model SchoolSamplePolicy {
   sampleGrams       Decimal  @map("sample_grams") @db.Decimal(14, 3)
   /// Sample amount for dishes whose standard unit is ml.
   sampleMilliliters Decimal  @map("sample_milliliters") @db.Decimal(14, 3)
+  /// TASK-18: sample amount for dishes whose standard unit is a count unit (quả, hộp, cái…), in that unit. Fractions allowed.
+  sampleCountUnits  Decimal  @default(1) @map("sample_count_units") @db.Decimal(14, 3)
   updatedByUserId   String   @map("updated_by_user_id") @db.Uuid
   createdAt         DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
   updatedAt         DateTime @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)

@@ -13,8 +13,9 @@ export interface MaterialPlanResponseDTO {
     gradeId: string;
     gradeName: string;
     dishName: string;
+    standardUnit: string | null;
     batchNumber: number | null;
-    massKg: string;
+    massKg: string | null;
   })[];
   totals: {
     demandId: string;
@@ -29,10 +30,11 @@ export interface MaterialPlanResponseDTO {
     dishId: string;
     gradeName: string;
     dishName: string;
+    standardUnit: string | null;
     requiredPortions: string;
     allocatedPortions: string;
-    requiredMassKg: string;
-    allocatedMassKg: string;
+    requiredMassKg: string | null;
+    allocatedMassKg: string | null;
     availability: {
       batchId: string;
       batchNumber: number | null;

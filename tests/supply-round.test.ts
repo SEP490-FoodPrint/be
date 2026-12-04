@@ -34,6 +34,7 @@ import {
   topUpLineWhere,
 } from "../src/modules/supply-round/top-up";
 import {
+  applyBatchSample,
   round1Deficit,
   roundDishRecipeLines,
 } from "../src/modules/supply-round/round-dish-planning";
@@ -79,7 +80,7 @@ type PipelineStage =
   | "pending-menu"
   | "two-schools";
 
-function pipelineFixture(stage: PipelineStage) {
+function pipelineFixture(stage: PipelineStage, existingSampleCount?: string) {
   const today = vietnamToday();
   const day = new Date(
     today.getTime() + (stage === "past" ? -1 : 1) * 86400000,
@@ -162,6 +163,16 @@ function pipelineFixture(stage: PipelineStage) {
     writes++;
     return Promise.resolve(row);
   };
+  const currentSamplePolicy =
+    existingSampleCount === undefined
+      ? null
+      : {
+          sampleGrams: new Prisma.Decimal(100),
+          sampleMilliliters: new Prisma.Decimal(150),
+          sampleCountUnits: new Prisma.Decimal(existingSampleCount),
+          updatedAt: today,
+          updatedByUser: { fullName: board.fullName },
+        };
   const noRows = () => Promise.resolve([]);
   const zero = () => Promise.resolve(0);
   const group = {
@@ -180,10 +191,12 @@ function pipelineFixture(stage: PipelineStage) {
       update: ({ data }: Prisma.SchoolUpdateArgs) => save(data),
     },
     schoolSamplePolicy: {
-      findUnique: () => Promise.resolve(null),
-      upsert: ({ create }: Prisma.SchoolSamplePolicyUpsertArgs) =>
+      findUnique: () => Promise.resolve(currentSamplePolicy),
+      upsert: ({ create, update }: Prisma.SchoolSamplePolicyUpsertArgs) =>
         save({
-          ...create,
+          sampleCountUnits:
+            currentSamplePolicy?.sampleCountUnits ?? new Prisma.Decimal(1),
+          ...(currentSamplePolicy ? update : create),
           updatedAt: today,
           updatedByUser: { fullName: board.fullName },
         }),
@@ -369,6 +382,11 @@ function pipelineFixture(stage: PipelineStage) {
         { sampleGrams: "120", sampleMilliliters: "150" },
         admin,
       ),
+    updateCountPolicy: (sampleCountUnits?: string) =>
+      organization.updateSamplePolicy(
+        { sampleGrams: "100", sampleMilliliters: "150", sampleCountUnits },
+        admin,
+      ),
     A3: () =>
       createIngredientEntryService(undefined, connect(admin)).updateWasteRate(
         { ingredientEntryId: entry.id },
@@ -434,6 +452,94 @@ const pipelinePoints = [
   "B2",
   "B2Range",
 ] as const;
+
+void test("TC6: omitting the count policy preserves the stored value and count-only changes respect the pipeline lock", async () => {
+  const open = pipelineFixture("open", "2.5");
+  await assert.rejects(() => open.updateCountPolicy("0.5"), open.locked);
+  assert.equal(open.writes(), 0);
+  assert.equal((await open.updateCountPolicy()).sampleCountUnits, "2.5");
+  assert.equal(open.writes(), 1);
+
+  const empty = pipelineFixture("empty");
+  assert.equal((await empty.updateCountPolicy()).sampleCountUnits, "1");
+  const updated = await empty.updateCountPolicy("0.5");
+  assert.equal(updated.sampleCountUnits, "0.5");
+  assert.deepEqual(updated.warnings, [
+    "Thấp hơn 1 đơn vị (nguyên một quả/hộp/cái)",
+  ]);
+});
+
+void test("recalculating a legacy g batch uses its stored ratio and still rounds count lines up", async () => {
+  const sampleRatio = new Prisma.Decimal("0.5");
+  const sampleQuantity = new Prisma.Decimal(100);
+  const snapshot = { sampleRatio, sampleQuantity, sampleUnit: "g" };
+  const tx = {
+    cookingBatch: {
+      findUniqueOrThrow: ({
+        select,
+      }: Prisma.CookingBatchFindUniqueOrThrowArgs) => {
+        assert.ok(typeof select?.dishes === "object");
+        assert.equal(select.dishes.select?.sampleUnit, true);
+        return Promise.resolve({
+          status: "ROUND1_APPROVED",
+          dishes: [
+            {
+              ...snapshot,
+              dishId: "dish",
+              Dish: {
+                standardUnit: "cái",
+                dishIngredientEntries: [
+                  {
+                    ingredientEntryId: "entry",
+                    ingredientRole: "MAIN",
+                    requiredQuantity: new Prisma.Decimal(1),
+                    unit: "cái",
+                    IngredientEntry: {
+                      Ingredient: { name: "Bánh mì" },
+                      handlingType: "DIRECT_USE",
+                      wasteRate: new Prisma.Decimal(0),
+                    },
+                  },
+                ],
+              },
+            },
+          ],
+          cookingBatchLots: [
+            {
+              dishId: "dish",
+              ingredientLotId: "lot",
+              quantityUsed: new Prisma.Decimal(10),
+              unit: "cái",
+              IngredientLot: { DeliveryItem: { ingredientEntryId: "entry" } },
+            },
+          ],
+        });
+      },
+    },
+    menuMealSeasoning: { findMany: () => Promise.resolve([]) },
+    $queryRaw: (sql: TemplateStringsArray, aliases: Prisma.Sql) => {
+      assert.match(sql.join("?"), /FROM foodprint\.measurement_unit_aliases/);
+      assert.deepEqual(aliases.values, ["g"]);
+      return Promise.resolve([{ alias: "g", group: "MASS" }]);
+    },
+    cookingBatchLot: {
+      update: ({ data }: Prisma.CookingBatchLotUpdateArgs) => {
+        assert.deepEqual(data, {
+          quantityUsed: { decrement: new Prisma.Decimal(1) },
+          sampleQuantity: { increment: new Prisma.Decimal(1) },
+        });
+        return Promise.resolve({});
+      },
+    },
+  };
+  const cut = await applyBatchSample(
+    tx as unknown as Prisma.TransactionClient,
+    "batch",
+    "school",
+    { fresh: "CUT", stock: "CUT" },
+  );
+  assert.equal(cut.get("entry")?.quantity.toString(), "1");
+});
 
 void test("TCB-5: the active order locks the rate used to plan the cooking batch", async () => {
   const fixture = pipelineFixture("open");

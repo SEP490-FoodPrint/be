@@ -4,7 +4,10 @@ import { Prisma as RecipePrisma } from "../../generated/prisma/client";
 import { withSchoolTransaction } from "../../utils/authorization";
 import { HttpError } from "../../utils/http-error";
 import { convertQuantity } from "../kitchen/kitchen.service";
-import { scaleDishLines } from "../../utils/dish-portion";
+import {
+  scaleDishLines,
+  standardQuantityIssue,
+} from "../../utils/dish-portion";
 import {
   formatDateDMY,
   isoDateOnly,
@@ -563,17 +566,46 @@ export function createDishRecipeService(
           const previous = id
             ? (await recipes.recipes(tx, schoolId, [id]))[0]
             : undefined;
-          for (const line of input.lines) {
-            await resolveMeasurementUnit(
-              tx,
-              line.unit,
-              (previous?.dishIngredientEntries ?? []).some(
-                (old) =>
-                  old.ingredientEntryId === line.ingredientEntryId &&
-                  old.unit === line.unit,
-              ),
-            );
+          const standardUnit = await resolveMeasurementUnit(
+            tx,
+            input.standardUnit,
+            previous?.standardUnit,
+          );
+          const comparisonLines: { requiredQuantity: string; unit: string }[] =
+            [];
+          let lineUnitError: HttpError | undefined;
+          for (const line of allLines) {
+            let unit = line.unit;
+            try {
+              const resolved = await resolveMeasurementUnit(
+                tx,
+                line.unit,
+                (previous?.dishIngredientEntries ?? []).some(
+                  (old) =>
+                    old.ingredientEntryId === line.ingredientEntryId &&
+                    old.unit === line.unit,
+                ),
+              );
+              unit = resolved.symbol;
+            } catch (error) {
+              if (!(error instanceof HttpError) || error.statusCode !== 422)
+                throw error;
+              // Dùng chuỗi gốc để so mốc, rồi báo lỗi danh mục của dòng.
+              lineUnitError ??= error;
+            }
+            comparisonLines.push({
+              requiredQuantity: line.requiredQuantity,
+              unit,
+            });
           }
+          const standardIssue = standardQuantityIssue(
+            comparisonLines,
+            input.standardQuantity,
+            standardUnit.symbol,
+            standardUnit.group,
+          );
+          if (standardIssue) throw new HttpError(400, standardIssue);
+          if (lineUnitError) throw lineUnitError;
           for (const line of allLines) {
             const entry = entries.find((e) => e.id === line.ingredientEntryId)!;
             assertRecipeEntry(entry, line.ingredientRole, schoolId, true);
@@ -589,7 +621,7 @@ export function createDishRecipeService(
             id,
             input.name,
             input.description ?? null,
-            { quantity: input.standardQuantity, unit: input.standardUnit },
+            { quantity: input.standardQuantity, unit: standardUnit.symbol },
             categoryId,
             input.lines,
             input.mealType,

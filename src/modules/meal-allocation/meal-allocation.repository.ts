@@ -1,5 +1,7 @@
 import { portionsOrNull } from "../../utils/portions";
 import type { Prisma } from "../../generated/prisma/client";
+import { measurementUnitRepository } from "../measurement-unit/measurement-unit.repository";
+import { normalizedUnitText } from "../measurement-unit/measurement-unit.validation";
 
 export async function readAllocationDay(
   tx: Prisma.TransactionClient,
@@ -454,6 +456,7 @@ export async function readMaterialAllocationData(
           Dish: {
             select: {
               standardQuantity: true,
+              standardUnit: true,
               gradeRecipes: {
                 orderBy: { gradeId: "asc" },
                 select: { gradeId: true, portionQuantity: true },
@@ -525,7 +528,23 @@ export async function readMaterialAllocationData(
       },
     },
   });
-  return { day, batches, allocations };
+  const standardUnitAliases = [
+    ...new Set(
+      batches.flatMap((batch) =>
+        batch.dishes.flatMap(({ Dish }) =>
+          Dish?.standardUnit ? [normalizedUnitText(Dish.standardUnit)] : [],
+        ),
+      ),
+    ),
+  ];
+  const unitGroups = standardUnitAliases.length
+    ? await measurementUnitRepository.findAliasGroups(tx, standardUnitAliases)
+    : [];
+  const countStandardUnits = unitGroups
+    .filter(({ group }) => group === "COUNT")
+    .map(({ alias }) => alias)
+    .sort();
+  return { day, batches, allocations, countStandardUnits };
 }
 
 export async function writeMaterialAllocation(

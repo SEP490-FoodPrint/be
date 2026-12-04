@@ -7,6 +7,9 @@ import express, { type RequestHandler } from "express";
 import { Prisma, type SampleStorageUnit } from "../src/generated/prisma/client";
 import { SampleStorageService } from "../src/modules/sample-storage/sample-storage.service";
 import { HttpError } from "../src/utils/http-error";
+import { RequestValidationError } from "../src/utils/request-validation";
+import { createRetainedSampleService } from "../src/modules/retained-sample/retained-sample.service";
+import type { SampleRow } from "../src/modules/retained-sample/retained-sample.repository";
 import { validateFoodSample } from "../src/modules/retained-sample/retained-sample.validation";
 import { createSampleStorageRouter } from "../src/modules/sample-storage/sample-storage.routes";
 import { globalErrorHandler } from "../src/middlewares/error.middleware";
@@ -540,4 +543,214 @@ void test("PR5 T049: validateFoodSample supports both planned-sample (omitted qu
     () => validateFoodSample({ ...base, unit: "g" }),
     (err: unknown) => err instanceof HttpError && err.statusCode === 400,
   );
+});
+
+function retainedSampleFixture(
+  countMinimum: string | null,
+  plan?: { quantity: string; unit: string },
+) {
+  const batchId = "11111111-1111-4111-8111-111111111110";
+  const dishId = "11111111-1111-4111-8111-111111111111";
+  const storage = storedUnit({ id: "11111111-1111-4111-8111-111111111112" });
+  const sampledAt = new Date("2026-11-25T04:00:00Z");
+  const principal = { ...kitchenStaff, role: "SCHOOL_KITCHEN_STAFF" } as const;
+  const aliases = new Map([
+    ["hop", { symbol: "hộp", group: "COUNT" }],
+    ["hộp", { symbol: "hộp", group: "COUNT" }],
+    ["gam", { symbol: "g", group: "MASS" }],
+    ["kg", { symbol: "kg", group: "MASS" }],
+    ["ml", { symbol: "ml", group: "VOLUME" }],
+  ]);
+  let saved: SampleRow | null = null;
+  const tx = {
+    $queryRaw: () => Promise.resolve([]),
+    user: {
+      findUnique: () =>
+        Promise.resolve({
+          ...principal,
+          status: "ACTIVE",
+          Role: {
+            code: principal.role,
+            type: "SCHOOL",
+            rolePermissions: principal.permissions.map((code) => ({
+              permission: { code, isActive: true },
+            })),
+          },
+          permissionDenials: [],
+        }),
+    },
+    school: { findUnique: () => Promise.resolve({ status: "ACTIVE" }) },
+    cookingBatch: {
+      findFirst: () =>
+        Promise.resolve({
+          status: "COMPLETED",
+          completedAt: new Date("2026-11-25T03:00:00Z"),
+          dishes: [
+            {
+              dishId,
+              sampleQuantity: plan ? new Prisma.Decimal(plan.quantity) : null,
+              sampleUnit: plan?.unit ?? null,
+            },
+          ],
+        }),
+    },
+    measurementUnitAlias: {
+      findUnique: ({ where }: { where: { alias: string } }) => {
+        assert.equal(plan, undefined);
+        const unit = aliases.get(where.alias);
+        return Promise.resolve(
+          unit
+            ? { unit: { ...unit, id: unit.symbol, status: "ACTIVE" } }
+            : null,
+        );
+      },
+    },
+    schoolSamplePolicy: {
+      findUnique: ({ where }: { where: { schoolId: string } }) => {
+        assert.equal(plan, undefined);
+        assert.equal(where.schoolId, principal.schoolId);
+        return Promise.resolve(
+          countMinimum === null
+            ? null
+            : {
+                sampleCountUnits: new Prisma.Decimal(countMinimum),
+              },
+        );
+      },
+    },
+    sampleStorageUnit: { findFirst: () => Promise.resolve(storage) },
+    retainedFoodSample: {
+      findUnique: () => Promise.resolve(saved),
+      findFirst: () => Promise.resolve(null),
+      count: () => Promise.resolve(0),
+      create: ({
+        data,
+      }: {
+        data: Omit<SampleRow, "quantity" | "unit" | "id" | "status"> & {
+          quantity: string;
+          unit: string;
+        };
+      }) => {
+        saved = {
+          ...data,
+          id: "sample-1",
+          quantity: new Prisma.Decimal(data.quantity),
+          status: "STORED",
+          storageUnit: { name: storage.name },
+          photoPublicId: null,
+          photoHash: null,
+          disposedAt: null,
+          disposalNote: null,
+          createdAt: sampledAt,
+          updatedAt: sampledAt,
+          CookingBatch: {
+            batchCode: "B-1",
+            mealType: "LUNCH",
+            plannedPortions: null,
+            BatchGroup: { id: "group-1", batchCode: "G-1" },
+          },
+          CookingBatchDish: { plannedPortions: null, Dish: { name: "Sữa" } },
+        };
+        return Promise.resolve(saved);
+      },
+    },
+  };
+  const db = {
+    $transaction: <T>(operation: (client: typeof tx) => Promise<T>) =>
+      operation(tx),
+  };
+  const service = createRetainedSampleService(undefined, () =>
+    Promise.resolve(db as never),
+  );
+  return {
+    create: async (quantity?: string, unit?: string) =>
+      service.create(
+        batchId,
+        validateFoodSample({
+          quantity,
+          unit,
+          storageUnitId: storage.id,
+          storageLocation: "Ngăn 1",
+          sampledAt: sampledAt.toISOString(),
+        }),
+        principal,
+      ),
+    saved: () => saved,
+  };
+}
+
+void test("TC7 lưu 1 hộp với mức 1 và nhận diện gửi lại theo ký hiệu đã chuẩn hóa", async () => {
+  const fixture = retainedSampleFixture("1");
+  assert.equal((await fixture.create("1", " HOP ")).created, true);
+  assert.equal(fixture.saved()?.unit, "hộp");
+  assert.equal(fixture.saved()?.quantity?.toString(), "1");
+  assert.equal((await fixture.create("1.000", "hộp")).created, false);
+});
+
+for (const [quantity, minimum] of [
+  ["0.5", "1"],
+  ["1.5", "2"],
+  ["0.5", null],
+] as const) {
+  void test(`TC7 từ chối ${quantity} hộp với mức ${minimum ?? "mặc định 1"}`, async () => {
+    const fixture = retainedSampleFixture(minimum);
+    await assert.rejects(fixture.create(quantity, "hộp"), {
+      statusCode: 400,
+      message: `Mẫu theo đơn vị đếm tối thiểu ${minimum ?? "1"} hộp theo cấu hình lưu mẫu của trường`,
+    });
+    assert.equal(fixture.saved(), null);
+  });
+}
+
+void test("TC7 lưu 1.5 hộp với mức 1", async () => {
+  const fixture = retainedSampleFixture("1");
+  const sample = await fixture.create("1.5", "hộp");
+  assert.equal(sample.quantity, "1.5");
+  assert.equal(sample.unit, "hộp");
+});
+
+void test("TC7 validation từ chối 90 g theo QĐ 1246", async () => {
+  await assert.rejects(retainedSampleFixture(null).create("90", "g"), {
+    statusCode: 400,
+    fields: [
+      {
+        field: "quantity",
+        message: "Mẫu thức ăn đặc tối thiểu 100 g (QĐ 1246/QĐ-BYT)",
+      },
+    ],
+  } satisfies Partial<RequestValidationError>);
+});
+
+void test("Bí danh gam cũng phải đạt tối thiểu 100 g", async () => {
+  await assert.rejects(retainedSampleFixture(null).create("90", "gam"), {
+    statusCode: 400,
+    message: "Mẫu thức ăn đặc tối thiểu 100 g (QĐ 1246/QĐ-BYT)",
+  });
+});
+
+void test("TC7 lưu 150 ml", async () => {
+  const sample = await retainedSampleFixture(null).create("150", "ml");
+  assert.equal(sample.quantity, "150");
+  assert.equal(sample.unit, "ml");
+});
+
+void test("TC7 từ chối đơn vị chưa có trong danh mục với mã 422", async () => {
+  await assert.rejects(retainedSampleFixture(null).create("1", "không rõ"), {
+    statusCode: 422,
+    message: "Đơn vị “không rõ” chưa có trong danh mục",
+  });
+});
+
+void test("TC7 từ chối kg dù có trong danh mục", async () => {
+  await assert.rejects(retainedSampleFixture(null).create("1", "kg"), {
+    statusCode: 400,
+    message: "Đơn vị mẫu lưu phải là g, ml hoặc đơn vị đếm (quả, hộp, cái…)",
+  });
+});
+
+void test("TC7 lưu 0.5 cái từ kế hoạch mẫu với mức trường là 2", async () => {
+  const fixture = retainedSampleFixture("2", { quantity: "0.5", unit: "cái" });
+  const sample = await fixture.create();
+  assert.equal(sample.quantity, "0.5");
+  assert.equal(sample.unit, "cái");
 });

@@ -32,6 +32,8 @@ import {
   splitRound2,
   type SampleLine,
 } from "../kitchen/sample-planner";
+import { measurementUnitGroups } from "../measurement-unit/measurement-unit.service";
+import { normalizedUnitText } from "../measurement-unit/measurement-unit.validation";
 import { organizationRepository } from "../organization/organization.repository";
 import {
   roundSampleRepository as samples,
@@ -57,6 +59,16 @@ type D = Prisma.Decimal;
 const Decimal = Prisma.Decimal;
 
 export type SamplePolicy = "CUT" | "TOP_UP" | "STOCK";
+
+function storedSampleUnitGroups(
+  tx: Tx,
+  dishes: readonly { sampleUnit: string | null }[],
+) {
+  return measurementUnitGroups(
+    tx,
+    dishes.flatMap(({ sampleUnit }) => (sampleUnit ? [sampleUnit] : [])),
+  );
+}
 
 function mealKey(occurrence: RoundOccurrence): RoundMeal {
   if (occurrence.mealType !== "LUNCH" && occurrence.mealType !== "AFTERNOON")
@@ -362,6 +374,7 @@ export async function applyBatchSample(
         select: {
           dishId: true,
           sampleRatio: true,
+          sampleUnit: true,
           Dish: {
             select: {
               dishIngredientEntries: {
@@ -416,6 +429,7 @@ export async function applyBatchSample(
       })
     ).map(({ ingredientEntryId }) => ingredientEntryId),
   );
+  const unitGroups = await storedSampleUnitGroups(tx, batch.dishes);
   const cut: CutTotals = new Map();
   for (const dish of batch.dishes) {
     if (!dish.sampleRatio) continue;
@@ -433,6 +447,9 @@ export async function applyBatchSample(
         wasteRate: line.IngredientEntry.wasteRate,
       })),
       dish.sampleRatio,
+      dish.sampleUnit
+        ? unitGroups.get(normalizedUnitText(dish.sampleUnit))
+        : undefined,
     );
     const rows = batch.cookingBatchLots
       .filter((row) => row.dishId === dish.dishId)
@@ -561,6 +578,7 @@ export async function applyMealSeasoningSample(
     where: { cookingBatchId: { in: [...batchIds] } },
     select: {
       sampleRatio: true,
+      sampleUnit: true,
       Dish: {
         select: {
           dishIngredientEntries: {
@@ -578,6 +596,7 @@ export async function applyMealSeasoningSample(
       },
     },
   });
+  const unitGroups = await storedSampleUnitGroups(tx, batches);
   for (const batch of batches) {
     if (!batch.sampleRatio) continue;
     const lines = sampleLines(
@@ -592,6 +611,9 @@ export async function applyMealSeasoningSample(
           wasteRate: line.IngredientEntry.wasteRate,
         })),
       batch.sampleRatio,
+      batch.sampleUnit
+        ? unitGroups.get(normalizedUnitText(batch.sampleUnit))
+        : undefined,
     );
     for (const line of lines) {
       const current = needs.get(line.ingredientEntryId);
@@ -885,6 +907,10 @@ export async function planRoundDish(
     phase === "ROUND1_NO_FRESH",
   );
   const policy = await organizationRepository.findSamplePolicy(schoolId, tx);
+  const unitGroups = await measurementUnitGroups(
+    tx,
+    occurrences.map(({ Dish }) => Dish.standardUnit),
+  );
   const plans: MealPlan[] = [];
   for (const [index, meal] of meals.entries()) {
     const occurrence = occurrences[index];
@@ -987,11 +1013,14 @@ export async function planRoundDish(
     if (!standardLines.length)
       throw new HttpError(409, "Món chưa có công thức.");
     const standard = occurrence.Dish.standardQuantity;
+    const standardUnit = occurrence.Dish.standardUnit;
+    const standardGroup = unitGroups.get(normalizedUnitText(standardUnit));
     const { amount, unit } = sampleAmountFor(
-      occurrence.Dish.standardUnit,
+      standardUnit,
+      standardGroup,
       policy,
     );
-    const ratio = sampleRatio(standard, amount, standardLines);
+    const ratio = sampleRatio(standard, amount, standardLines, standardGroup);
     plans.push({
       meal,
       key,
@@ -1001,7 +1030,7 @@ export async function planRoundDish(
       portions,
       menu,
       recipe: member.recipe,
-      lines: sampleLines(standardLines, ratio.ratio).filter(
+      lines: sampleLines(standardLines, ratio.ratio, standardGroup).filter(
         (line) => !shared.has(line.ingredientEntryId),
       ),
       standard,
@@ -1483,6 +1512,7 @@ export async function refreshCompensations(
     },
     select: {
       sampleRatio: true,
+      sampleUnit: true,
       menuDayId: true,
       mealType: true,
       Dish: {
@@ -1502,6 +1532,7 @@ export async function refreshCompensations(
       },
     },
   });
+  const unitGroups = await storedSampleUnitGroups(tx, pending);
   for (const batch of pending) {
     if (!batch.sampleRatio) continue;
     const shared = new Set(
@@ -1528,6 +1559,9 @@ export async function refreshCompensations(
           wasteRate: line.IngredientEntry.wasteRate,
         })),
       batch.sampleRatio,
+      batch.sampleUnit
+        ? unitGroups.get(normalizedUnitText(batch.sampleUnit))
+        : undefined,
     );
     for (const line of lines)
       addCut(totals, line.ingredientEntryId, line.gross, line.unit);

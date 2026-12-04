@@ -1,6 +1,9 @@
 import { servesMenu } from "./batch-menus";
 import { createHash, randomBytes } from "node:crypto";
-import type { MaterialPlanResponseDTO } from "./material-allocation.response.dto";
+import type {
+  MaterialPlanResponseDTO,
+  PublicMaterialPlanDTO,
+} from "./material-allocation.response.dto";
 import { z } from "zod";
 import { readMealPortionDemand } from "../kitchen/kitchen.service";
 import { materialDishDemand } from "./material-allocation-history";
@@ -38,6 +41,7 @@ import {
   type MaterialEntry,
 } from "./material-allocation";
 import { gradeDishLines } from "../../utils/dish-portion";
+import { normalizedUnitText } from "../measurement-unit/measurement-unit.validation";
 
 const line = z.object({
   ingredientId: z.string(),
@@ -77,8 +81,38 @@ export async function readValidatedMaterialData(
 export const allocationDateFormat = new Intl.DateTimeFormat("sv-SE", {
   timeZone: "Asia/Ho_Chi_Minh",
 });
-export const allocationHash = (value: unknown) =>
-  createHash("sha256").update(JSON.stringify(value)).digest("hex");
+type AllocationRevisionData = {
+  day: unknown;
+  batches: {
+    dishes: { dishId: string; Dish?: { standardUnit?: string } }[];
+  }[];
+  allocations: unknown;
+  countStandardUnits?: string[];
+};
+
+export function allocationHash(
+  value:
+    | { date: string; input: MaterialPlanRequest; data: AllocationRevisionData }
+    | { draft: string; source: string | null },
+) {
+  if ("data" in value) {
+    // Giữ mã phiên bản nguồn của bản nháp cũ khi thêm đơn vị hiển thị.
+    const batches = value.data.batches.map((batch) => ({
+      ...batch,
+      dishes: batch.dishes.map((dish) =>
+        dish.Dish
+          ? { ...dish, Dish: { ...dish.Dish, standardUnit: undefined } }
+          : dish,
+      ),
+    }));
+    value = {
+      ...value,
+      data: { ...value.data, batches, countStandardUnits: undefined },
+    };
+  }
+  return createHash("sha256").update(JSON.stringify(value)).digest("hex");
+}
+
 function scope(principal: AuthPrincipal) {
   if (principal.orgType !== "SCHOOL" || !principal.schoolId)
     throw new HttpError(403, "Yêu cầu tài khoản trường");
@@ -258,6 +292,16 @@ function allocateEditedRows(
       quantity: item.quantity.toFixed(9),
     })),
   };
+}
+
+function standardUnitsByDish(
+  batches: Awaited<ReturnType<typeof readMaterialAllocationData>>["batches"],
+) {
+  const units = new Map<string, string>();
+  for (const batch of batches)
+    for (const { dishId, Dish } of batch.dishes)
+      if (Dish?.standardUnit) units.set(dishId, Dish.standardUnit);
+  return units;
 }
 
 export function buildMaterialPlan(
@@ -642,10 +686,15 @@ export function buildMaterialPlan(
     return planMaterialAllocation(part, own, deadline);
   });
   const entries = results.flatMap((result) => result.entries);
+  const dishUnits = standardUnitsByDish(batches);
+  const countUnits = new Set(data.countStandardUnits);
+  const isCount = (unit: string | null) =>
+    unit !== null && countUnits.has(normalizedUnitText(unit));
   const rows = entries.map((entry) => {
     const demand = demands.find(
       (d) => d.id === entry.demandId && d.dishId === entry.dishId,
     )!;
+    const standardUnit = dishUnits.get(entry.dishId) ?? null;
     return {
       ...entry,
       materials: entry.materials.map((material) => ({
@@ -664,11 +713,16 @@ export function buildMaterialPlan(
           .find((d) => d.dishId === entry.dishId)?.Dish.name ?? "Món ăn",
       batchNumber:
         batches.find((b) => b.id === entry.batchId)?.batchNumber ?? null,
-      massKg: entry.materials
-        .filter((m) => m.unit === "g")
-        .reduce((sum, m) => sum.add(m.quantity), new Prisma.Decimal(0))
-        .div(1000)
-        .toFixed(9),
+      standardUnit,
+      massKg: isCount(standardUnit)
+        ? null
+        : entry.materials
+            .reduce((sum, material) => {
+              const amount = canonicalAmount(material.quantity, material.unit);
+              return amount.unit === "g" ? sum.add(amount.quantity) : sum;
+            }, new Prisma.Decimal(0))
+            .div(1000)
+            .toFixed(9),
     };
   });
   const totals = demands.map((demand) => ({
@@ -691,21 +745,14 @@ export function buildMaterialPlan(
       (row) => row.gradeId + ":" + row.dishId === key,
     );
     const first = members[0];
-    const requiredMass = members.reduce(
-      (sum, d) =>
-        sum.add(
-          d.recipes[0].lines.reduce((mass, l) => {
-            const q = canonicalAmount(l.quantityPerPortion, l.unit);
-            return q.unit === "g" ? mass.add(q.quantity.mul(d.portions)) : mass;
-          }, new Prisma.Decimal(0)),
-        ),
-      new Prisma.Decimal(0),
-    );
+    const standardUnit = dishUnits.get(first.dishId) ?? null;
+    const countBased = isCount(standardUnit);
     return {
       gradeId: first.gradeId,
       dishId: first.dishId,
       gradeName: first.gradeName,
       dishName: matching[0]?.dishName ?? "Món",
+      standardUnit,
       requiredPortions: new Prisma.Decimal(
         members.reduce((sum, d) => sum + d.portions, 0),
       ).toFixed(2),
@@ -715,10 +762,32 @@ export function buildMaterialPlan(
           new Prisma.Decimal(0),
         )
         .toFixed(2),
-      requiredMassKg: requiredMass.div(1000).toFixed(9),
-      allocatedMassKg: matching
-        .reduce((sum, row) => sum.add(row.massKg), new Prisma.Decimal(0))
-        .toFixed(9),
+      requiredMassKg: countBased
+        ? null
+        : members
+            .reduce(
+              (sum, demand) =>
+                demand.recipes[0].lines.reduce((mass, line) => {
+                  const amount = canonicalAmount(
+                    line.quantityPerPortion,
+                    line.unit,
+                  );
+                  return amount.unit === "g"
+                    ? mass.add(amount.quantity.mul(demand.portions))
+                    : mass;
+                }, sum),
+              new Prisma.Decimal(0),
+            )
+            .div(1000)
+            .toFixed(9),
+      allocatedMassKg: countBased
+        ? null
+        : matching
+            .reduce(
+              (sum, row) => sum.add(row.massKg ?? 0),
+              new Prisma.Decimal(0),
+            )
+            .toFixed(9),
       availability: first.recipes.map((recipe) => {
         const capacities = recipe.lines.map((l) => {
           const standard = canonicalAmount(l.quantityPerPortion, l.unit);
@@ -774,22 +843,45 @@ function assertSuggestible(
   if (day.status !== "READY") throw new HttpError(409, day.message, day.status);
 }
 
+type StoredMaterialPlan = Omit<
+  MaterialPlanResponseDTO,
+  "entries" | "groups"
+> & {
+  entries: (Omit<MaterialPlanResponseDTO["entries"][number], "standardUnit"> & {
+    standardUnit?: string | null;
+  })[];
+  groups: (Omit<MaterialPlanResponseDTO["groups"][number], "standardUnit"> & {
+    standardUnit?: string | null;
+  })[];
+};
+
 /**
  * Trang phân bổ không hiển thị nguyên liệu cấp: bỏ lượng nguyên liệu, khối lượng
  * và số dư nguồn khỏi phản hồi. Bản lưu trong DB vẫn giữ để áp dụng đúng lượng cấp.
  */
-export function publicMaterialPlan({
-  remaining: _remaining,
-  ...plan
-}: MaterialPlanResponseDTO) {
+export function publicMaterialPlan(
+  { remaining: _remaining, ...plan }: StoredMaterialPlan,
+  dishUnits?: ReadonlyMap<string, string>,
+): PublicMaterialPlanDTO {
   return {
     ...plan,
     entries: plan.entries.map(
-      ({ materials: _materials, massKg: _massKg, ...entry }) => entry,
+      ({ materials: _materials, massKg: _massKg, ...entry }) => ({
+        ...entry,
+        standardUnit:
+          entry.standardUnit ?? dishUnits?.get(entry.dishId) ?? null,
+      }),
     ),
     groups: plan.groups.map(
-      ({ requiredMassKg: _required, allocatedMassKg: _allocated, ...group }) =>
-        group,
+      ({
+        requiredMassKg: _required,
+        allocatedMassKg: _allocated,
+        ...group
+      }) => ({
+        ...group,
+        standardUnit:
+          group.standardUnit ?? dishUnits?.get(group.dishId) ?? null,
+      }),
     ),
   };
 }
@@ -894,7 +986,8 @@ export function createMaterialAllocationService(
             materialEditing: true,
             editorGrades,
             materialPlan: publicMaterialPlan(
-              draft.plan as unknown as MaterialPlanResponseDTO,
+              draft.plan as unknown as StoredMaterialPlan,
+              standardUnitsByDish(current.batches),
             ),
             draftRevision: allocationHash({
               draft: draft.revision,
@@ -982,7 +1075,7 @@ export function createMaterialAllocationService(
               "ALLOCATION_STALE",
             );
           const previous = working
-            ? (working.plan as unknown as MaterialPlanResponseDTO).entries
+            ? (working.plan as unknown as StoredMaterialPlan).entries
             : persistedEntries(data);
           const changed = input.rows === undefined ? previous : input.rows;
           if (!apply && !input.rows)
