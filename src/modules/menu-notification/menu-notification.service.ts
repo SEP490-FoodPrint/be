@@ -294,6 +294,45 @@ export async function notifyMenuDecision(
         `menu-kitchen/${menu.id}/${decision.reviewedAt.getTime()}/${email}`,
       db,
     );
+    // Thực đơn cuối cùng của tuần vừa duyệt: báo BQL NL tạo yêu cầu nhập hàng Đợt 1 cho cả tuần.
+    const weekMenus = await repository.weekMenus(
+      db,
+      menu.schoolId,
+      menu.weekStartDate,
+    );
+    if (weekMenus.every((row) => row.status === "APPROVED")) {
+      const weekText = isoDate(menu.weekStartDate);
+      const supplySubject = `[FoodPrint] Thực đơn tuần ${week} đã duyệt: tạo yêu cầu nhập hàng Đợt 1`;
+      const supplyLink = appLink(
+        `/school/ingredient-orders?weekStart=${weekText}`,
+      );
+      queued += await queueToEach(
+        await menuRecipients(db, menu.schoolId, [], "INGREDIENT"),
+        supplySubject,
+        (fullName) => ({
+          title: supplySubject,
+          preheader: supplySubject,
+          greeting: `Kính gửi ${fullName},`,
+          intro: [
+            "Ban Giám hiệu đã duyệt toàn bộ thực đơn của tuần. Vui lòng tạo yêu cầu nhập hàng Đợt 1 cho cả tuần và đặt giờ giao từng ngày.",
+          ],
+          fields: [
+            { label: "Trường", value: menu.School.name },
+            { label: "Tuần", value: week },
+          ],
+          ...(supplyLink
+            ? {
+                action: {
+                  label: "Tạo yêu cầu Đợt 1 theo tuần",
+                  url: supplyLink,
+                },
+              }
+            : {}),
+        }),
+        (email) => `supply-week-ready/${menu.schoolId}/${weekText}/${email}`,
+        db,
+      );
+    }
   }
   return queued;
 }

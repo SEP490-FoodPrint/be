@@ -73,6 +73,7 @@ export const RESOURCE_PERMISSIONS = {
   ingredient: ["ingredient.view", "ingredient.manage"],
   menu: ["menu.view"],
   "supply-order": ["supply_request.view"],
+  "supply-week": ["supply_request.view"],
   warehouse: ["inventory.view"],
   kitchen: ["cooking_batch.view"],
   "meal-attendance": ["daily_meal_portion.view"],
@@ -191,6 +192,14 @@ export const listScopes = {
   },
   "supply-order": (p: AuthPrincipal): Prisma.SupplyRequestWhereInput => {
     assertPermission(p, ...RESOURCE_PERMISSIONS["supply-order"]);
+    if (p.orgType === "SYSTEM") return {};
+    if (p.orgType === "SCHOOL") return { schoolId: school(p) };
+    if (p.orgType === "SUPPLIER") return { supplierId: supplier(p) };
+    throw new HttpError(403, "Bạn không có quyền xem nội dung này.");
+  },
+  /** Yêu cầu nhập hàng Đợt 1 theo tuần (specs/weekly-batch1-order). */
+  "supply-week": (p: AuthPrincipal): Prisma.SupplyRequestWeekWhereInput => {
+    assertPermission(p, ...RESOURCE_PERMISSIONS["supply-week"]);
     if (p.orgType === "SYSTEM") return {};
     if (p.orgType === "SCHOOL") return { schoolId: school(p) };
     if (p.orgType === "SUPPLIER") return { supplierId: supplier(p) };
