@@ -975,6 +975,8 @@ model IngredientEntry {
 
   supplyRoundCompensations SupplyRoundCompensation[]
 
+  supplyRequestWeekSources SupplyRequestWeekSource[]
+
   @@unique([schoolId, ingredientId])
   @@index([schoolId], map: "idx_ingredient_entries_school_id")
   @@index([ingredientId], map: "idx_ingredient_entries_ingredient_id")
@@ -1593,6 +1595,7 @@ model SchoolSupplierRelationship {
 /// CHECK constraints are defined in the source SQL and are not represented in Prisma.
 model School {
   mealAllocationDrafts        MealAllocationDraft[]
+  supplyRequestWeeks          SupplyRequestWeek[]
   id                          String                         @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
   name                        String                         @db.VarChar(255)
   code                        String?                        @db.VarChar(80)
@@ -1698,25 +1701,26 @@ model SchoolAcademicYear {
 
 /// Supplier-owned source/production facilities. IngredientLot may record the facility that supplied that specific lot.
 model SourceFacility {
-  id              String          @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
-  supplierId      String          @map("supplier_id") @db.Uuid
-  facilityCode    String?         @map("facility_code") @db.VarChar(80)
-  name            String          @db.VarChar(255)
-  address         String?         @db.Text
-  contactName     String?         @map("contact_name") @db.VarChar(255)
-  contactPhone    String?         @map("contact_phone") @db.VarChar(30)
-  contactEmail    String?         @map("contact_email") @db.Citext
-  status          EntityStatus    @default(ACTIVE)
-  isVisible       Boolean         @default(true) @map("is_visible") @db.Boolean
-  createdByUserId String?         @map("created_by_user_id") @db.Uuid
-  updatedByUserId String?         @map("updated_by_user_id") @db.Uuid
-  createdAt       DateTime        @default(now()) @map("created_at") @db.Timestamptz(6)
-  updatedAt       DateTime        @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
-  Supplier        Supplier        @relation("source_facilities_supplier_id__suppliers", fields: [supplierId], references: [id], onDelete: Restrict, onUpdate: NoAction)
-  createdByUser   User?           @relation("source_facilities_created_by_user_id__users", fields: [createdByUserId], references: [id], onDelete: Restrict, onUpdate: NoAction)
-  updatedByUser   User?           @relation("source_facilities_updated_by_user_id__users", fields: [updatedByUserId], references: [id], onDelete: Restrict, onUpdate: NoAction)
-  deliveryItems   DeliveryItem[]  @relation("delivery_items_source_facility_id__source_facilities")
-  ingredientLots  IngredientLot[] @relation("ingredient_lots_source_facility_id__source_facilities")
+  id                       String                    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  supplierId               String                    @map("supplier_id") @db.Uuid
+  facilityCode             String?                   @map("facility_code") @db.VarChar(80)
+  name                     String                    @db.VarChar(255)
+  address                  String?                   @db.Text
+  contactName              String?                   @map("contact_name") @db.VarChar(255)
+  contactPhone             String?                   @map("contact_phone") @db.VarChar(30)
+  contactEmail             String?                   @map("contact_email") @db.Citext
+  status                   EntityStatus              @default(ACTIVE)
+  isVisible                Boolean                   @default(true) @map("is_visible") @db.Boolean
+  createdByUserId          String?                   @map("created_by_user_id") @db.Uuid
+  updatedByUserId          String?                   @map("updated_by_user_id") @db.Uuid
+  createdAt                DateTime                  @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt                DateTime                  @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+  Supplier                 Supplier                  @relation("source_facilities_supplier_id__suppliers", fields: [supplierId], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  createdByUser            User?                     @relation("source_facilities_created_by_user_id__users", fields: [createdByUserId], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  updatedByUser            User?                     @relation("source_facilities_updated_by_user_id__users", fields: [updatedByUserId], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  deliveryItems            DeliveryItem[]            @relation("delivery_items_source_facility_id__source_facilities")
+  ingredientLots           IngredientLot[]           @relation("ingredient_lots_source_facility_id__source_facilities")
+  supplyRequestWeekSources SupplyRequestWeekSource[]
 
   @@unique([supplierId, name])
   @@unique([supplierId, facilityCode], map: "uq_source_facility_supplier_code", where: raw("facility_code IS NOT NULL"))
@@ -1749,6 +1753,7 @@ model SupplierCertification {
 
 model Supplier {
   id                           String                                @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  supplyRequestWeeks           SupplyRequestWeek[]
   name                         String                                @db.VarChar(255)
   taxCode                      String?                               @map("tax_code") @db.VarChar(80)
   email                        String?                               @db.Citext
@@ -1833,12 +1838,19 @@ model SupplyRequest {
   acceptedByUser        User?                   @relation("supply_requests_accepted_by_user_id__users", fields: [acceptedByUserId], references: [id], onDelete: Restrict, onUpdate: NoAction)
   supplyRequestItems    SupplyRequestItem[]     @relation("supply_request_items_supply_request_id__supply_requests")
   deliveries            Delivery[]              @relation("deliveries_supply_request_id__supply_requests")
+  /// Yêu cầu nhập hàng tuần (specs/weekly-batch1-order); NULL với đơn cũ, Đợt 2 và đồ khô.
+  weekId                String?                 @map("week_id") @db.Uuid
+  /// Giờ giao (giờ Việt Nam) của đơn ngày thuộc yêu cầu tuần.
+  requestedDeliveryTime DateTime?               @map("requested_delivery_time") @db.Time(6)
+  week                  SupplyRequestWeek?      @relation(fields: [weekId], references: [id], onDelete: Restrict, onUpdate: NoAction)
 
   @@unique([requestNo])
   @@index([acceptedByUserId], map: "idx_supply_requests_accepted_by")
   @@index([schoolId, requestedDeliveryDate, orderType, batchNo], map: "idx_supply_requests_school_date_type_batch")
   @@index([schoolId, status], map: "idx_supply_requests_school_status")
   @@index([supplierId, status], map: "idx_supply_requests_supplier_status")
+  @@index([weekId], map: "idx_supply_requests_week")
+  @@unique([weekId, requestedDeliveryDate], map: "uq_supply_requests_week_day", where: raw("(week_id IS NOT NULL)"))
   @@map("supply_requests")
   @@schema("foodprint")
 }
@@ -1848,6 +1860,8 @@ model SupplyRequest {
 /// CHECK constraints are defined in the source SQL and are not represented in Prisma.
 model User {
   id                                           String                             @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  createdSupplyRequestWeeks                    SupplyRequestWeek[]                @relation("supply_request_weeks_created_by")
+  acceptedSupplyRequestWeeks                   SupplyRequestWeek[]                @relation("supply_request_weeks_accepted_by")
   roleId                                       String                             @map("role_id") @db.Uuid
   roleCode                                     String                             @map("role_code") @db.VarChar(60)
   schoolId                                     String?                            @map("school_id") @db.Uuid
@@ -3184,5 +3198,50 @@ model LotExpiryAlertDispatch {
 
   @@unique([ingredientLotId], map: "uq_lot_expiry_alert_dispatches_lot")
   @@map("lot_expiry_alert_dispatches")
+  @@schema("foodprint")
+}
+
+/// Yêu cầu nhập hàng Đợt 1 theo tuần của một NCC (specs/weekly-batch1-order). Mã FP-WR-NNNNN.
+/// CHECK constraints are defined in the migration SQL.
+model SupplyRequestWeek {
+  id               String                    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  code             String                    @unique(map: "uq_supply_request_weeks_code") @db.VarChar(20)
+  schoolId         String                    @map("school_id") @db.Uuid
+  supplierId       String                    @map("supplier_id") @db.Uuid
+  /// Thứ Hai của tuần.
+  weekStartDate    DateTime                  @map("week_start_date") @db.Date
+  note             String?                   @db.Text
+  /// Biển số xe NCC nhập khi tiếp nhận tuần; dùng khi tự chuyển phiếu giao sang đang giao.
+  vehiclePlate     String?                   @map("vehicle_plate") @db.VarChar(40)
+  createdByUserId  String                    @map("created_by_user_id") @db.Uuid
+  acceptedByUserId String?                   @map("accepted_by_user_id") @db.Uuid
+  acceptedAt       DateTime?                 @map("accepted_at") @db.Timestamptz(6)
+  createdAt        DateTime                  @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt        DateTime                  @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+  school           School                    @relation(fields: [schoolId], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  supplier         Supplier                  @relation(fields: [supplierId], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  createdByUser    User                      @relation("supply_request_weeks_created_by", fields: [createdByUserId], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  acceptedByUser   User?                     @relation("supply_request_weeks_accepted_by", fields: [acceptedByUserId], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  requests         SupplyRequest[]
+  sources          SupplyRequestWeekSource[]
+
+  @@unique([schoolId, supplierId, weekStartDate], map: "uq_supply_request_weeks_school_supplier_week")
+  @@index([supplierId, weekStartDate], map: "idx_supply_request_weeks_supplier_week")
+  @@map("supply_request_weeks")
+  @@schema("foodprint")
+}
+
+/// Cơ sở cung ứng NCC chọn cho từng nguyên liệu của yêu cầu tuần.
+model SupplyRequestWeekSource {
+  weekId            String            @map("week_id") @db.Uuid
+  ingredientEntryId String            @map("ingredient_entry_id") @db.Uuid
+  sourceFacilityId  String            @map("source_facility_id") @db.Uuid
+  week              SupplyRequestWeek @relation(fields: [weekId], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  ingredientEntry   IngredientEntry   @relation(fields: [ingredientEntryId], references: [id], onDelete: Restrict, onUpdate: NoAction, map: "supply_request_week_sources_entry_fkey")
+  sourceFacility    SourceFacility    @relation(fields: [sourceFacilityId], references: [id], onDelete: Restrict, onUpdate: NoAction, map: "supply_request_week_sources_facility_fkey")
+
+  @@id([weekId, ingredientEntryId])
+  @@index([sourceFacilityId], map: "idx_supply_request_week_sources_facility")
+  @@map("supply_request_week_sources")
   @@schema("foodprint")
 }

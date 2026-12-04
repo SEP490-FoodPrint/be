@@ -518,16 +518,19 @@ void test("T3/T4: batch 2 rule follows batchNo, never requestNo", async () => {
       ),
     { statusCode: 409 },
   );
+  // Đợt 1 đồ tươi chỉ tạo theo tuần (specs/weekly-batch1-order FR-009), kể cả mã đuôi -D2.
   const free = draftService("DIRECT_USE", [{ name: "1A" }]);
-  const result = await free.service.createOrderDraft(
-    principal,
-    orderPayload({
-      ...baseOrder,
-      requestNo: "PN-X-D2",
-      orderType: "DIRECT_USE",
-      batchNo: 1,
-    }),
+  await assert.rejects(
+    () =>
+      free.service.createOrderDraft(
+        principal,
+        orderPayload({
+          ...baseOrder,
+          requestNo: "PN-X-D2",
+          orderType: "DIRECT_USE",
+          batchNo: 1,
+        }),
+      ),
+    { statusCode: 409, message: /theo tuần/ },
   );
-  assert.equal(result.batchNo, 1);
-  assert.equal(result.orderType, "DIRECT_USE");
 });

@@ -116,6 +116,7 @@ const acceptedSelect = {
   id: true,
   supplierId: true,
   status: true,
+  weekId: true,
   acceptedByUserId: true,
   acceptedAt: true,
 } as const satisfies Prisma.SupplyRequestSelect;

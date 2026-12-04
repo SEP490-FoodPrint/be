@@ -41,6 +41,7 @@ function setup() {
     id,
     supplierId,
     status: "SENT",
+    weekId: null,
     acceptedAt: null,
     acceptedByUserId: null,
   };
@@ -1233,4 +1234,14 @@ void test("T111 accept preserves 4-field receipt without creating delivery and p
   );
   assert.equal(supplierListCalls, 2);
   assert.equal(pickNextAction(auditReceive.items[0]), "VIEW_DELIVERY");
+});
+
+void test("đơn ngày của yêu cầu tuần không tiếp nhận lẻ được (specs/weekly-batch1-order)", async () => {
+  const f = setup();
+  f.setOrder({ ...f.order, weekId: "00000000-0000-4000-8000-0000000000e1" });
+  await assert.rejects(() => f.service.accept({ id }, supplier), {
+    statusCode: 409,
+    message: /theo tuần/,
+  });
+  assert.equal(f.changed, 0);
 });

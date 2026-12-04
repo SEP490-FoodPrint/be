@@ -2,7 +2,8 @@ import type { Prisma, PrismaClient } from "../../generated/prisma/client";
 import { ROLES } from "../../constants/roles";
 
 export type MenuNotificationDb = PrismaClient | Prisma.TransactionClient;
-export type MenuEmailAudience = "BOARD" | "NUTRITION" | "KITCHEN";
+export type MenuEmailAudience =
+  "BOARD" | "NUTRITION" | "KITCHEN" | "INGREDIENT";
 
 const menuSelect = {
   id: true,
@@ -64,6 +65,9 @@ export const menuNotificationRepository = {
       };
     } else if (audience === "KITCHEN") {
       access = { roleCode: ROLES.SCHOOL_KITCHEN_STAFF, AND: [view] };
+    } else if (audience === "INGREDIENT") {
+      // BQL NL: người tạo được yêu cầu nhập hàng (specs/weekly-batch1-order FR-008).
+      access = effective(schoolId, "supply_request.create");
     } else {
       access = {
         OR: [
