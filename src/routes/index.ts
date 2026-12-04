@@ -18,6 +18,7 @@ import { createOrganizationRouter } from "../modules/organization/organization.r
 import { createIngredientRouter } from "../modules/ingredient/ingredient.routes";
 import { createMenuRouter } from "../modules/menu/menu.routes";
 import { createSupplyOrderRouter } from "../modules/supply-order/supply-order.routes";
+import { createSupplyWeekRouter } from "../modules/supply-week/supply-week.routes";
 import { createWarehouseRouter } from "../modules/warehouse/warehouse.routes";
 import { createKitchenRouter } from "../modules/kitchen/kitchen.routes";
 import { createMealAttendanceRouter } from "../modules/meal-attendance/meal-attendance.routes";
@@ -147,6 +148,10 @@ export function createApiRouter(
   router.use(
     "/supply-requests",
     createSupplyOrderRouter(undefined, authHandler),
+  );
+  router.use(
+    "/supply-request-weeks",
+    createSupplyWeekRouter(undefined, authHandler),
   );
   router.use("/ingredient-lots", createWarehouseRouter(undefined, authHandler));
   router.use("/cooking-batches", createKitchenRouter(undefined, authHandler));

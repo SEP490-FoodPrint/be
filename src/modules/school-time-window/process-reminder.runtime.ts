@@ -133,9 +133,11 @@ export async function runProcessReminders(
     repository.reminderRoles(db),
     repository.activeSchools(db, { processes, ...range }),
   ]);
-  const due = schools.flatMap((school) =>
-    dueProcessReminders(school, rules, now),
-  );
+  // Đợt 1 tạo theo tuần ngay khi thực đơn tuần được duyệt (email báo riêng), không nhắc theo giờ hằng ngày
+  // (specs/weekly-batch1-order FR-008).
+  const due = schools
+    .flatMap((school) => dueProcessReminders(school, rules, now))
+    .filter((reminder) => reminder.process !== "SUPPLY_REQUEST_BATCH_1");
   if (!due.length) return result;
 
   const sent = new Set(

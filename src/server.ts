@@ -14,6 +14,7 @@ import { startComplaintAutoCloseRuntime } from "./utils/complaint-auto-close";
 import { startProcessReminderRuntime } from "./modules/school-time-window/process-reminder.runtime";
 import { startLotExpiryAlertRuntime } from "./modules/warehouse/lot-expiry-alert";
 import { startBlockchainAnchorRuntime } from "./modules/blockchain-proof/blockchain-anchor.runtime";
+import { startSupplyWeekDispatchRuntime } from "./modules/supply-week/supply-week-dispatch.runtime";
 
 const PORT = Number(process.env.PORT || 5000);
 let emailRuntime: Awaited<ReturnType<typeof startEmailRuntime>> | undefined;
@@ -23,6 +24,8 @@ let processReminderRuntime:
   ReturnType<typeof startProcessReminderRuntime> | undefined;
 let lotExpiryAlertRuntime:
   ReturnType<typeof startLotExpiryAlertRuntime> | undefined;
+let supplyWeekDispatchRuntime:
+  ReturnType<typeof startSupplyWeekDispatchRuntime> | undefined;
 let anchorRuntime:
   Awaited<ReturnType<typeof startBlockchainAnchorRuntime>> | undefined;
 let stopMenuReminders: (() => void) | undefined;
@@ -39,6 +42,7 @@ const closeConnections = (): Promise<void> => {
       processReminderRuntime?.stop(),
       lotExpiryAlertRuntime?.stop(),
       anchorRuntime?.stop(),
+      supplyWeekDispatchRuntime?.stop(),
     ]);
     const results = await Promise.allSettled([
       prisma.$disconnect(),
@@ -71,6 +75,8 @@ const startServer = async () => {
   // Cảnh báo trước mốc thời gian quy trình của trường và cảnh báo lô sắp hết hạn (specs/school-time-windows)
   processReminderRuntime = startProcessReminderRuntime(prisma);
   lotExpiryAlertRuntime = startLotExpiryAlertRuntime(prisma);
+  // Tới ngày giao: phiếu giao Đợt 1 theo tuần tự chuyển "đang giao" (specs/weekly-batch1-order)
+  supplyWeekDispatchRuntime = startSupplyWeekDispatchRuntime();
   // Gửi bằng chứng lên blockchain qua một hàng đợi duy nhất (specs/blockchain-anchor-worker)
   anchorRuntime = await startBlockchainAnchorRuntime();
   // Nhắc Ban Giám hiệu duyệt thực đơn tuần tới (T6-CN) và thực đơn chờ duyệt lâu (hằng ngày sau 8h sáng)
