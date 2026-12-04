@@ -50,6 +50,21 @@ function school(p: AuthPrincipal): string {
 export function schoolMealReadScope(principal: AuthPrincipal): string {
   return school(principal);
 }
+export function schoolMealOverdueScope(principal: AuthPrincipal) {
+  if (principal.orgType === ORG_TYPES.SUPPLIER) {
+    const { supplierId } = supplierOrderReadScope(principal);
+    return { kind: "SUPPLIER" as const, supplierId };
+  }
+  assertPermission(
+    principal,
+    "delivery.view",
+    "cooking_batch.view",
+    "retained_sample.view",
+    "meal_allocation.view",
+    "daily_meal_portion.view",
+  );
+  return { kind: "SCHOOL" as const, schoolId: school(principal) };
+}
 function supplier(p: AuthPrincipal): string {
   if (!p.supplierId || p.orgType !== "SUPPLIER")
     throw new HttpError(403, "Chức năng chỉ dành cho nhà cung cấp.");

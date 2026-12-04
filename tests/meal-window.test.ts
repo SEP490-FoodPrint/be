@@ -1,40 +1,135 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { assertMealWindow } from "../src/modules/kitchen/kitchen.service";
-import { HttpError } from "../src/utils/http-error";
+import { mealWindowError } from "../src/modules/kitchen/meal-window";
+import { parseMealTime } from "../src/utils/school-meal-code";
 
-const lunch = new Date("1970-01-01T11:30:00Z");
-// Giờ Việt Nam = UTC + 7
-const vn = (clock: string) => new Date(`2032-01-05T${clock}:00+07:00`);
+const date = new Date("2032-01-05");
+const vn = (clock: string) => new Date(`2032-01-05T${clock}+07:00`);
 
-const blocked = (message: RegExp) => (error: unknown) =>
-  error instanceof HttpError &&
-  error.statusCode === 409 &&
-  message.test(error.message);
+const lunch = {
+  code: "LUNCH",
+  name: "Bữa A",
+  sortOrder: 1,
+  servingStart: parseMealTime("11:00"),
+  servingEnd: parseMealTime("11:30"),
+  hasMenuDishes: true,
+  distributed: false,
+};
+const afternoon = {
+  ...lunch,
+  code: "AFTERNOON",
+  name: "Bữa B",
+  sortOrder: 2,
+  servingStart: parseMealTime("14:00"),
+  servingEnd: parseMealTime("14:30"),
+};
+const extra = {
+  ...afternoon,
+  code: "MEAL_3",
+  name: "Bữa C",
+  sortOrder: 3,
+  servingStart: parseMealTime("16:00"),
+  servingEnd: parseMealTime("16:30"),
+};
+const servedLunch = { ...lunch, distributed: true };
 
-void test("before and at lunch time only lunch batches can be cooked", () => {
-  for (const clock of ["06:00", "11:29", "11:30"]) {
-    assert.doesNotThrow(() => assertMealWindow("LUNCH", lunch, vn(clock)));
-    assert.throws(
-      () => assertMealWindow("AFTERNOON", lunch, vn(clock)),
-      blocked(/Chưa tới khung giờ bữa xế \(sau 11:30\)/),
-    );
+void test("TC3/TC8: bữa trưa mở đến hết mốc kết thúc, bữa xế chờ xác nhận giao và qua mốc", () => {
+  const meals = [lunch, afternoon, extra];
+  for (const clock of ["06:00:00", "11:29:00", "11:30:00"]) {
+    assert.equal(mealWindowError(meals, lunch.code, date, vn(clock)), null);
   }
+  assert.equal(
+    mealWindowError(meals, afternoon.code, date, vn("12:00:00")),
+    "Cần xác nhận giao Bữa A trước",
+  );
+  const servedMeals = [servedLunch, afternoon, extra];
+  assert.equal(
+    mealWindowError(servedMeals, afternoon.code, date, vn("11:30:00")),
+    "Bữa B mở sau 11:30 (giờ kết thúc Bữa A)",
+  );
+  assert.equal(
+    mealWindowError(servedMeals, afternoon.code, date, vn("11:30:01")),
+    null,
+  );
 });
 
-void test("after lunch time only afternoon batches can be cooked", () => {
-  for (const clock of ["11:31", "14:00", "23:59"]) {
-    assert.doesNotThrow(() => assertMealWindow("AFTERNOON", lunch, vn(clock)));
-    assert.throws(
-      () => assertMealWindow("LUNCH", lunch, vn(clock)),
-      blocked(/Đã qua giờ bữa trưa \(11:30\)/),
-    );
-  }
+void test("TC3: bữa C chờ bữa B, bỏ qua bữa không có món", () => {
+  assert.equal(
+    mealWindowError(
+      [extra, lunch, afternoon],
+      extra.code,
+      date,
+      vn("15:00:00"),
+    ),
+    "Cần xác nhận giao Bữa B trước",
+  );
+  assert.equal(
+    mealWindowError(
+      [lunch, { ...afternoon, distributed: true }, extra],
+      extra.code,
+      date,
+      vn("15:00:00"),
+    ),
+    null,
+  );
+  assert.equal(
+    mealWindowError(
+      [lunch, { ...afternoon, hasMenuDishes: false }, extra],
+      extra.code,
+      date,
+      vn("15:00:00"),
+    ),
+    "Cần xác nhận giao Bữa A trước",
+  );
+  assert.equal(
+    mealWindowError(
+      [servedLunch, { ...afternoon, hasMenuDishes: false }, extra],
+      extra.code,
+      date,
+      vn("15:00:00"),
+    ),
+    null,
+  );
 });
 
-void test("schools without a lunch time are not blocked", () => {
-  for (const time of [null, undefined, new Date("invalid")]) {
-    assert.doesNotThrow(() => assertMealWindow("LUNCH", time, vn("16:00")));
-    assert.doesNotThrow(() => assertMealWindow("AFTERNOON", time, vn("07:00")));
+void test("TC4: mỗi bữa chặn tạo mẻ sau serving_end của chính bữa đó", () => {
+  const meals = [lunch, afternoon, extra];
+  assert.equal(
+    mealWindowError(meals, lunch.code, date, vn("11:30:01")),
+    "Đã qua giờ kết thúc Bữa A (11:30). Không tạo/bắt đầu mẻ mới",
+  );
+  assert.equal(
+    mealWindowError(meals, afternoon.code, date, vn("14:31:00")),
+    "Đã qua giờ kết thúc Bữa B (14:30). Không tạo/bắt đầu mẻ mới",
+  );
+  assert.equal(
+    mealWindowError(meals, extra.code, date, vn("16:31:00")),
+    "Đã qua giờ kết thúc Bữa C (16:30). Không tạo/bắt đầu mẻ mới",
+  );
+});
+
+void test("TC5: bữa thiếu một trong hai giờ cần BGH cấu hình; không giả định giờ kết thúc bữa trước", () => {
+  for (const meal of [
+    { ...extra, servingStart: null },
+    { ...extra, servingEnd: null },
+  ]) {
+    assert.equal(
+      mealWindowError(
+        [lunch, afternoon, meal],
+        meal.code,
+        date,
+        vn("23:59:00"),
+      ),
+      "BGH cần cấu hình giờ phát của Bữa C trước",
+    );
   }
+  assert.equal(
+    mealWindowError(
+      [{ ...servedLunch, servingEnd: null }, afternoon],
+      afternoon.code,
+      date,
+      vn("12:00:00"),
+    ),
+    "BGH cần cấu hình giờ phát của Bữa A trước",
+  );
 });

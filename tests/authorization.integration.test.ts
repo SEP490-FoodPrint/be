@@ -805,6 +805,20 @@ void test("authorization with real PostgreSQL, scoped HTTP APIs and concurrent a
           afternoonMealTime: new Date("1970-01-01T15:00:00Z"),
         },
       });
+      await db.schoolMeal.updateMany({
+        where: { schoolId: school.id, code: "LUNCH" },
+        data: {
+          servingStart: new Date("1970-01-01T11:30:00Z"),
+          servingEnd: new Date("1970-01-01T12:30:00Z"),
+        },
+      });
+      await db.schoolMeal.updateMany({
+        where: { schoolId: school.id, code: "AFTERNOON" },
+        data: {
+          servingStart: new Date("1970-01-01T15:00:00Z"),
+          servingEnd: new Date("1970-01-01T16:00:00Z"),
+        },
+      });
       await db.schoolAcademicYear.createMany({
         data: [
           {
@@ -843,8 +857,8 @@ void test("authorization with real PostgreSQL, scoped HTTP APIs and concurrent a
         undefined,
         () => Promise.resolve(db),
         () => kitchenToday,
-        // 10:00 giờ VN, trước giờ bữa trưa 11:30: chỉ xử lý lô bữa trưa.
-        () => new Date("2032-01-05T03:00:00Z"),
+        // 10:00 giờ VN của ngày thực đơn đang test, trước giờ kết thúc bữa trưa 12:30.
+        () => new Date(`${kitchenToday || "2032-01-05"}T03:00:00Z`),
       );
       const samples = createRetainedSampleService(undefined, () =>
         Promise.resolve(db),

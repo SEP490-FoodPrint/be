@@ -4,6 +4,7 @@ import { sendSuccess } from "../../utils/response";
 import type { SchoolMealService } from "./school-meal.service";
 import {
   validateSchoolMealCreate,
+  validateSchoolMealOverdueQuery,
   validateSchoolMealParams,
   validateSchoolMealQuery,
   validateSchoolMealUpdate,
@@ -11,6 +12,11 @@ import {
 
 export function createSchoolMealController(service: SchoolMealService) {
   return {
+    overdue: asyncHandler(async (req, res) => {
+      const input = validateSchoolMealOverdueQuery(req.query);
+      const meals = await service.overdue(input, requirePrincipal(req));
+      sendSuccess(res, meals, "Lấy danh sách bữa ăn quá giờ thành công.");
+    }),
     list: asyncHandler(async (req, res) => {
       validateSchoolMealQuery(req.query);
       const meals = await service.list(requirePrincipal(req));

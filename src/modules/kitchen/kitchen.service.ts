@@ -6,7 +6,7 @@ import {
 import { reserveFpCodes } from "../../utils/fp-code";
 import { classScopeForMenuDay } from "../menu/menu.repository";
 import {
-  isLegacyMealCode,
+  formatMealTime,
   mealCodeOf,
   mealCodeWhere,
   menuMealCodeWhere,
@@ -76,6 +76,9 @@ import {
 import { gradeDishLines } from "../../utils/dish-portion";
 import { convertQuantity } from "../../utils/quantity-conversion";
 import { addPortion, portionsOrNull } from "../../utils/portions";
+import { isMealDistributed } from "../meal-allocation/meal-distribution-status";
+import { schoolMealRepository } from "../school-meal/school-meal.repository";
+import { mealWindowError } from "./meal-window";
 
 const Decimal = Prisma.Decimal;
 export interface RecipeLine {
@@ -1329,11 +1332,23 @@ function groupDtos(batches: Detail[]): CookingBatchGroupResponseDTO[] {
   });
 }
 
+type MenuSchoolContext = Omit<SchoolContextResponseDTO, "meals">;
+
+export function readSchoolContext(
+  db: PrismaClient,
+  principal: AuthPrincipal,
+  permission: "menu.view",
+): Promise<MenuSchoolContext>;
+export function readSchoolContext(
+  db: PrismaClient,
+  principal: AuthPrincipal,
+  permission: "cooking_batch.view",
+): Promise<SchoolContextResponseDTO>;
 export async function readSchoolContext(
   db: PrismaClient,
   principal: AuthPrincipal,
   permission: "menu.view" | "cooking_batch.view",
-): Promise<SchoolContextResponseDTO> {
+): Promise<MenuSchoolContext | SchoolContextResponseDTO> {
   assertPermission(principal, permission);
   if (principal.orgType !== "SCHOOL" || !principal.schoolId)
     throw new HttpError(403, "Chức năng chỉ dành cho tài khoản trường.");
@@ -1355,6 +1370,16 @@ export async function readSchoolContext(
     lunchTime: school.lunchTime?.toISOString().slice(11, 16) ?? null,
     afternoonMealTime:
       school.afternoonMealTime?.toISOString().slice(11, 16) ?? null,
+    ...(permission === "cooking_batch.view" && {
+      meals: school.schoolMeals.map((meal) => ({
+        code: meal.code,
+        name: meal.name,
+        sortOrder: meal.sortOrder,
+        servingStart: formatMealTime(meal.servingStart),
+        servingEnd: formatMealTime(meal.servingEnd),
+        cookCutoff: formatMealTime(meal.cookCutoff),
+      })),
+    }),
     academicYears: school.academicYears.map((year) => {
       if (!Array.isArray(year.holidays))
         throw new HttpError(
@@ -1476,33 +1501,6 @@ export function summarizeDayProgress(
   };
 }
 
-/**
- * Khung giờ nấu theo giờ bữa trưa BGH cấu hình (giờ Việt Nam, UTC+7):
- * tới hết phút giờ bữa trưa chỉ xử lý lô bữa trưa, sau đó chỉ lô bữa xế.
- * Trường chưa cấu hình giờ bữa trưa thì không chặn.
- */
-export function assertMealWindow(
-  mealType: string,
-  lunchTime: Date | null | undefined,
-  now: Date,
-) {
-  // TODO(Đợt 2): Áp dụng quy tắc khung giờ theo cấu hình từng bữa.
-  if (!isLegacyMealCode(mealType)) return;
-  if (!(lunchTime instanceof Date) || Number.isNaN(lunchTime.getTime())) return;
-  const lunch = lunchTime.toISOString().slice(11, 16);
-  const current = new Date(now.getTime() + 7 * 3600000)
-    .toISOString()
-    .slice(11, 16);
-  const open = current <= lunch ? "LUNCH" : "AFTERNOON";
-  if (mealType === open) return;
-  throw new HttpError(
-    409,
-    mealType === "LUNCH"
-      ? `Đã qua giờ bữa trưa (${lunch}). Chỉ xử lý lô bữa xế.`
-      : `Chưa tới khung giờ bữa xế (sau ${lunch}).`,
-  );
-}
-
 /** All kitchen writes lock the trusted school first, then batch/lots by UUID. */
 /** Ngày hôm nay theo giờ Việt Nam (UTC+7), dạng YYYY-MM-DD. */
 function vietnamToday() {
@@ -1520,12 +1518,29 @@ export function createKitchenLifecycle(
   /** Thời điểm hiện tại; tiêm vào để test cố định khung giờ bữa. */
   now: () => Date = () => new Date(),
 ) {
-  async function checkMealWindow(tx: Tx, batch: Detail, schoolId: string) {
-    const school = await tx.school.findUnique({
-      where: { id: schoolId },
-      select: { lunchTime: true },
-    });
-    assertMealWindow(mealCodeOf(batch), school?.lunchTime, now());
+  async function checkMealWindow(
+    tx: Tx,
+    schoolId: string,
+    date: Date,
+    code: string,
+  ) {
+    const meals = await schoolMealRepository.findMealsForCookingDay(
+      tx,
+      schoolId,
+      date,
+      code,
+    );
+    const error = mealWindowError(
+      meals.map(({ menuDayDishs, dailyMealPortions, ...meal }) => ({
+        ...meal,
+        hasMenuDishes: menuDayDishs.length > 0,
+        distributed: isMealDistributed(dailyMealPortions),
+      })),
+      code,
+      date,
+      now(),
+    );
+    if (error) throw new HttpError(409, error);
   }
 
   async function write<T>(
@@ -1575,17 +1590,6 @@ export function createKitchenLifecycle(
         const configuredMeal = school?.schoolMeals?.find(
           ({ code }) => code === mealType,
         );
-        if (
-          !school?.cookingMode ||
-          (isLegacyMealCode(mealType) &&
-            !(mealType === "LUNCH"
-              ? school.lunchTime
-              : school.afternoonMealTime))
-        )
-          throw new HttpError(
-            409,
-            "BGH cần cấu hình chế độ nấu và giờ phục vụ trước",
-          );
         const menu = await repository.findPlanMeal(
           tx,
           input.menuDayId,
@@ -1618,7 +1622,10 @@ export function createKitchenLifecycle(
           const current = today();
           if (menuDay !== current)
             throw new HttpError(422, "Chỉ được nấu bữa ăn của hôm nay.");
+          await checkMealWindow(tx, schoolId, menu.menuDate, mealType);
         }
+        if (!school?.cookingMode)
+          throw new HttpError(409, "BGH cần cấu hình chế độ nấu trước");
         const missingClasses = await repository.unfinalizedClasses(
           tx,
           meal,
@@ -2055,7 +2062,12 @@ export function createKitchenLifecycle(
           // chỉ ghi giờ bắt đầu nấu; mẻ UNCONFIRMED cũ thì xác nhận và bắt đầu nấu cùng lúc.
           if (batch.status === "CONFIRMED") {
             if (batch.cookingStartedAt) return dto(batch);
-            await checkMealWindow(tx, batch, schoolId);
+            await checkMealWindow(
+              tx,
+              schoolId,
+              batch.serviceDate,
+              mealCodeOf(batch),
+            );
             return dto(
               await tx.cookingBatch.update({
                 where: { id },
@@ -2073,7 +2085,12 @@ export function createKitchenLifecycle(
               409,
               "Mẻ chưa chính thức, chưa thể bắt đầu nấu.",
             );
-          await checkMealWindow(tx, batch, schoolId);
+          await checkMealWindow(
+            tx,
+            schoolId,
+            batch.serviceDate,
+            mealCodeOf(batch),
+          );
           const meal = {
             menuDayId: batch.menuDayId,
             mealType: mealCodeOf(batch),
@@ -2123,7 +2140,6 @@ export function createKitchenLifecycle(
               409,
               'Mẻ chưa bắt đầu nấu. Bấm "Nấu" trước khi ghi nhận nấu xong.',
             );
-          await checkMealWindow(tx, batch, schoolId);
           // Lô nấu chung: kiểm tra suất của mọi thực đơn lô phục vụ.
           for (const meal of await repository.findBatchMeals(tx, batch))
             await assertMealPortions(

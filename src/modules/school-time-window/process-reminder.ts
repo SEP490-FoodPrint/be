@@ -1,7 +1,7 @@
 // Hàm thuần của job cảnh báo trước mốc thời gian quy trình (specs/school-time-windows, FR-006–FR-010).
 // Không truy cập DB: tính thời điểm đến hạn theo giờ Việt Nam, ngày học, vai trò nhận và nội dung email.
 import { createHash } from "node:crypto";
-import type { Prisma } from "../../generated/prisma/client";
+import type { Prisma, SchoolProcess } from "../../generated/prisma/client";
 import type { LetterEmail } from "../../utils/branded-email";
 import {
   formatDateDMY,
@@ -18,6 +18,7 @@ import {
   defaultSchoolReminderRoles,
   isDeliveryReceiptProcess,
   isMealTimeProcess,
+  isSchoolProcess,
   type SchoolProcessCode,
 } from "./school-process";
 
@@ -39,6 +40,7 @@ export interface ProcessMilestone {
   process: SchoolProcessCode;
   dayOfWeek: number | null;
   minuteOfDay: number;
+  meal?: { id: string; name: string; menuDates: ReadonlySet<number> };
 }
 
 export interface ReminderAcademicYear {
@@ -47,14 +49,18 @@ export interface ReminderAcademicYear {
   holidays: Prisma.JsonValue;
 }
 
-/** Dữ liệu một trường `ACTIVE` mà job cần: mốc 6 quy trình, giờ ăn và năm học quanh khoảng ngày xét. */
+/** Dữ liệu một trường `ACTIVE` quanh khoảng ngày xét. */
 export interface ReminderSchool {
   id: string;
   name: string;
-  lunchTime: Date | null;
-  afternoonMealTime: Date | null;
+  schoolMeals: readonly {
+    id: string;
+    name: string;
+    servingStart: Date | null;
+    menuDayDishs: readonly { MenuDay: { menuDate: Date } }[];
+  }[];
   processWindows: readonly {
-    process: SchoolProcessCode;
+    process: SchoolProcess;
     dayOfWeek: number | null;
     timeOfDay: Date;
   }[];
@@ -63,20 +69,22 @@ export interface ReminderSchool {
 
 /** Một cảnh báo đang bật: gửi `minutesBefore` phút trước mốc của `process`. */
 export interface ReminderRule {
-  process: SchoolProcessCode;
+  process: SchoolProcess;
   minutesBefore: number;
 }
 
 export interface ReminderRoleConfig {
-  process: SchoolProcessCode;
+  process: SchoolProcess;
   roleCode: string;
 }
 
-/** Cảnh báo đến hạn của một trường; (`schoolId`, `process`, `occurrenceDate`, `minutesBefore`) là khoá nhật ký (FR-007). */
+/** Cảnh báo đến hạn của một trường, kèm bữa nếu quy trình là MEAL. */
 export interface DueProcessReminder {
   schoolId: string;
   schoolName: string;
   process: SchoolProcessCode;
+  schoolMealId: string | null;
+  schoolMealName: string | null;
   minutesBefore: number;
   /** Ngày (giờ Việt Nam, 00:00 UTC) của mốc, có thể sau ngày gửi. */
   occurrenceDate: Date;
@@ -209,11 +217,12 @@ export function isReminderDay(
     : isSchoolDay(occurrenceDate, years);
 }
 
-/** Mốc của trường cho từng quy trình; giờ ăn lấy từ `School`, mốc thực đơn thiếu thứ thì bỏ qua. */
+/** Mốc của trường cho từng quy trình và từng bữa có món trong khoảng ngày xét. */
 export function schoolMilestones(school: ReminderSchool): ProcessMilestone[] {
   const milestones: ProcessMilestone[] = [];
   for (const window of school.processWindows) {
-    if (isMealTimeProcess(window.process)) continue;
+    if (!isSchoolProcess(window.process) || isMealTimeProcess(window.process))
+      continue;
     const weekly = window.process === WEEKLY_SCHOOL_PROCESS;
     if (
       weekly &&
@@ -228,19 +237,21 @@ export function schoolMilestones(school: ReminderSchool): ProcessMilestone[] {
       minuteOfDay: timeOfDayMinutes(window.timeOfDay),
     });
   }
-  // TODO(Đợt 2): Lập mốc nhắc việc theo school_meals thay cho hai cột giờ của School.
-  if (school.lunchTime)
+  for (const meal of school.schoolMeals) {
+    if (!meal.servingStart || !meal.menuDayDishs.length) continue;
     milestones.push({
-      process: "LUNCH",
+      process: "MEAL",
       dayOfWeek: null,
-      minuteOfDay: timeOfDayMinutes(school.lunchTime),
+      minuteOfDay: timeOfDayMinutes(meal.servingStart),
+      meal: {
+        id: meal.id,
+        name: meal.name,
+        menuDates: new Set(
+          meal.menuDayDishs.map(({ MenuDay }) => MenuDay.menuDate.getTime()),
+        ),
+      },
     });
-  if (school.afternoonMealTime)
-    milestones.push({
-      process: "AFTERNOON_MEAL",
-      dayOfWeek: null,
-      minuteOfDay: timeOfDayMinutes(school.afternoonMealTime),
-    });
+  }
   return milestones;
 }
 
@@ -261,6 +272,8 @@ export function dueProcessReminders(
       );
       if (
         !occurrenceDate ||
+        (milestone.meal &&
+          !milestone.meal.menuDates.has(occurrenceDate.getTime())) ||
         !isReminderDay(milestone.process, occurrenceDate, school.academicYears)
       )
         continue;
@@ -268,6 +281,8 @@ export function dueProcessReminders(
         schoolId: school.id,
         schoolName: school.name,
         process: milestone.process,
+        schoolMealId: milestone.meal?.id ?? null,
+        schoolMealName: milestone.meal?.name ?? null,
         minutesBefore: rule.minutesBefore,
         occurrenceDate,
         minuteOfDay: milestone.minuteOfDay,
@@ -277,14 +292,16 @@ export function dueProcessReminders(
   return due;
 }
 
-/** Khoá nhật ký của một cảnh báo (trường, quy trình, ngày của mốc, số phút). */
+/** Khoá nhật ký của một cảnh báo (trường, quy trình, bữa, ngày của mốc, số phút). */
 export function dispatchKey(reminder: {
   schoolId: string;
   process: string;
+  schoolMealId: string | null;
   occurrenceDate: Date;
   minutesBefore: number;
 }): string {
-  return `${reminder.schoolId}/${reminder.process}/${isoDateOnly(reminder.occurrenceDate)}/${reminder.minutesBefore}`;
+  const mealKey = reminder.schoolMealId ? `/${reminder.schoolMealId}` : "";
+  return `${reminder.schoolId}/${reminder.process}${mealKey}/${isoDateOnly(reminder.occurrenceDate)}/${reminder.minutesBefore}`;
 }
 
 /** Vai trò trường nhận cảnh báo: cấu hình của System Admin, chưa cấu hình thì mặc định (FR-009); rỗng với quy trình nhận hàng. */
@@ -359,7 +376,8 @@ export function buildProcessReminderEmail(
   reminder: DueProcessReminder,
   fullName: string,
 ): { subject: string; letter: LetterEmail } {
-  const label = SCHOOL_PROCESS_LABELS[reminder.process];
+  const label =
+    reminder.schoolMealName ?? SCHOOL_PROCESS_LABELS[reminder.process];
   const time = formatMinuteOfDay(reminder.minuteOfDay);
   const date = formatDateDMY(reminder.occurrenceDate);
   const day = `${getDayOfWeekName(reminder.occurrenceDate)} ${date}`;

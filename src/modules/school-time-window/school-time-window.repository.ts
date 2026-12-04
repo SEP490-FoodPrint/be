@@ -1,12 +1,10 @@
 import type { Prisma, SchoolProcess } from "../../generated/prisma/client";
 import { loadPrincipal } from "../../utils/authorization";
-import type { DefaultMealTimes } from "../../utils/school-meal-code";
-import { defaultMealTimesSelect } from "../school-meal/school-meal.repository";
+import type { SchoolWindowProcessCode } from "./school-process";
 
 type Tx = Prisma.TransactionClient;
 
 const schoolTimeSettingsSelect = {
-  schoolMeals: defaultMealTimesSelect,
   dryStockMinShelfDays: true,
 } as const satisfies Prisma.SchoolSelect;
 
@@ -44,13 +42,9 @@ export type ProcessReminderRoleRow = Prisma.ProcessReminderRoleGetPayload<{
 }>;
 
 export interface SchoolProcessWindowWrite {
-  process: SchoolProcess;
+  process: SchoolWindowProcessCode;
   dayOfWeek: number | null;
   timeOfDay: Date;
-}
-
-export interface SchoolTimeSettingsWrite extends DefaultMealTimes {
-  dryStockMinShelfDays: number | null;
 }
 
 export interface ProcessReminderWrite {
@@ -103,7 +97,7 @@ export function createSchoolTimeWindowRepository() {
     updateSchoolSettings(
       tx: Tx,
       schoolId: string,
-      data: SchoolTimeSettingsWrite,
+      data: SchoolTimeSettingsRow,
     ) {
       return tx.school.update({
         where: { id: schoolId },

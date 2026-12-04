@@ -12,6 +12,7 @@ import {
   isReminderDay,
   normalizeRecipients,
   reminderRoleCodes,
+  schoolMilestones,
   type DueProcessReminder,
   type ReminderAcademicYear,
 } from "../src/modules/school-time-window/process-reminder";
@@ -43,6 +44,12 @@ const vn = (iso: string, hhmm: string, seconds = "00") =>
 
 // 2026-12-07 là Thứ Hai (ngày học), 2026-12-08 là ngày nghỉ, 2026-12-12/13 là cuối tuần.
 const MONDAY = "2026-12-07";
+const lunch = {
+  id: "meal-lunch",
+  name: "Bữa trưa",
+  servingStart: time("11:00"),
+  menuDayDishs: [{ MenuDay: { menuDate: day(MONDAY) } }],
+};
 const YEAR: ReminderAcademicYear = {
   startDate: day("2026-09-05"),
   endDate: day("2027-05-31"),
@@ -58,8 +65,7 @@ function school(
   return {
     id: SCHOOL_ID,
     name: SCHOOL_NAME,
-    lunchTime: time("11:00"),
-    afternoonMealTime: time("14:30"),
+    schoolMeals: [lunch],
     processWindows: [
       { process: "MENU_SUBMISSION", dayOfWeek: 5, timeOfDay: time("17:00") },
       {
@@ -225,12 +231,12 @@ void test("FR-008: mốc thực đơn theo thứ đã cấu hình trong tuần",
 void test("FR-008: quy trình hằng ngày chỉ nhắc vào ngày học; thực đơn chỉ cần trong năm học", () => {
   const years = [YEAR];
   assert.equal(isReminderDay("MEAL_ATTENDANCE", day(MONDAY), years), true);
-  assert.equal(isReminderDay("LUNCH", day("2026-12-08"), years), false);
-  assert.equal(isReminderDay("LUNCH", day("2027-01-27"), years), false);
-  assert.equal(isReminderDay("LUNCH", day("2026-12-12"), years), false);
-  assert.equal(isReminderDay("LUNCH", day("2026-12-13"), years), false);
-  assert.equal(isReminderDay("LUNCH", day("2027-06-14"), years), false);
-  assert.equal(isReminderDay("LUNCH", day(MONDAY), []), false);
+  assert.equal(isReminderDay("MEAL", day("2026-12-08"), years), false);
+  assert.equal(isReminderDay("MEAL", day("2027-01-27"), years), false);
+  assert.equal(isReminderDay("MEAL", day("2026-12-12"), years), false);
+  assert.equal(isReminderDay("MEAL", day("2026-12-13"), years), false);
+  assert.equal(isReminderDay("MEAL", day("2027-06-14"), years), false);
+  assert.equal(isReminderDay("MEAL", day(MONDAY), []), false);
   assert.equal(
     isReminderDay("MENU_SUBMISSION", day("2026-12-12"), years),
     true,
@@ -244,7 +250,7 @@ void test("FR-008: quy trình hằng ngày chỉ nhắc vào ngày học; thực
     false,
   );
   const broken = { ...YEAR, holidays: [{ date: "07/12/2026" }] };
-  assert.equal(isReminderDay("LUNCH", day(MONDAY), [broken]), false);
+  assert.equal(isReminderDay("MEAL", day(MONDAY), [broken]), false);
 });
 
 void test("FR-009: vai trò mặc định khi System Admin chưa cấu hình", () => {
@@ -257,11 +263,12 @@ void test("FR-009: vai trò mặc định khi System Admin chưa cấu hình", (
   assert.deepEqual(
     reminderRoleCodes("MEAL_ATTENDANCE", [
       { process: "MEAL_ATTENDANCE", roleCode: ROLES.SCHOOL_MANAGEMENT_BOARD },
-      { process: "LUNCH", roleCode: ROLES.SCHOOL_KITCHEN_STAFF },
+      { process: "MEAL", roleCode: ROLES.SCHOOL_KITCHEN_STAFF },
     ]),
     [ROLES.SCHOOL_MANAGEMENT_BOARD],
   );
   assert.deepEqual(reminderRoleCodes("DELIVERY_RECEIPT_BATCH_1", []), []);
+  assert.deepEqual(reminderRoleCodes("MEAL", []), [ROLES.SCHOOL_KITCHEN_STAFF]);
 });
 
 void test("người nhận: bỏ email trống/sai định dạng và trùng không phân biệt hoa thường", () => {
@@ -284,6 +291,8 @@ void test("email tiếng Việt: tên quy trình, giờ bắt đầu, tên trư�
     schoolId: SCHOOL_ID,
     schoolName: SCHOOL_NAME,
     process: "MEAL_ATTENDANCE",
+    schoolMealId: null,
+    schoolMealName: null,
     minutesBefore: 15,
     occurrenceDate: day(MONDAY),
     minuteOfDay: 7 * 60 + 30,
@@ -354,6 +363,7 @@ void test("US3-1: điểm danh 07:30, nhắc 15 phút → GVCN nhận một emai
     {
       schoolId: SCHOOL_ID,
       process: "MEAL_ATTENDANCE",
+      schoolMealId: null,
       occurrenceDate: day(MONDAY),
       minutesBefore: 15,
     },
@@ -523,8 +533,8 @@ void test("mốc tuần thực đơn và giờ ăn trưa dùng vai trò cấu h�
   assert.ok(menu.outbox[0].text.includes("Hết Chủ nhật 13/12/2026"));
 
   const lunch = fakeJob({
-    rules: [{ process: "LUNCH", minutesBefore: 30 }],
-    roles: [{ process: "LUNCH", roleCode: ROLES.SCHOOL_MANAGEMENT_BOARD }],
+    rules: [{ process: "MEAL", minutesBefore: 30 }],
+    roles: [{ process: "MEAL", roleCode: ROLES.SCHOOL_MANAGEMENT_BOARD }],
     schoolUsers: [{ email: "bgh@hoasen.edu.vn", fullName: "Hiệu trưởng" }],
   });
   assert.deepEqual(await lunch.run(vn(MONDAY, "10:30")), {
@@ -534,7 +544,81 @@ void test("mốc tuần thực đơn và giờ ăn trưa dùng vai trò cấu h�
   assert.deepEqual(lunch.calls.schoolRoleRecipients, [
     { schoolId: SCHOOL_ID, roleCodes: [ROLES.SCHOOL_MANAGEMENT_BOARD] },
   ]);
-  assert.match(lunch.outbox[0].subject, /Ăn trưa bắt đầu lúc 11:00/);
+  assert.match(lunch.outbox[0].subject, /Bữa trưa bắt đầu lúc 11:00/);
+});
+
+void test("TC6: mốc MEAL theo serving_start từng bữa, ngày thực đơn và khóa nhật ký theo bữa", async () => {
+  const breakfast = {
+    ...lunch,
+    id: "meal-breakfast",
+    name: "Bữa sáng",
+    servingStart: time("10:55"),
+    menuDayDishs: [...lunch.menuDayDishs, ...lunch.menuDayDishs],
+  };
+  const mealSchool = school({
+    schoolMeals: [
+      breakfast,
+      lunch,
+      { ...lunch, id: "no-dishes", menuDayDishs: [] },
+      {
+        ...lunch,
+        id: "different-day",
+        menuDayDishs: [{ MenuDay: { menuDate: day("2026-12-04") } }],
+      },
+      { ...lunch, id: "no-serving-start", servingStart: null },
+    ],
+  });
+  const milestones = schoolMilestones(mealSchool).filter(
+    (milestone) => milestone.process === "MEAL",
+  );
+  assert.deepEqual(
+    milestones.map(({ minuteOfDay, meal }) => [minuteOfDay, meal?.id]),
+    [
+      [10 * 60 + 55, breakfast.id],
+      [11 * 60, lunch.id],
+      [11 * 60, "different-day"],
+    ],
+  );
+  const job = fakeJob({
+    rules: [
+      { process: "MEAL", minutesBefore: 30 },
+      { process: "LUNCH", minutesBefore: 30 },
+      { process: "AFTERNOON_MEAL", minutesBefore: 30 },
+    ],
+    schools: [mealSchool],
+    schoolUsers: [teacher],
+    hideExistingDispatches: true,
+  });
+  assert.deepEqual(await job.run(vn(MONDAY, "10:30")), {
+    dispatched: 2,
+    emails: 2,
+  });
+  assert.deepEqual(await job.run(vn(MONDAY, "10:31")), {
+    dispatched: 0,
+    emails: 0,
+  });
+  assert.deepEqual(
+    job.dispatches.map((claim) => claim.schoolMealId),
+    [breakfast.id, lunch.id],
+  );
+  assert.equal(new Set(job.outbox.map((email) => email.menuEventKey)).size, 2);
+  assert.match(job.outbox[0].subject, /Bữa sáng bắt đầu lúc 10:55/);
+  assert.match(job.outbox[1].subject, /Bữa trưa bắt đầu lúc 11:00/);
+  assert.equal(job.calls.claims, 4);
+});
+
+void test("TC6: nhắc MEAL từ hôm trước dựa vào thực đơn đúng ngày của mốc", async () => {
+  const job = fakeJob({
+    rules: [{ process: "MEAL", minutesBefore: 720 }],
+    schools: [school()],
+    schoolUsers: [teacher],
+  });
+  assert.deepEqual(await job.run(vn("2026-12-06", "23:00")), {
+    dispatched: 1,
+    emails: 1,
+  });
+  assert.deepEqual(job.dispatches[0].occurrenceDate, day(MONDAY));
+  assert.equal(job.dispatches[0].schoolMealId, lunch.id);
 });
 
 void test("FR-014: lỗi ghi outbox rollback nhật ký, chỉ ghi log không chứa email, lượt sau gửi lại", async () => {

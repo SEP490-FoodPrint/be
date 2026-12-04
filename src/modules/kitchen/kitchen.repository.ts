@@ -45,6 +45,7 @@ export const kitchenDetailSelect = {
   batchCode: true,
   batchNumber: true,
   menuDayId: true,
+  serviceDate: true,
   dishId: true,
   ...mealCodeSelect,
   cookingModeApplied: true,
@@ -702,7 +703,11 @@ export const kitchenRepository = {
         },
         lunchTime: true,
         afternoonMealTime: true,
-        schoolMeals: { select: schoolMealSelect },
+        schoolMeals: {
+          where: { deletedAt: null, isActive: true },
+          orderBy: [{ sortOrder: "asc" }, { code: "asc" }],
+          select: { ...schoolMealSelect, servingEnd: true, cookCutoff: true },
+        },
         academicYears: {
           select: {
             id: true,

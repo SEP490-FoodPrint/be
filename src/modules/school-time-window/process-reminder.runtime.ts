@@ -105,6 +105,7 @@ async function dispatchReminder(
       const claimed = await repository.claimDispatch(tx, {
         schoolId: reminder.schoolId,
         process: reminder.process,
+        schoolMealId: reminder.schoolMealId,
         occurrenceDate: reminder.occurrenceDate,
         minutesBefore: reminder.minutesBefore,
       });

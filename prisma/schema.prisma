@@ -2614,6 +2614,8 @@ enum SchoolProcess {
   DELIVERY_RECEIPT_BATCH_2
   LUNCH
   AFTERNOON_MEAL
+  /// TASK-19 Đợt 2: nhắc việc chung cho mọi bữa (mốc = school_meals.serving_start); LUNCH/AFTERNOON_MEAL không còn dùng.
+  MEAL
 
   @@map("school_process")
   @@schema("foodprint")
@@ -3237,10 +3239,15 @@ model ProcessReminderDispatch {
   /// Ngày (giờ Việt Nam) của mốc được cảnh báo.
   occurrenceDate DateTime      @map("occurrence_date") @db.Date
   minutesBefore  Int           @map("minutes_before")
+  /// TASK-19 Đợt 2: bữa được nhắc; bắt buộc khi process = MEAL, NULL với quy trình khác (CHECK trong migration SQL).
+  schoolMealId   String?       @map("school_meal_id") @db.Uuid
   createdAt      DateTime      @default(now()) @map("created_at") @db.Timestamptz(6)
   school         School        @relation(fields: [schoolId], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  schoolMeal     SchoolMeal?   @relation(fields: [schoolMealId], references: [id], onDelete: Restrict, onUpdate: NoAction)
 
-  @@unique([schoolId, process, occurrenceDate, minutesBefore], map: "uq_process_reminder_dispatches_occurrence")
+  /// NULLS NOT DISTINCT trong migration SQL.
+  @@unique([schoolId, process, schoolMealId, occurrenceDate, minutesBefore], map: "uq_process_reminder_dispatches_occurrence")
+  @@index([schoolMealId], map: "idx_process_reminder_dispatches_school_meal_id")
   @@map("process_reminder_dispatches")
   @@schema("foodprint")
 }
@@ -3335,6 +3342,7 @@ model SchoolMeal {
   menuMealPortionGroupDishs MenuMealPortionGroupDish[]
   supplyRoundLeftovers      SupplyRoundLeftover[]
   dishSchoolMeals           DishSchoolMeal[]
+  processReminderDispatches ProcessReminderDispatch[]
 
   @@unique([schoolId, code], map: "uq_school_meals_school_code")
   @@unique([id, schoolId], map: "uq_school_meals_id_school")

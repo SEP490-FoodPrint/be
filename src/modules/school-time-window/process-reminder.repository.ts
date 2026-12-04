@@ -4,7 +4,10 @@ import type {
   SchoolProcess,
   SupplyRequestStatus,
 } from "../../generated/prisma/client";
-import { DELIVERY_RECEIPT_REMINDER_ROLES } from "./school-process";
+import {
+  DELIVERY_RECEIPT_REMINDER_ROLES,
+  SCHOOL_PROCESSES,
+} from "./school-process";
 
 /** Truy vấn của job cảnh báo trước mốc thời gian quy trình (specs/school-time-windows, FR-007, FR-009, FR-010). */
 export type ProcessReminderDb = PrismaClient | Prisma.TransactionClient;
@@ -44,6 +47,7 @@ export interface ProcessReminderDispatchFilter {
 export interface ProcessReminderDispatchClaim {
   schoolId: string;
   process: SchoolProcess;
+  schoolMealId: string | null;
   occurrenceDate: Date;
   minutesBefore: number;
 }
@@ -69,8 +73,12 @@ export interface ProcessReminderRoleRow {
 export interface ProcessReminderSchoolRow {
   id: string;
   name: string;
-  lunchTime: Date | null;
-  afternoonMealTime: Date | null;
+  schoolMeals: {
+    id: string;
+    name: string;
+    servingStart: Date | null;
+    menuDayDishs: { MenuDay: { menuDate: Date } }[];
+  }[];
   processWindows: {
     process: SchoolProcess;
     dayOfWeek: number | null;
@@ -118,7 +126,7 @@ export function createProcessReminderRepository(): ProcessReminderRepository {
   return {
     activeRules(db) {
       return db.processReminderRule.findMany({
-        where: { isActive: true },
+        where: { isActive: true, process: { in: [...SCHOOL_PROCESSES] } },
         select: { process: true, minutesBefore: true },
         orderBy: [{ process: "asc" }, { minutesBefore: "asc" }],
       });
@@ -136,12 +144,19 @@ export function createProcessReminderRepository(): ProcessReminderRepository {
         startDate: { lte: filter.to },
         endDate: { gte: filter.from },
       } satisfies Prisma.SchoolAcademicYearWhereInput;
+      const mealEnabled = processes.includes("MEAL");
+      const menuDishesInRange = {
+        MenuDay: { menuDate: { gte: filter.from, lte: filter.to } },
+      } satisfies Prisma.MenuDayDishWhereInput;
+      const mealInRange = {
+        isActive: true,
+        deletedAt: null,
+        servingStart: { not: null },
+        menuDayDishs: { some: menuDishesInRange },
+      } satisfies Prisma.SchoolMealWhereInput;
       const hasMilestone: Prisma.SchoolWhereInput[] = [
         { processWindows: { some: { process: { in: processes } } } },
-        ...(processes.includes("LUNCH") ? [{ lunchTime: { not: null } }] : []),
-        ...(processes.includes("AFTERNOON_MEAL")
-          ? [{ afternoonMealTime: { not: null } }]
-          : []),
+        ...(mealEnabled ? [{ schoolMeals: { some: mealInRange } }] : []),
       ];
       return db.school.findMany({
         where: {
@@ -152,8 +167,19 @@ export function createProcessReminderRepository(): ProcessReminderRepository {
         select: {
           id: true,
           name: true,
-          lunchTime: true,
-          afternoonMealTime: true,
+          schoolMeals: {
+            where: mealEnabled ? mealInRange : { id: { in: [] } },
+            select: {
+              id: true,
+              name: true,
+              servingStart: true,
+              menuDayDishs: {
+                where: menuDishesInRange,
+                distinct: ["menuDayId"],
+                select: { MenuDay: { select: { menuDate: true } } },
+              },
+            },
+          },
           processWindows: {
             where: { process: { in: processes } },
             select: { process: true, dayOfWeek: true, timeOfDay: true },
@@ -176,6 +202,7 @@ export function createProcessReminderRepository(): ProcessReminderRepository {
         select: {
           schoolId: true,
           process: true,
+          schoolMealId: true,
           occurrenceDate: true,
           minutesBefore: true,
         },

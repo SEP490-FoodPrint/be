@@ -1,4 +1,5 @@
 import type { Prisma } from "../../generated/prisma/client";
+import type { schoolMealOverdueScope } from "../../utils/resource-access";
 import {
   mealNameKey,
   type DefaultMealTimes,
@@ -25,6 +26,27 @@ export type SchoolMealRow = Prisma.SchoolMealGetPayload<{
 }>;
 export type SchoolMealFields = Omit<SchoolMealRow, "id" | "code">;
 
+function menuDishesOnDay(
+  schoolId: string,
+  date: Date,
+): Prisma.MenuDayDishWhereInput {
+  return { MenuDay: { menuDate: date, WeeklyMenu: { schoolId } } };
+}
+
+function dayAllocationSelect(date: Date, schoolId: string) {
+  return {
+    where: {
+      mealDate: date,
+      totalPortions: { gt: 0 },
+      Class: { schoolId },
+    },
+    select: {
+      totalPortions: true,
+      MealAllocation: { select: { status: true } },
+    },
+  } satisfies Prisma.SchoolMeal$dailyMealPortionsArgs;
+}
+
 function selectWithUsage(schoolId: string, earliestWeekStart: Date) {
   return {
     ...mealSelect,
@@ -41,6 +63,96 @@ function selectWithUsage(schoolId: string, earliestWeekStart: Date) {
 }
 
 export const schoolMealRepository = {
+  async findMealProgress(
+    tx: Prisma.TransactionClient,
+    scope: ReturnType<typeof schoolMealOverdueScope>,
+    date: Date,
+  ) {
+    const freshOrders = {
+      requestedDeliveryDate: date,
+      orderType: "DIRECT_USE",
+      status: { in: ["SENT", "ACCEPTED", "IN_PROGRESS", "COMPLETED"] },
+    } satisfies Prisma.SupplyRequestWhereInput;
+    const schools = await tx.school.findMany({
+      where: {
+        status: "ACTIVE",
+        ...(scope.kind === "SCHOOL"
+          ? { id: scope.schoolId }
+          : {
+              supplyRequests: {
+                some: { ...freshOrders, supplierId: scope.supplierId },
+              },
+            }),
+      },
+      orderBy: [{ name: "asc" }, { id: "asc" }],
+      select: {
+        id: true,
+        name: true,
+        supplyRequests: {
+          where: freshOrders,
+          select: {
+            deliveries: {
+              where: { status: { notIn: ["CANCELLED", "CANCELLED_MEAL"] } },
+              select: { status: true },
+            },
+          },
+        },
+      },
+    });
+    return Promise.all(
+      schools.map(async (school) => {
+        const schoolMeals = await tx.schoolMeal.findMany({
+          where: {
+            schoolId: school.id,
+            menuDayDishs: { some: menuDishesOnDay(school.id, date) },
+          },
+          orderBy: [{ sortOrder: "asc" }, { code: "asc" }],
+          select: {
+            ...mealSelect,
+            dailyMealPortions: dayAllocationSelect(date, school.id),
+            cookingBatchs: {
+              where: {
+                schoolId: school.id,
+                serviceDate: date,
+                status: { not: "CANCELLED" },
+              },
+              select: {
+                status: true,
+                dishes: {
+                  select: {
+                    retainedFoodSamples: { take: 1, select: { id: true } },
+                  },
+                },
+              },
+            },
+          },
+        });
+        return { ...school, schoolMeals };
+      }),
+    );
+  },
+  findMealsForCookingDay(
+    tx: Prisma.TransactionClient,
+    schoolId: string,
+    date: Date,
+    code: string,
+  ) {
+    const dishes = menuDishesOnDay(schoolId, date);
+    return tx.schoolMeal.findMany({
+      where: { schoolId, OR: [{ code }, { menuDayDishs: { some: dishes } }] },
+      orderBy: [{ sortOrder: "asc" }, { code: "asc" }],
+      select: {
+        id: true,
+        code: true,
+        name: true,
+        sortOrder: true,
+        servingStart: true,
+        servingEnd: true,
+        menuDayDishs: { where: dishes, take: 1, select: { dishId: true } },
+        dailyMealPortions: dayAllocationSelect(date, schoolId),
+      },
+    });
+  },
   findSchoolStatus(tx: Prisma.TransactionClient, schoolId: string) {
     return tx.school.findUnique({
       where: { id: schoolId },
