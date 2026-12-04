@@ -1,3 +1,10 @@
+import { kitchenRepository } from "../kitchen/kitchen.repository";
+import {
+  isLegacyMealCode,
+  mealCodeOf,
+  mealCodeSelect,
+  schoolMealForWrite,
+} from "../../utils/school-meal-code";
 import { Prisma } from "../../generated/prisma/client";
 import type { AuthPrincipal } from "../../types/auth";
 import { ROLES } from "../../constants/roles";
@@ -468,12 +475,17 @@ async function restoreStockCompensations(tx: Tx, round1: Round) {
   const occurrences = await repository.occurrences(tx, round1);
   const meals = [
     ...new Map(
-      occurrences.map((row) => [
-        `${row.menuDayId}|${row.mealType}`,
-        { menuDayId: row.menuDayId, mealType: row.mealType },
-      ]),
+      occurrences.map((row) => {
+        const mealType = mealCodeOf(row);
+        return [
+          `${row.menuDayId}|${mealType}`,
+          { menuDayId: row.menuDayId, mealType },
+        ];
+      }),
     ).values(),
   ];
+  let schoolMeals:
+    Awaited<ReturnType<typeof kitchenRepository.findSchoolMeals>> | undefined;
   const EPS = new Prisma.Decimal("0.0005");
   const freeOf = async (lotId: string) => {
     const lot = await tx.ingredientLot.findUniqueOrThrow({
@@ -615,17 +627,29 @@ async function restoreStockCompensations(tx: Tx, round1: Round) {
               where: { id: row.id },
               data: { quantityUsed: { increment: quantity } },
             }),
-          (lot, quantity) =>
-            tx.menuMealSeasoningLot.upsert({
+          async (lot, quantity) => {
+            if (!row.schoolMealId)
+              schoolMeals ??= await kitchenRepository.findSchoolMeals(
+                tx,
+                round1.schoolId,
+              );
+            const writeMeal = schoolMealForWrite(
+              meal.mealType,
+              row.schoolMealId ??
+                schoolMeals?.find(({ code }) => code === meal.mealType)?.id,
+            );
+            return tx.menuMealSeasoningLot.upsert({
               where: {
-                menuDayId_mealType_ingredientEntryId_ingredientLotId: {
-                  ...meal,
+                menuDayId_schoolMealId_ingredientEntryId_ingredientLotId: {
+                  menuDayId: meal.menuDayId,
+                  schoolMealId: writeMeal.schoolMealId,
                   ingredientEntryId: entryId,
                   ingredientLotId: lot.id,
                 },
               },
               create: {
-                ...meal,
+                menuDayId: meal.menuDayId,
+                ...writeMeal,
                 ingredientEntryId: entryId,
                 ingredientLotId: lot.id,
                 quantityUsed: quantity,
@@ -633,7 +657,8 @@ async function restoreStockCompensations(tx: Tx, round1: Round) {
                 plannedPortions: row.plannedPortions,
               },
               update: { quantityUsed: { increment: quantity } },
-            }),
+            });
+          },
         );
         remaining = remaining.sub(
           convertQuantity(restored, row.unit, compensation.unit),
@@ -726,15 +751,15 @@ async function view(tx: Tx, key: RoundKey): Promise<SupplyRoundResponseDTO> {
         dishName: dish?.Dish.name ?? null,
         sampleQuantity: dish?.sampleQuantity?.toString() ?? null,
         sampleUnit: dish?.sampleUnit ?? null,
-        mealType: row.CookingBatch.mealType,
+        mealType: mealCodeOf(row.CookingBatch),
       });
     }
     if (occurrences.length)
       for (const row of await repository.seasoningSamples(
         tx,
-        occurrences.map(({ menuDayId, mealType }) => ({
-          menuDayId,
-          mealType,
+        occurrences.map((row) => ({
+          menuDayId: row.menuDayId,
+          mealType: mealCodeOf(row),
         })),
       )) {
         add(row.ingredientLot, {
@@ -744,7 +769,7 @@ async function view(tx: Tx, key: RoundKey): Promise<SupplyRoundResponseDTO> {
           dishName: null,
           sampleQuantity: null,
           sampleUnit: null,
-          mealType: row.mealType,
+          mealType: mealCodeOf(row),
         });
       }
   }
@@ -845,7 +870,7 @@ async function roundExtras(
       source: row.ingredientLot.DeliveryItem.sourceFacilityNameSnapshot,
       lotCode: row.ingredientLot.lotCode,
       dishName: row.dish.name,
-      mealType: row.mealType,
+      mealType: mealCodeOf(row),
       quantity: row.quantity.toString(),
       unit: row.unit,
       surplus: round2?.status === "NOT_NEEDED",
@@ -1103,7 +1128,8 @@ export const supplyRoundService = {
         select: {
           id: true,
           menuDayId: true,
-          mealType: true,
+          ...mealCodeSelect,
+          schoolMeal: { select: { code: true, schoolId: true } },
           sampleStrategy: true,
         },
       })
@@ -1120,11 +1146,15 @@ export const supplyRoundService = {
     }
     const byMeal = new Map<string, { meal: RoundMeal; ids: string[] }>();
     for (const batch of pendingSamples) {
-      if (batch.mealType !== "LUNCH" && batch.mealType !== "AFTERNOON")
-        continue;
-      const key = `${batch.menuDayId}|${batch.mealType}`;
+      const mealType = mealCodeOf(batch);
+      if (
+        !isLegacyMealCode(mealType) &&
+        batch.schoolMeal?.schoolId !== schoolId
+      )
+        throw new HttpError(409, "Không tìm thấy bữa ăn của trường.");
+      const key = `${batch.menuDayId}|${mealType}`;
       const entry = byMeal.get(key) ?? {
-        meal: { menuDayId: batch.menuDayId, mealType: batch.mealType },
+        meal: { menuDayId: batch.menuDayId, mealType },
         ids: [],
       };
       entry.ids.push(batch.id);
@@ -1136,7 +1166,11 @@ export const supplyRoundService = {
       await restoreStockCompensations(tx, first);
     for (const batch of await repository.readyBatches(tx, ids)) {
       await checkReservedStock(tx, batch, schoolId);
-      await checkMealSeasoningStock(tx, batch, schoolId);
+      await checkMealSeasoningStock(
+        tx,
+        { menuDayId: batch.menuDayId, mealType: mealCodeOf(batch) },
+        schoolId,
+      );
     }
     await repository.confirmBatches(tx, batchIds, at);
     void actorId;

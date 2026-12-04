@@ -260,7 +260,7 @@ export type SealProofs = {
   /** Keyed by meal allocation id: the newest distribution proof whose snapshot lists it. */
   allocations: Map<string, SealProof>;
   /**
-   * Keyed by meal type (`LUNCH`, `AFTERNOON`): the newest distribution proof covering that meal.
+   * Keyed by the school's meal code: the newest distribution proof covering that meal.
    * Only meaningful when the query names a single school-day.
    */
   meals: Map<string, SealProof>;
@@ -961,8 +961,8 @@ export function createBlockchainProofService(
       return { kind: "delivery-declarations", id };
     },
     /**
-     * One version per confirmed meal of a school-day: lunch → v1, the afternoon
-     * meal → v2 covering both and pointing back to v1. Nothing new to seal → null.
+     * Each version covers all confirmed allocations for the school-day and links
+     * to its predecessor. A new version requires at least one unsealed allocation.
      */
     async prepareMealDistributed(
       tx: Tx,
@@ -1218,8 +1218,8 @@ export function createBlockchainProofService(
       for (const row of distributions) {
         for (const id of allocationField(row.snapshot, "mealAllocationId"))
           keep(result.allocations, id, row);
-        for (const mealType of allocationField(row.snapshot, "mealType"))
-          keep(result.meals, mealType, row);
+        for (const mealCode of allocationField(row.snapshot, "mealType"))
+          keep(result.meals, mealCode, row);
       }
       return result;
     },
@@ -1275,17 +1275,25 @@ export function createBlockchainProofService(
       const found = await repo.findByHash(db, query.hash, scope);
       if (!found)
         throw new HttpError(404, "Không tìm thấy mã này trong hệ thống");
-      const { row, matchedBy } = found;
+      const { row, matchedBy, cookingSchoolId } = found;
       const snapshot = asPayload(row.snapshot);
 
       const { checks, unchecked } = await lookupChecks(row);
       const refs = relatedRefs(snapshot);
       const lotIds = lotIdsOf(snapshot);
+      // Delivery proofs list every item of the delivery; show which ones went into a dish.
+      const lotUsage = lotIds.length
+        ? repo.lotUsage(db, lotIds)
+        : Promise.resolve(null);
       const [names, neighbours, usage] = await Promise.all([
-        repo.lookupNames(db, collectNameIds(snapshot)),
+        lotUsage.then((usage) =>
+          repo.lookupNames(
+            db,
+            collectNameIds(snapshot, usage, cookingSchoolId),
+          ),
+        ),
         repo.relatedProofs(db, refs, row.id, scope),
-        // Delivery proofs list every item of the delivery; show which ones went into a dish.
-        lotIds.length ? repo.lotUsage(db, lotIds) : null,
+        lotUsage,
       ]);
       const pointedAt = new Set(refs.hashes);
       const rank = { UPSTREAM: 0, SAME_RECORD: 1, DOWNSTREAM: 2 } as const;
@@ -1331,7 +1339,7 @@ export function createBlockchainProofService(
           unchecked,
         }),
         checks,
-        summary: summarize(snapshot, names, usage),
+        summary: summarize(snapshot, names, usage, cookingSchoolId),
         related,
       };
     },
@@ -1445,7 +1453,7 @@ export function createBlockchainProofService(
         schoolId: string;
         gradeId: string;
         date: string;
-        mealType: "LUNCH" | "AFTERNOON";
+        mealType: string;
         extraSubjects?: {
           cookingBatchIds?: string[];
           sampleIds?: string[];
@@ -1500,6 +1508,11 @@ export function createBlockchainProofService(
                 gradeId: query.gradeId,
                 gradeName: null,
                 mealType: query.mealType,
+                mealName: await repo.findMealName(
+                  db,
+                  query.schoolId,
+                  query.mealType,
+                ),
                 portions: 0,
                 status: "PLANNED",
                 distributedAt: null,

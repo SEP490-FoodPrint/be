@@ -57,6 +57,7 @@ for (const [index, [kind, label, status]] of cases.entries()) {
             {
               dishId: dish,
               mealType: "LUNCH" as const,
+              schoolMeal: { code: "LUNCH" },
               Dish: { name: "Rice" },
             },
           ],
@@ -70,6 +71,7 @@ for (const [index, [kind, label, status]] of cases.entries()) {
           batchNumber: 1,
           menuDayId: "menu",
           mealType: "LUNCH" as const,
+          schoolMeal: { code: "LUNCH" },
           status: "COMPLETED" as const,
           completedAt: now(),
           note: null,
@@ -88,6 +90,7 @@ for (const [index, [kind, label, status]] of cases.entries()) {
         {
           id: demand,
           mealType: "LUNCH" as const,
+          schoolMeal: { code: "LUNCH" },
           totalPortions: 5,
           status: "FINALIZED" as const,
           Class: {
@@ -164,6 +167,7 @@ for (const [index, [kind, label, status]] of cases.entries()) {
         !(label.includes("missing create") && p.endsWith("create")),
     );
     const db = schoolFixture(permissions, {
+      schoolMeal: { findMany: () => [] },
       menuDay: { findMany: () => day.menus },
       dailyMealPortion: { findMany: () => day.demands },
       cookingBatch: {
@@ -176,7 +180,7 @@ for (const [index, [kind, label, status]] of cases.entries()) {
       menuDayDish: { findMany: () => [{ dishId: dish }] },
       menuMealPortionGroup: { findMany: () => [] },
       mealAllocationDraft: {
-        findUnique: () => null,
+        findFirst: () => null,
         deleteMany: record("remove draft"),
       },
       mealAllocation: {
@@ -222,7 +226,7 @@ for (const [index, [kind, label, status]] of cases.entries()) {
     const entry = { dailyMealPortionId: demand, allocatedPortions: qty };
     const body = material
       ? {
-          mealType: label.includes("invalid meal") ? "DINNER" : "LUNCH",
+          mealType: label.includes("invalid meal") ? "meal_3" : "LUNCH",
           revision: token,
           rows: label.includes("duplicate") ? [row, row] : [row],
         }

@@ -7,31 +7,65 @@ import { fixture, fixtureDate } from "./helpers/allocation-day-fixture";
 import { callHandler, schoolFixture } from "./helpers/unit-handler";
 
 const now = () => new Date(`${fixtureDate}T03:00:00.000Z`);
-const mealTypes = ["LUNCH", "AFTERNOON"] as const;
 
-function setup(options: { noLunch?: boolean; lunchIncomplete?: boolean } = {}) {
+function setup(
+  options: {
+    noLunch?: boolean;
+    lunchIncomplete?: boolean;
+    thirdMealSortOrder?: number;
+    noAfternoon?: boolean;
+  } = {},
+) {
   const day = fixture();
+  const schoolMeals = [
+    { code: "LUNCH", name: "Bữa trưa", sortOrder: 1 },
+    { code: "AFTERNOON", name: "Bữa xế", sortOrder: 2 },
+  ];
+  const { thirdMealSortOrder } = options;
+  if (thirdMealSortOrder !== undefined) {
+    schoolMeals.push({
+      code: "MEAL_3",
+      name: "Bữa tối",
+      sortOrder: thirdMealSortOrder,
+    });
+    day.batches.push(
+      ...day.batches
+        .filter((batch) => batch.id.startsWith("b0-"))
+        .map((batch) => ({
+          ...structuredClone(batch),
+          id: batch.id.replace(/^b0-/, "b2-"),
+        })),
+    );
+  }
   const [menu] = day.menus;
-  menu.menuDayDishes.push(
-    ...menu.menuDayDishes.map((dish) => ({
-      ...dish,
-      mealType: "AFTERNOON" as const,
-    })),
-  );
-  day.demands = day.demands.slice(0, 2);
-  for (const [index, mealType] of mealTypes.entries()) {
+  const dishes = menu.menuDayDishes;
+  menu.menuDayDishes = [];
+  day.demands = day.demands.slice(0, schoolMeals.length);
+  for (const [index, { code: mealType }] of schoolMeals.entries()) {
+    const mealFields = {
+      mealType: mealType === "MEAL_3" ? "LUNCH" : mealType,
+      schoolMeal: { code: mealType },
+    };
+    menu.menuDayDishes.push(
+      ...dishes.map((dish) => ({ ...dish, ...mealFields })),
+    );
     const demand = day.demands[index];
-    demand.mealType = mealType;
-    if (mealType === "LUNCH" && options.noLunch) {
+    Object.assign(demand, mealFields);
+    if (
+      (mealType === "LUNCH" && options.noLunch) ||
+      (mealType === "AFTERNOON" && options.noAfternoon)
+    ) {
       demand.totalPortions = 0;
-      day.batches = day.batches.filter((batch) => !batch.id.startsWith("b0-"));
+      day.batches = day.batches.filter(
+        (batch) => !batch.id.startsWith(`b${index}-`),
+      );
       continue;
     }
     const batches = day.batches.filter((batch) =>
       batch.id.startsWith(`b${index}-`),
     );
     for (const batch of batches) {
-      batch.mealType = mealType;
+      Object.assign(batch, mealFields);
       batch.plannedPortions = demand.totalPortions;
       batch.dishes[0].plannedPortions = demand.totalPortions;
     }
@@ -50,6 +84,12 @@ function setup(options: { noLunch?: boolean; lunchIncomplete?: boolean } = {}) {
 
   const writes: Prisma.MealAllocationUpdateManyArgs[] = [];
   const db = schoolFixture(["meal_allocation.update", "meal_allocation.view"], {
+    schoolMeal: {
+      findMany: () =>
+        Promise.resolve(
+          [...schoolMeals].sort((a, b) => a.sortOrder - b.sortOrder),
+        ),
+    },
     menuDay: { findMany: () => Promise.resolve(day.menus) },
     cookingBatch: { findMany: () => Promise.resolve(day.batches) },
     dailyMealPortion: {
@@ -77,16 +117,20 @@ function setup(options: { noLunch?: boolean; lunchIncomplete?: boolean } = {}) {
     mealAllocation: {
       updateMany(args: Prisma.MealAllocationUpdateManyArgs) {
         writes.push(args);
-        const portionFilter = args.where?.DailyMealPortion;
+        type MealFilter = { mealType?: string; schoolMeal?: { code: string } };
+        const portionFilter = args.where?.DailyMealPortion as
+          (MealFilter & { OR?: MealFilter[] }) | undefined;
         const idFilter = args.where?.id;
         const ids = typeof idFilter === "object" ? idFilter.in : undefined;
         let count = 0;
         for (const demand of day.demands) {
           const allocation = demand.MealAllocation;
+          const schoolMealFilter =
+            portionFilter?.schoolMeal ?? portionFilter?.OR?.[0]?.schoolMeal;
           if (
-            portionFilter &&
-            "mealType" in portionFilter &&
-            demand.mealType === portionFilter.mealType &&
+            (demand.schoolMeal
+              ? demand.schoolMeal.code === schoolMealFilter?.code
+              : demand.mealType === portionFilter?.OR?.[1]?.mealType) &&
             allocation?.status === "ALLOCATED" &&
             Array.isArray(ids) &&
             ids.includes(allocation.id)
@@ -140,8 +184,9 @@ function setup(options: { noLunch?: boolean; lunchIncomplete?: boolean } = {}) {
     proof,
     sealQueries,
     schoolId: db.principal.schoolId,
-    getToday: () => service.getToday(db.principal),
-    confirm: (revision: string, mealType: (typeof mealTypes)[number]) =>
+    getToday: (mealType?: string) =>
+      service.getToday(db.principal, { mealType }),
+    confirm: (revision: string, mealType: string) =>
       service.confirmDistribution({ revision, mealType }, db.principal),
     callConfirm: (body: unknown) =>
       callHandler(
@@ -157,18 +202,27 @@ void test("TCC-1 confirms lunch alone, then allows afternoon", async () => {
   const view = await ctx.getToday();
   const delivered = await ctx.confirm(view.revision, "LUNCH");
   assert.deepEqual(
-    delivered.mealDistribution.map(({ mealType, status, distributedAt }) => ({
-      mealType,
-      status,
-      distributedAt,
-    })),
+    delivered.mealDistribution.map(
+      ({ mealType, mealName, status, distributedAt }) => ({
+        mealType,
+        mealName,
+        status,
+        distributedAt,
+      }),
+    ),
     [
       {
         mealType: "LUNCH",
+        mealName: "Bữa trưa",
         status: "DISTRIBUTED",
         distributedAt: now().toISOString(),
       },
-      { mealType: "AFTERNOON", status: "READY", distributedAt: null },
+      {
+        mealType: "AFTERNOON",
+        mealName: "Bữa xế",
+        status: "READY",
+        distributedAt: null,
+      },
     ],
   );
   assert.deepEqual(ctx.writes[0].where?.id, { in: ["allocation-LUNCH"] });
@@ -186,7 +240,7 @@ void test("TCC-2 blocks afternoon while lunch with portions has not been distrib
   assert.equal(view.mealDistribution[1].blockedByLunch, true);
   await assert.rejects(() => ctx.confirm(view.revision, "AFTERNOON"), {
     statusCode: 409,
-    message: "Cần xác nhận giao bữa trưa trước.",
+    message: "Cần xác nhận giao Bữa trưa trước.",
   });
   assert.equal(ctx.writes.length, 0);
 });
@@ -250,13 +304,96 @@ void test("TCC-6 returns a previously distributed meal without preparing or sche
 void test("TCC-8 rejects missing and invalid mealType at the HTTP handler", async () => {
   const ctx = setup();
   const { revision } = await ctx.getToday();
-  for (const body of [{ revision }, { revision, mealType: "DINNER" }]) {
+  for (const [body, message] of [
+    [{ revision }, "Giá trị không hợp lệ"],
+    [{ revision, mealType: "meal_3" }, "Mã bữa ăn không hợp lệ"],
+  ] as const) {
     await assert.rejects(() => ctx.callConfirm(body), {
       statusCode: 400,
-      fields: [{ field: "mealType", message: "Giá trị không hợp lệ" }],
+      fields: [{ field: "mealType", message }],
     });
   }
   assert.equal(ctx.writes.length, 0);
+});
+
+void test("TC19-11 selects the preceding meal with portions and uses its school name", async () => {
+  const ctx = setup({ thirdMealSortOrder: 3 });
+  const view = await ctx.getToday();
+  assert.deepEqual(
+    view.mealDistribution.map((meal) => meal.mealType),
+    ["LUNCH", "AFTERNOON", "MEAL_3"],
+  );
+  const afternoon = view.mealDistribution[1];
+  assert.equal(afternoon.status, "PENDING");
+  assert.equal(afternoon.blockedByMealCode, "LUNCH");
+  assert.equal(afternoon.blockedByMealName, "Bữa trưa");
+  assert.equal(afternoon.blockedByLunch, true);
+  await ctx.confirm(view.revision, "LUNCH");
+
+  const later = await ctx.getToday("MEAL_3");
+  assert.deepEqual(later.mealDistribution, [
+    {
+      mealType: "MEAL_3",
+      mealName: "Bữa tối",
+      status: "PENDING",
+      distributedAt: null,
+      blockedByMealCode: "AFTERNOON",
+      blockedByMealName: "Bữa xế",
+      message: "Cần xác nhận giao Bữa xế trước.",
+    },
+  ]);
+  await assert.rejects(() => ctx.confirm(later.revision, "MEAL_3"), {
+    statusCode: 409,
+    message: "Cần xác nhận giao Bữa xế trước.",
+  });
+  await ctx.confirm((await ctx.getToday()).revision, "AFTERNOON");
+  const ready = await ctx.getToday("MEAL_3");
+  assert.equal(ready.mealDistribution[0].status, "READY");
+  const delivered = await ctx.callConfirm({
+    revision: ready.revision,
+    mealType: "MEAL_3",
+  });
+  assert.equal(delivered.message, "Đã xác nhận giao Bữa tối");
+  assert.equal(ctx.day.demands[2].MealAllocation?.status, "DISTRIBUTED");
+  assert.deepEqual(ctx.writes[2].where?.DailyMealPortion, {
+    mealDate: new Date(fixtureDate),
+    schoolMeal: { code: "MEAL_3" },
+    Class: { schoolId: ctx.schoolId },
+  });
+
+  const gap = setup({ thirdMealSortOrder: 3, noAfternoon: true });
+  const blocked = (await gap.getToday("MEAL_3")).mealDistribution[0];
+  assert.equal(blocked.blockedByMealCode, "LUNCH");
+  assert.equal(blocked.blockedByLunch, true);
+  await gap.confirm((await gap.getToday()).revision, "LUNCH");
+  assert.equal(
+    (await gap.getToday("MEAL_3")).mealDistribution[0].status,
+    "READY",
+  );
+});
+
+void test("C8: bữa sau vẫn chờ bữa chưa giao gần nhất khi bữa xen giữa đã giao", async () => {
+  const ctx = setup({ thirdMealSortOrder: 3 });
+  const afternoon = ctx.day.demands[1].MealAllocation!;
+  afternoon.status = "DISTRIBUTED";
+  const [third] = (await ctx.getToday("MEAL_3")).mealDistribution;
+  assert.equal(third.status, "PENDING");
+  assert.equal(third.blockedByMealCode, "LUNCH");
+});
+
+void test("TC19-12 school sort order can put the third code before lunch", async () => {
+  const ctx = setup({ thirdMealSortOrder: 0 });
+  const view = await ctx.getToday();
+  assert.deepEqual(
+    view.mealDistribution.map((meal) => meal.mealType),
+    ["MEAL_3", "LUNCH", "AFTERNOON"],
+  );
+  assert.equal(view.mealDistribution[0].status, "READY");
+  assert.equal(view.mealDistribution[0].blockedByMealCode, undefined);
+  const lunch = (await ctx.getToday("LUNCH")).mealDistribution[0];
+  assert.equal(lunch.status, "PENDING");
+  assert.equal(lunch.blockedByMealCode, "MEAL_3");
+  assert.equal(lunch.blockedByLunch, undefined);
 });
 
 void test("a distributed meal reports its seal; meals not yet handed out stay open", async () => {

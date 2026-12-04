@@ -1,11 +1,19 @@
+import { findSchoolMealNames } from "../school-meal/school-meal.repository";
+import {
+  mealCodeWhere,
+  mealNameKey,
+  mealNameSelect,
+} from "../../utils/school-meal-code";
 import { portionsOrNull } from "../../utils/portions";
 import {
   emptyNames,
   type LotUsage,
   type NameIds,
+  type NameKey,
   type Names,
   type RelatedRefs,
 } from "./blockchain-proof.lookup";
+import { mealCodeOf } from "./blockchain-proof.meal-code";
 import type {
   BlockchainProofEntityType,
   BlockchainProofEventType,
@@ -124,8 +132,20 @@ export type VersionRow = Omit<
   subject?: { schoolId: string; date: string };
 };
 
+async function findMealName(db: Db, schoolId: string, code: string) {
+  const names = await findSchoolMealNames(
+    db,
+    new Map([[schoolId, new Set([code])]]),
+  );
+  return names.get(mealNameKey(schoolId, code)) ?? null;
+}
+
 const day = (value: Date) => value.toISOString().slice(0, 10);
 const iso = (value: Date | null) => (value ? value.toISOString() : null);
+const mealCodeSelect = {
+  mealType: true,
+  schoolMeal: mealNameSelect,
+} as const;
 
 function toVersion(row: ProofRow): VersionRow {
   const {
@@ -185,13 +205,14 @@ export type ChainSampleStep = {
   disposedAt: string | null;
 };
 export type ChainGradeMealSummary = {
-  /** `<gradeId|none>:<mealType>`, unique within one school and day. */
+  /** `<gradeId|none>:<mealCode>`, unique within one school and day. */
   key: string;
   schoolId: string;
   schoolName: string;
   gradeId: string | null;
   gradeName: string | null;
   mealType: string;
+  mealName: string | null;
   classCount: number;
   portions: number;
   status: string;
@@ -232,7 +253,7 @@ async function mealSubjects(db: Db, where: Prisma.MealAllocationWhereInput) {
       DailyMealPortion: {
         select: {
           mealDate: true,
-          mealType: true,
+          ...mealCodeSelect,
           totalPortions: true,
           Class: {
             select: {
@@ -360,6 +381,8 @@ async function mealSubjects(db: Db, where: Prisma.MealAllocationWhereInput) {
       }
     }
   const schoolId = first.Class.schoolId;
+  const mealType = mealCodeOf(first);
+  const mealName = await findMealName(db, schoolId, mealType);
   const date = day(first.mealDate);
   const classes = allocations
     .map((allocation) => ({
@@ -382,7 +405,8 @@ async function mealSubjects(db: Db, where: Prisma.MealAllocationWhereInput) {
     meal: {
       gradeId: first.Class.gradeId,
       gradeName: first.Class.grade?.name ?? null,
-      mealType: first.mealType,
+      mealType,
+      mealName,
       portions: classes.reduce((sum, item) => sum + item.portions, 0),
       status: mealStatus(classes.map((item) => item.status)),
       distributedAt: iso(
@@ -650,7 +674,7 @@ export function createBlockchainProofRepository() {
           batchCode: true,
           batchGroupId: true,
           menuDayId: true,
-          mealType: true,
+          ...mealCodeSelect,
           cookingModeApplied: true,
           plannedPortions: true,
           completedAt: true,
@@ -730,7 +754,7 @@ export function createBlockchainProofRepository() {
           distributedAt: true,
           distributedByUserId: true,
           DailyMealPortion: {
-            select: { classId: true, mealType: true, totalPortions: true },
+            select: { classId: true, ...mealCodeSelect, totalPortions: true },
           },
           mealAllocationBatches: {
             select: {
@@ -1004,13 +1028,13 @@ export function createBlockchainProofRepository() {
         schoolId: string | null;
         gradeId: string | null;
         date: string;
-        mealType: "LUNCH" | "AFTERNOON";
+        mealType: string;
       },
     ) {
       return mealSubjects(db, {
         DailyMealPortion: {
           mealDate: new Date(`${query.date}T00:00:00.000Z`),
-          mealType: query.mealType,
+          ...mealCodeWhere(query.mealType),
           Class: {
             gradeId: query.gradeId,
             ...(query.schoolId ? { schoolId: query.schoolId } : {}),
@@ -1018,6 +1042,7 @@ export function createBlockchainProofRepository() {
         },
       });
     },
+    findMealName,
     /** An active school by its public code, as the public school pages find it. */
     async findPublicSchool(db: Db, code: string) {
       return db.school.findFirst({
@@ -1047,7 +1072,7 @@ export function createBlockchainProofRepository() {
           distributedAt: true,
           DailyMealPortion: {
             select: {
-              mealType: true,
+              ...mealCodeSelect,
               totalPortions: true,
               Class: {
                 select: {
@@ -1063,22 +1088,28 @@ export function createBlockchainProofRepository() {
       });
       const groups = new Map<
         string,
-        Omit<ChainGradeMealSummary, "status" | "distributedAt"> & {
+        Omit<ChainGradeMealSummary, "mealName" | "status" | "distributedAt"> & {
           statuses: string[];
           times: Date[];
         }
       >();
+      const codesBySchool = new Map<string, Set<string>>();
       for (const row of rows) {
         const portion = row.DailyMealPortion;
         const klass = portion.Class;
-        const id = `${klass.schoolId}|${klass.gradeId ?? "none"}|${portion.mealType}`;
+        const mealCode = mealCodeOf(portion);
+        const codes = codesBySchool.get(klass.schoolId) ?? new Set<string>();
+        codes.add(mealCode);
+        codesBySchool.set(klass.schoolId, codes);
+        const key = `${klass.gradeId ?? "none"}:${mealCode}`;
+        const id = `${klass.schoolId}|${key}`;
         const group = groups.get(id) ?? {
-          key: `${klass.gradeId ?? "none"}:${portion.mealType}`,
+          key,
           schoolId: klass.schoolId,
           schoolName: klass.School.name,
           gradeId: klass.gradeId,
           gradeName: klass.grade?.name ?? null,
-          mealType: portion.mealType,
+          mealType: mealCode,
           classCount: 0,
           portions: 0,
           statuses: [],
@@ -1090,9 +1121,12 @@ export function createBlockchainProofRepository() {
         if (row.distributedAt) group.times.push(row.distributedAt);
         groups.set(id, group);
       }
+      const names = await findSchoolMealNames(db, codesBySchool);
       return [...groups.values()]
         .map(({ statuses, times, ...group }) => ({
           ...group,
+          mealName:
+            names.get(mealNameKey(group.schoolId, group.mealType)) ?? null,
           status: mealStatus(statuses),
           distributedAt: iso(earliest(times)),
         }))
@@ -1142,26 +1176,35 @@ export function createBlockchainProofRepository() {
     ): Promise<{
       row: VersionRow;
       matchedBy: "TRANSACTION_HASH" | "RECORD_ID";
+      cookingSchoolId: string | null;
     } | null> {
       const visible = visibleWhere(scope);
+      const select = {
+        ...proofSelect,
+        CookingBatch: { select: { schoolId: true } },
+      } as const;
       const byTransaction = await db.blockchainProof.findFirst({
         where: { AND: [{ transactionHash: hash }, visible] },
-        select: proofSelect,
+        select,
       });
-      if (byTransaction)
-        return { row: toVersion(byTransaction), matchedBy: "TRANSACTION_HASH" };
-      const byRecord = await db.blockchainProof.findFirst({
-        where: { AND: [{ recordId: hash }, visible] },
-        select: proofSelect,
-      });
-      return byRecord
-        ? { row: toVersion(byRecord), matchedBy: "RECORD_ID" }
-        : null;
+      const match =
+        byTransaction ??
+        (await db.blockchainProof.findFirst({
+          where: { AND: [{ recordId: hash }, visible] },
+          select,
+        }));
+      if (!match) return null;
+      const { CookingBatch, ...row } = match;
+      return {
+        row: toVersion(row),
+        matchedBy: byTransaction ? "TRANSACTION_HASH" : "RECORD_ID",
+        cookingSchoolId: CookingBatch?.schoolId ?? null,
+      };
     },
     /** Display names for the ids a snapshot mentions; a missing row just has no name. */
     async lookupNames(db: Db, ids: NameIds): Promise<Names> {
       const names = emptyNames();
-      const list = (key: keyof NameIds) => [...ids[key]];
+      const list = (key: NameKey) => [...ids[key]];
       const [
         suppliers,
         schools,
@@ -1171,6 +1214,7 @@ export function createBlockchainProofRepository() {
         users,
         lots,
         batches,
+        meals,
       ] = await Promise.all([
         ids.suppliers.size
           ? db.supplier.findMany({
@@ -1226,6 +1270,7 @@ export function createBlockchainProofRepository() {
               select: { id: true, batchCode: true },
             })
           : [],
+        findSchoolMealNames(db, ids.meals),
       ]);
       for (const row of suppliers) names.suppliers.set(row.id, row.name);
       for (const row of schools) names.schools.set(row.id, row.name);
@@ -1239,6 +1284,7 @@ export function createBlockchainProofRepository() {
           `${row.DeliveryItem.Ingredient.name} (lô ${row.lotCode})`,
         );
       for (const row of batches) names.batches.set(row.id, row.batchCode);
+      names.meals = meals;
       return names;
     },
     /**
@@ -1256,7 +1302,8 @@ export function createBlockchainProofRepository() {
             CookingBatch: {
               select: {
                 batchCode: true,
-                mealType: true,
+                schoolId: true,
+                ...mealCodeSelect,
                 MenuDay: { select: { menuDate: true } },
               },
             },
@@ -1267,8 +1314,17 @@ export function createBlockchainProofRepository() {
           where: { ingredientLotId: { in: lotIds } },
           select: {
             ingredientLotId: true,
-            mealType: true,
-            seasoning: { select: { menuDay: { select: { menuDate: true } } } },
+            ...mealCodeSelect,
+            seasoning: {
+              select: {
+                menuDay: {
+                  select: {
+                    menuDate: true,
+                    WeeklyMenu: { select: { schoolId: true } },
+                  },
+                },
+              },
+            },
           },
           take: 500,
         }),
@@ -1276,16 +1332,18 @@ export function createBlockchainProofRepository() {
       return [
         ...batchLots.map((row) => ({
           ingredientLotId: row.ingredientLotId,
+          schoolId: row.CookingBatch.schoolId,
           dish: row.CookingBatchDish.Dish.name,
           batchCode: row.CookingBatch.batchCode,
-          mealType: row.CookingBatch.mealType,
+          mealType: mealCodeOf(row.CookingBatch),
           date: day(row.CookingBatch.MenuDay.menuDate),
         })),
         ...seasoningLots.map((row) => ({
           ingredientLotId: row.ingredientLotId,
+          schoolId: row.seasoning.menuDay.WeeklyMenu.schoolId,
           dish: null,
           batchCode: null,
-          mealType: row.mealType,
+          mealType: mealCodeOf(row),
           date: day(row.seasoning.menuDay.menuDate),
         })),
       ].sort((a, b) => a.date.localeCompare(b.date));

@@ -1,3 +1,10 @@
+import {
+  isLegacyMealCode,
+  mealCodeOf,
+  mealCodeSelect,
+  menuMealCodeWhere,
+  schoolMealForWrite,
+} from "../../utils/school-meal-code";
 import { randomUUID } from "node:crypto";
 import { Prisma, type CookingMode } from "../../generated/prisma/client";
 import { reserveFpCodes } from "../../utils/fp-code";
@@ -71,9 +78,7 @@ function storedSampleUnitGroups(
 }
 
 function mealKey(occurrence: RoundOccurrence): RoundMeal {
-  if (occurrence.mealType !== "LUNCH" && occurrence.mealType !== "AFTERNOON")
-    throw new HttpError(409, "Bữa ăn không thuộc kế hoạch theo đợt");
-  return { menuDayId: occurrence.menuDayId, mealType: occurrence.mealType };
+  return { menuDayId: occurrence.menuDayId, mealType: mealCodeOf(occurrence) };
 }
 
 /**
@@ -368,7 +373,7 @@ export async function applyBatchSample(
       status: true,
       batchCode: true,
       menuDayId: true,
-      mealType: true,
+      ...mealCodeSelect,
       MenuDay: { select: { menuDate: true } },
       dishes: {
         select: {
@@ -424,7 +429,10 @@ export async function applyBatchSample(
   const shared = new Set(
     (
       await tx.menuMealSeasoning.findMany({
-        where: { menuDayId: batch.menuDayId, mealType: batch.mealType },
+        where: menuMealCodeWhere({
+          menuDayId: batch.menuDayId,
+          mealType: mealCodeOf(batch),
+        }),
         select: { ingredientEntryId: true },
       })
     ).map(({ ingredientEntryId }) => ingredientEntryId),
@@ -568,7 +576,7 @@ export async function applyMealSeasoningSample(
   const cut: CutTotals = new Map();
   if (!batchIds.length) return cut;
   const seasonings = await tx.menuMealSeasoning.findMany({
-    where: meal,
+    where: menuMealCodeWhere(meal),
     select: { ingredientEntryId: true },
   });
   if (!seasonings.length) return cut;
@@ -688,6 +696,7 @@ async function extendMealSeasonings(
   menuDate: Date,
   totalPortions: number,
   mode: CookingMode,
+  schoolMealId: string,
 ) {
   const rows = await repository.seasoningLots(tx, meal);
   if (!rows.length) {
@@ -698,11 +707,14 @@ async function extendMealSeasonings(
       menuDate,
       totalPortions,
       mode,
+      { schoolMealId },
     );
     return;
   }
   if (rows.every((row) => row.plannedPortions >= totalPortions)) return;
-  const standards = await tx.menuMealSeasoning.findMany({ where: meal });
+  const standards = await tx.menuMealSeasoning.findMany({
+    where: menuMealCodeWhere(meal),
+  });
   const lots = await tx.ingredientLot.findMany({
     where: { id: { in: rows.map((row) => row.ingredientLotId) } },
     select: { id: true, unit: true, availableQuantity: true },
@@ -760,7 +772,11 @@ async function extendMealSeasonings(
         if (!amount.gt(0)) continue;
         await tx.menuMealSeasoningLot.create({
           data: {
-            ...meal,
+            menuDayId: meal.menuDayId,
+            ...schoolMealForWrite(
+              meal.mealType,
+              standard.schoolMealId ?? schoolMealId,
+            ),
             ingredientEntryId: standard.ingredientEntryId,
             ingredientLotId: lot.id,
             quantityUsed: amount,
@@ -777,7 +793,7 @@ async function extendMealSeasonings(
       );
   }
   await tx.menuMealSeasoningLot.updateMany({
-    where: { ...meal, usedAt: null },
+    where: { ...menuMealCodeWhere(meal), usedAt: null },
     data: { plannedPortions: totalPortions },
   });
 }
@@ -827,6 +843,7 @@ type FallbackLine = {
 /** Một thực đơn khối có món trong bữa (một dòng `MenuDayDish`). */
 interface PlanMember {
   meal: RoundMeal;
+  writeMeal: { menuDayId: string } & ReturnType<typeof schoolMealForWrite>;
   menu: PlanMenu;
   portions: number;
   recipe: RecipeLine[];
@@ -914,7 +931,11 @@ export async function planRoundDish(
   const plans: MealPlan[] = [];
   for (const [index, meal] of meals.entries()) {
     const occurrence = occurrences[index];
+    const configuredMeal = school.schoolMeals?.find(
+      ({ code }) => code === meal.mealType,
+    );
     if (
+      isLegacyMealCode(meal.mealType) &&
       !(meal.mealType === "LUNCH" ? school.lunchTime : school.afternoonMealTime)
     )
       throw new HttpError(409, "Chưa có giờ phục vụ. Liên hệ BGH.");
@@ -936,6 +957,13 @@ export async function planRoundDish(
       throw new HttpError(409, "Món không còn trong thực đơn đã duyệt");
     const portions = mealPortions(round.batchNo, menu, context, meal.mealType);
     if (!portions) continue;
+    const writeMeal = {
+      menuDayId: meal.menuDayId,
+      ...schoolMealForWrite(
+        meal.mealType,
+        dish.schoolMealId ?? configuredMeal?.id,
+      ),
+    };
     if (round.batchNo === 1) {
       const previous = await kitchenRepository.listMealBatches(tx, meal);
       if (
@@ -978,6 +1006,7 @@ export async function planRoundDish(
     );
     const member: PlanMember = {
       meal,
+      writeMeal,
       menu,
       portions,
       recipe: recipe.length ? recipe : allLines,
@@ -1101,6 +1130,7 @@ export async function planRoundDish(
             deliveryDate,
             member.portions,
             mode,
+            { schoolMealId: member.writeMeal.schoolMealId },
           );
       } else
         await extendMealSeasonings(
@@ -1111,6 +1141,7 @@ export async function planRoundDish(
           mealPortions(1, member.menu, round1Context!, member.meal.mealType) +
             member.portions,
           mode,
+          member.writeMeal.schoolMealId,
         );
     }
     const memberMenuIds = plan.members.map((member) => member.meal.menuDayId);
@@ -1232,12 +1263,13 @@ export async function planRoundDish(
       minimumPerBatch: minimum,
       absorbLeftovers: round.batchNo === 2,
     });
+    const primaryMeal = plan.members[0].writeMeal;
     if (phase === "ROUND1" && result.leftovers.length)
       await samples.createLeftovers(
         tx,
         result.leftovers.map((lot) => ({
           supplyRoundId: round.id,
-          ...plan.meal,
+          ...primaryMeal,
           dishId: plan.dishId,
           ingredientLotId: lot.ingredientLotId,
           quantity: lot.quantity,
@@ -1350,7 +1382,7 @@ export async function planRoundDish(
     const [groupCode] = await reserveFpCodes(tx, "BG", 1);
     const codes = await reserveFpCodes(tx, "CB", batchesToCreate.length);
     const group = await kitchenRepository.createPlanGroup(tx, {
-      ...plan.meal,
+      ...primaryMeal,
       schoolId,
       serviceDate: deliveryDate,
       supplyRoundId: round.id,
@@ -1405,7 +1437,7 @@ export async function planRoundDish(
       const child = await kitchenRepository.createPlannedChild(
         tx,
         {
-          ...plan.meal,
+          ...primaryMeal,
           schoolId,
           serviceDate: deliveryDate,
           batchGroupId: group.id,
@@ -1421,6 +1453,7 @@ export async function planRoundDish(
           dishes: {
             create: {
               dishId: plan.dishId,
+              mealType: primaryMeal.mealType,
               plannedPortions: batch.plannedPortions,
               sampleQuantity: plan.ratio.sampleQuantity,
               sampleRatio: plan.ratio.ratio,
@@ -1437,8 +1470,7 @@ export async function planRoundDish(
         toRows(batch.lots).map((row) => ({ ...row, dishId: plan.dishId })),
         plan.members.map((member, column) => ({
           dishId: plan.dishId,
-          menuDayId: member.meal.menuDayId,
-          mealType: member.meal.mealType,
+          ...member.writeMeal,
           plannedPortions: menuShares[index][column],
         })),
       );
@@ -1488,7 +1520,7 @@ export async function refreshCompensations(
   const meals = [
     ...new Map(
       occurrences.map((row) => [
-        `${row.menuDayId}|${row.mealType}`,
+        `${row.menuDayId}|${mealCodeOf(row)}`,
         mealKey(row),
       ]),
     ).values(),
@@ -1514,7 +1546,7 @@ export async function refreshCompensations(
       sampleRatio: true,
       sampleUnit: true,
       menuDayId: true,
-      mealType: true,
+      ...mealCodeSelect,
       Dish: {
         select: {
           dishIngredientEntries: {
@@ -1538,7 +1570,10 @@ export async function refreshCompensations(
     const shared = new Set(
       (
         await tx.menuMealSeasoning.findMany({
-          where: { menuDayId: batch.menuDayId, mealType: batch.mealType },
+          where: menuMealCodeWhere({
+            menuDayId: batch.menuDayId,
+            mealType: mealCodeOf(batch),
+          }),
           select: { ingredientEntryId: true },
         })
       ).map(({ ingredientEntryId }) => ingredientEntryId),

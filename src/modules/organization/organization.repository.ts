@@ -9,6 +9,13 @@ import { getPrisma } from "../../utils/database";
 import { wardLocationSelect } from "../../utils/ward-location";
 import { listWindow, type ListQuery } from "../../utils/list-query";
 import { listScopes } from "../../utils/resource-access";
+import {
+  defaultMealTimesOf,
+  mealCodeSelect,
+  schoolMealCatalogSelect,
+  type DefaultMealTimes,
+} from "../../utils/school-meal-code";
+import { defaultMealTimesSelect } from "../school-meal/school-meal.repository";
 
 export const schoolListSelect = {
   id: true,
@@ -53,6 +60,7 @@ interface DirectoryFilter {
   hasLocation?: boolean;
 }
 export const publicSchoolInclude = {
+  schoolMeals: defaultMealTimesSelect,
   location: {
     include: {
       parent: true,
@@ -85,8 +93,13 @@ export const schoolForMenuSelect = {
   id: true,
   code: true,
   name: true,
-  lunchTime: true,
-  afternoonMealTime: true,
+  schoolMeals: {
+    select: {
+      ...schoolMealCatalogSelect,
+      servingStart: true,
+      servingEnd: true,
+    },
+  },
   coverImageUrl: true,
 } as const satisfies Prisma.SchoolSelect;
 
@@ -116,6 +129,7 @@ export const publicMenuDayInclude = {
   },
   menuDayDishes: {
     include: {
+      schoolMeal: mealCodeSelect.schoolMeal,
       Dish: {
         select: {
           id: true,
@@ -163,7 +177,7 @@ export const publicMenuDayInclude = {
       id: true,
       name: true,
       isDefault: true,
-      mealType: true,
+      ...mealCodeSelect,
       dishes: { select: { dishId: true } },
     },
     orderBy: { name: "asc" as const },
@@ -180,6 +194,7 @@ export const publicWeeklyMenuInclude = {
     include: {
       menuDayDishes: {
         include: {
+          schoolMeal: mealCodeSelect.schoolMeal,
           Dish: {
             select: {
               id: true,
@@ -198,7 +213,7 @@ export const publicWeeklyMenuInclude = {
       // Nhóm suất để nhận ra món thay thế dị ứng (nhóm riêng đổi đúng 1 món)
       portionGroups: {
         select: {
-          mealType: true,
+          ...mealCodeSelect,
           isDefault: true,
           dishes: { select: { dishId: true } },
         },
@@ -296,14 +311,12 @@ export interface OrganizationRepository {
     schoolId: string,
     cookingMode: CookingMode,
   ): Promise<{ cookingMode: CookingMode | null }>;
-  findMealTimes(
-    schoolId: string,
-  ): Promise<{ lunchTime: Date | null; afternoonMealTime: Date | null }>;
+  findMealTimes(schoolId: string): Promise<DefaultMealTimes>;
   updateMealTimes(
     tx: Prisma.TransactionClient,
     schoolId: string,
-    data: { lunchTime: Date | null; afternoonMealTime: Date | null },
-  ): Promise<{ lunchTime: Date | null; afternoonMealTime: Date | null }>;
+    data: DefaultMealTimes,
+  ): Promise<DefaultMealTimes>;
   /** null nghĩa là trường chưa lưu cấu hình mẫu. */
   findSamplePolicy(
     schoolId: string,
@@ -464,18 +477,20 @@ export function createOrganizationRepository(
 
     async findMealTimes(schoolId) {
       const prisma = await getClient();
-      return prisma.school.findUniqueOrThrow({
+      const school = await prisma.school.findUniqueOrThrow({
         where: { id: schoolId },
-        select: { lunchTime: true, afternoonMealTime: true },
+        select: { schoolMeals: defaultMealTimesSelect },
       });
+      return defaultMealTimesOf(school.schoolMeals);
     },
 
-    updateMealTimes(tx, schoolId, data) {
-      return tx.school.update({
+    async updateMealTimes(tx, schoolId, data) {
+      const school = await tx.school.update({
         where: { id: schoolId },
         data,
-        select: { lunchTime: true, afternoonMealTime: true },
+        select: { schoolMeals: defaultMealTimesSelect },
       });
+      return defaultMealTimesOf(school.schoolMeals);
     },
 
     async findSamplePolicy(schoolId, tx) {

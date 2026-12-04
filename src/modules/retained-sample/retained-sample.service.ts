@@ -1,4 +1,5 @@
-﻿import { portionsOrNull } from "../../utils/portions";
+import { mealCodeOf } from "../../utils/school-meal-code";
+import { portionsOrNull } from "../../utils/portions";
 import { Prisma, type PrismaClient } from "../../generated/prisma/client";
 import type { AuthPrincipal } from "../../types/auth";
 import { queueAllocationDraft } from "../meal-allocation/material-allocation-runtime";
@@ -61,7 +62,8 @@ function mapSample(row: SampleRow): RetainedSampleResponseDTO {
     ),
     CookingBatch: {
       batchCode: row.CookingBatch.batchCode,
-      mealType: row.CookingBatch.mealType,
+      mealType: mealCodeOf(row.CookingBatch),
+      mealName: row.CookingBatch.schoolMeal.name ?? null,
       plannedPortions: portionsOrNull(row.CookingBatchDish.plannedPortions),
       BatchGroup: {
         id: row.CookingBatch.BatchGroup.id,
@@ -255,7 +257,7 @@ export function createRetainedSampleService(
               tx,
               schoolId,
               batch.MenuDay.menuDate,
-              batch.mealType,
+              mealCodeOf(batch),
             );
           proof = await proofs.prepareSampleStored(tx, sample.id, actor.id);
           return { ...mapSample(sample), created: true };

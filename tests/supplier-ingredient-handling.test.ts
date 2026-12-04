@@ -152,7 +152,9 @@ function fakeRepository(options: {
         Promise.resolve([
           {
             WeeklyMenu: { isSchoolWide: true, grades: [] },
-            menuDayDishes: [{ mealType: "LUNCH" }],
+            menuDayDishes: [
+              { mealType: "LUNCH", schoolMeal: { code: "LUNCH" } },
+            ],
           },
         ]),
     },
@@ -164,6 +166,7 @@ function fakeRepository(options: {
             dailyMealPortions: [
               {
                 mealType: "LUNCH",
+                schoolMeal: { code: "LUNCH" },
                 status: "FINALIZED",
                 totalPortions: 30,
                 MealAllocation: {

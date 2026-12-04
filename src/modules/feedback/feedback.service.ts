@@ -1,3 +1,4 @@
+import { mealCodeOf, orderedMealCodes } from "../../utils/school-meal-code";
 import { ORG_TYPES, ROLES } from "../../constants/roles";
 import type { Prisma, PrismaClient } from "../../generated/prisma/client";
 import type { AuthPrincipal } from "../../types/auth";
@@ -53,6 +54,7 @@ import type {
 import type {
   ComplaintDetailResponseDTO,
   ComplaintListResponseDTO,
+  ComplaintMealOptionDTO,
   ComplaintMealOptionsDTO,
   ComplaintResponseDTO,
 } from "./feedback.response.dto";
@@ -117,7 +119,7 @@ function toResponse(
       className: portion.Class.name,
       academicYear: portion.Class.academicYear,
       mealDate: portion.mealDate.toISOString().slice(0, 10),
-      mealType: portion.mealType,
+      mealType: mealCodeOf(portion),
     },
     // Chỉ người gửi thấy hồ sơ C05 đã chuyển; BGH không xem thông tin leo thang (specs/board-escalation-view FR-002).
     escalatedAuthorityComplaint:
@@ -198,26 +200,44 @@ export function createFeedbackService(
           ? "Lớp có phân công chủ nhiệm bị trùng."
           : "Chưa có phân công chủ nhiệm trong niên khóa hiện tại",
       );
+    const schoolMeals = classes[0]?.School.schoolMeals ?? [];
+    const mealNames = new Map(
+      schoolMeals.map(({ code, name }) => [code, name]),
+    );
     return {
       mealDate,
       classes: classes.map((item) => {
-        const option = (mealType: "LUNCH" | "AFTERNOON") => {
-          const portion = item.dailyMealPortions.find(
-            (row) => row.mealType === mealType,
-          );
-          const status = portion?.MealAllocation?.status;
-          return portion
-            ? {
-                dailyMealPortionId: portion.id,
-                canComplain: status === "DISTRIBUTED" || status === "FINALIZED",
-              }
-            : null;
-        };
+        const options = new Map<string, ComplaintMealOptionDTO>();
+        for (const portion of item.dailyMealPortions) {
+          const code = mealCodeOf(portion);
+          if (options.has(code)) continue;
+          const status = portion.MealAllocation?.status;
+          options.set(code, {
+            dailyMealPortionId: portion.id,
+            canComplain: status === "DISTRIBUTED" || status === "FINALIZED",
+          });
+        }
+        const meals = orderedMealCodes(
+          item.dailyMealPortions.map(mealCodeOf),
+          schoolMeals,
+        ).flatMap((mealType) => {
+          const option = options.get(mealType);
+          return option
+            ? [
+                {
+                  mealType,
+                  mealName: mealNames.get(mealType) ?? null,
+                  ...option,
+                },
+              ]
+            : [];
+        });
         return {
           classId: item.id,
           className: item.name,
-          lunch: option("LUNCH"),
-          afternoon: option("AFTERNOON"),
+          lunch: options.get("LUNCH") ?? null,
+          afternoon: options.get("AFTERNOON") ?? null,
+          meals,
         };
       }),
     };
@@ -368,23 +388,17 @@ export function createFeedbackService(
           async (tx, actor, schoolId) => {
             const options = await readMealOptions(tx, actor);
             const match = options.classes
-              .flatMap((item) =>
-                [item.lunch, item.afternoon].map((option, index) => ({
-                  option,
-                  className: item.className,
-                  mealType: index === 0 ? "LUNCH" : "AFTERNOON",
-                })),
-              )
+              .flatMap((item) => item.meals)
               .find(
-                ({ option }) =>
-                  option?.dailyMealPortionId === input.dailyMealPortionId,
+                (option) =>
+                  option.dailyMealPortionId === input.dailyMealPortionId,
               );
-            if (!match?.option)
+            if (!match)
               throw new HttpError(
                 404,
                 "Suất ăn không thuộc phạm vi được gửi hôm nay",
               );
-            if (!match.option.canComplain)
+            if (!match.canComplain)
               throw new HttpError(409, "Bữa ăn chưa được xác nhận giao");
             const code = await tickets.allocateCode(tx, "MC");
             const created = await repository.create(tx, {

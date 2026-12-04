@@ -1,3 +1,4 @@
+import { fixtureSchoolMealId } from "./helpers/meal-allocation-fixture";
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
@@ -497,7 +498,13 @@ void test("kitchen and nutrition wire contracts use real scoped PostgreSQL data"
         create: {
           menuDate: monday,
           approvalStatus: "DRAFT",
-          menuDayDishes: { create: { dishId: dishB.id, mealType: "LUNCH" } },
+          menuDayDishes: {
+            create: {
+              dishId: dishB.id,
+              schoolMealId: await fixtureSchoolMealId(db, schoolB.id, "LUNCH"),
+              mealType: "LUNCH",
+            },
+          },
         },
       },
     },
@@ -667,6 +674,11 @@ void test("kitchen and nutrition wire contracts use real scoped PostgreSQL data"
     completed = true,
   ) {
     const actor = foreign ? chefB : chefA;
+    const schoolMealId = await fixtureSchoolMealId(
+      db,
+      foreign ? schoolB.id : schoolA.id,
+      mealType,
+    );
     const batchMenuDayId = foreign ? foreignWeek.menuDays[0].id : menuDay.id;
     const batchDishId = foreign
       ? dishB.id
@@ -678,6 +690,7 @@ void test("kitchen and nutrition wire contracts use real scoped PostgreSQL data"
         batchCode: `B-${code}`,
         menuDayId: batchMenuDayId,
         mealType,
+        schoolMealId,
         schoolId: foreign ? schoolB.id : schoolA.id,
         serviceDate: monday,
         createdByUserId: actor.id,
@@ -690,13 +703,13 @@ void test("kitchen and nutrition wire contracts use real scoped PostgreSQL data"
         dishes: {
           create: {
             dishId: batchDishId,
-            menuDayId: batchMenuDayId,
             mealType,
             plannedPortions: 25,
             menuDishes: {
               create: {
                 menuDayId: batchMenuDayId,
                 mealType,
+                schoolMealId,
                 plannedPortions: 25,
               },
             },
@@ -711,6 +724,7 @@ void test("kitchen and nutrition wire contracts use real scoped PostgreSQL data"
             ? sideA.id
             : dishA.id,
         mealType,
+        schoolMealId,
         cookingModeApplied: "COMBINE_LOTS",
         createdByUserId: actor.id,
         plannedPortions: 25,

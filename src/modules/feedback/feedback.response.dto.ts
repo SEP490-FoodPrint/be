@@ -49,5 +49,9 @@ export interface ComplaintMealOptionsDTO {
     className: string;
     lunch: ComplaintMealOptionDTO | null;
     afternoon: ComplaintMealOptionDTO | null;
+    meals: (ComplaintMealOptionDTO & {
+      mealType: string;
+      mealName: string | null;
+    })[];
   }[];
 }

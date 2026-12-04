@@ -1,0 +1,176 @@
+import assert from "node:assert/strict";
+import type { PrismaClient } from "../src/generated/prisma/client";
+import type { AuthPrincipal } from "../src/types/auth";
+
+const SCHOOL_ID = "10000000-0000-4000-8000-000000000001";
+const TEACHER_ID = "10000000-0000-4000-8000-000000000002";
+const CLASS_ID = "10000000-0000-4000-8000-000000000003";
+export const DEMAND_ID = "10000000-0000-4000-8000-000000000004";
+const ENTRY_ID = "10000000-0000-4000-8000-000000000005";
+export const LUNCH_ID = "10000000-0000-4000-8000-000000000006";
+export const THIRD_MEAL_ID = "10000000-0000-4000-8000-000000000007";
+export const DATE = new Date("2026-11-04T00:00:00.000Z");
+
+export const teacher: AuthPrincipal = {
+  id: TEACHER_ID,
+  username: "homeroom_teacher",
+  fullName: "Giáo viên chủ nhiệm",
+  roleId: "role",
+  role: "HOMEROOM_TEACHER",
+  orgType: "SCHOOL",
+  schoolId: SCHOOL_ID,
+  supplierId: null,
+  communeFoodSafetyUnitId: null,
+  permissions: ["daily_meal_portion.view", "daily_meal_portion.update"],
+};
+
+const identity = {
+  id: teacher.id,
+  username: teacher.username,
+  fullName: teacher.fullName,
+  roleId: teacher.roleId,
+  schoolId: teacher.schoolId,
+  supplierId: null,
+  communeFoodSafetyUnitId: null,
+  status: "ACTIVE",
+  Role: {
+    code: teacher.role,
+    type: "SCHOOL",
+    rolePermissions: teacher.permissions.map((code) => ({
+      permission: { code, isActive: true },
+    })),
+  },
+  permissionDenials: [],
+};
+
+// 04/11/2026 (thứ Tư) lúc 08:00 giờ Việt Nam.
+const NOW = new Date("2026-11-04T01:00:00.000Z");
+export const clock = () => NOW;
+
+export interface CalendarFixture {
+  holidays?: unknown[];
+  hasYear?: boolean;
+  hasMenu?: boolean;
+  missingSchoolMeal?: boolean;
+  mealType?: "LUNCH" | "MEAL_3";
+}
+
+export function database(
+  status: "NONE" | "DRAFT" | "FINALIZED" = "NONE",
+  calendar: CalendarFixture = {},
+) {
+  const writes: Array<{ operation: string; args: unknown }> = [];
+  const assignedClass = {
+    id: CLASS_ID,
+    name: "3A1",
+    academicYear: "2026-2027",
+    registeredMealPortions: 30,
+    classAllergies: [
+      {
+        groupNo: 1,
+        ingredientEntryId: ENTRY_ID,
+        affectedCount: 3,
+        IngredientEntry: { Ingredient: { name: "Lạc" } },
+      },
+    ],
+  };
+  const demand = {
+    id: DEMAND_ID,
+    classId: CLASS_ID,
+    confirmedByUserId: TEACHER_ID,
+    mealDate: DATE,
+    mealType: calendar.mealType === "MEAL_3" ? null : "LUNCH",
+    schoolMeal: { code: calendar.mealType ?? "LUNCH" },
+    schoolMealId: calendar.mealType === "MEAL_3" ? THIRD_MEAL_ID : LUNCH_ID,
+    totalPortions: 25,
+    allergyNotes: null,
+    status: status === "NONE" ? "DRAFT" : status,
+    finalizedAt: status === "FINALIZED" ? DATE : null,
+    createdAt: DATE,
+    updatedAt: DATE,
+    portionGroups: [],
+    dailyAllergyPortions: [],
+  };
+  const tx = {
+    $queryRaw: () => Promise.resolve([]),
+    school: { findUnique: () => Promise.resolve({ status: "ACTIVE" }) },
+    schoolMeal: {
+      findUnique: ({
+        where,
+      }: {
+        where: { schoolId_code: { schoolId: string; code: string } };
+      }) => {
+        assert.equal(where.schoolId_code.schoolId, SCHOOL_ID);
+        if (calendar.missingSchoolMeal) return Promise.resolve(null);
+        return Promise.resolve(
+          where.schoolId_code.code === "MEAL_3"
+            ? { id: THIRD_MEAL_ID, name: "Bữa sáng" }
+            : { id: LUNCH_ID, name: "Bữa trưa" },
+        );
+      },
+    },
+    user: { findUnique: () => Promise.resolve(identity) },
+    schoolAcademicYear: {
+      findFirst: () =>
+        Promise.resolve(
+          calendar.hasYear === false
+            ? null
+            : { academicYear: "2026-2027", holidays: calendar.holidays ?? [] },
+        ),
+    },
+    menuDay: {
+      findFirst: () =>
+        Promise.resolve(calendar.hasMenu === false ? null : { id: "menu-day" }),
+    },
+    classHomeroomAssignment: {
+      findFirst: (args: { select?: { Class?: unknown } }) =>
+        Promise.resolve(
+          args.select?.Class ? { Class: assignedClass } : { id: "assignment" },
+        ),
+    },
+    dailyMealPortion: {
+      findFirst: ({ where }: { where: { id?: string; classId?: string } }) =>
+        Promise.resolve(
+          where.id
+            ? demand
+            : status === "NONE"
+              ? null
+              : { id: DEMAND_ID, status },
+        ),
+      upsert: (args: unknown) => {
+        writes.push({ operation: "upsert", args });
+        return Promise.resolve({ id: DEMAND_ID });
+      },
+      update: (args: unknown) => {
+        writes.push({ operation: "update", args });
+        return Promise.resolve({ ...demand, status: "FINALIZED" });
+      },
+      findUniqueOrThrow: () => Promise.resolve(demand),
+    },
+    dailyAllergyPortion: {
+      deleteMany: (args: unknown) => {
+        writes.push({ operation: "deleteAllergies", args });
+        return Promise.resolve({ count: 0 });
+      },
+      createMany: (args: unknown) => {
+        writes.push({ operation: "createAllergies", args });
+        return Promise.resolve({ count: 1 });
+      },
+    },
+  };
+  const db = {
+    $transaction: (operation: (client: typeof tx) => Promise<unknown>) =>
+      operation(tx),
+  } as unknown as PrismaClient;
+  return { db, writes };
+}
+
+export const draftInput = (overrides: Record<string, unknown> = {}) => ({
+  date: DATE,
+  mealType: "LUNCH" as const,
+  totalPortions: 25,
+  allergyNotes: null,
+  // Lớp trong fixture có 1 dị ứng; GVCN bắt buộc khai số suất (kể cả 0).
+  allergies: [{ groupNo: 1, portionCount: 0 }],
+  ...overrides,
+});

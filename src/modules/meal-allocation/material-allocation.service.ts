@@ -15,6 +15,8 @@ import {
   withSchoolTransaction,
 } from "../../utils/authorization";
 import { HttpError } from "../../utils/http-error";
+import { mealCodeOf, schoolMealForWrite } from "../../utils/school-meal-code";
+import { allocationDayForRevision } from "./allocation-day-meals";
 import { directUseWasteRate, netFromGross } from "../../utils/waste-rate";
 import { solveInWorker } from "./material-allocation-solver";
 import {
@@ -30,7 +32,16 @@ import {
   readAllocationDay,
   readMaterialAllocationData,
   writeMaterialAllocation,
+  type AllocationDay,
 } from "./meal-allocation.repository";
+import {
+  deleteDraftForMeal,
+  findDraftForMeal,
+  findDraftSchoolMealId,
+  listUnappliedDrafts,
+  retryDraftForMeal,
+  saveDraft,
+} from "./material-allocation-draft.repository";
 import {
   planMaterialAllocation,
   canonicalAmount,
@@ -60,11 +71,22 @@ const snapshot = z.object({
   fallback: z.array(line).min(1),
 });
 
+export async function draftSchoolMealForWrite(
+  tx: Prisma.TransactionClient,
+  schoolId: string,
+  code: string,
+) {
+  return schoolMealForWrite(
+    code,
+    await findDraftSchoolMealId(tx, schoolId, code),
+  );
+}
+
 export async function readValidatedMaterialData(
   tx: Prisma.TransactionClient,
   schoolId: string,
   date: Date,
-  mealType: "LUNCH" | "AFTERNOON",
+  mealType: string,
 ) {
   const data = await readMaterialAllocationData(tx, schoolId, date, mealType);
   for (const menu of data.day.menus) {
@@ -82,7 +104,7 @@ export const allocationDateFormat = new Intl.DateTimeFormat("sv-SE", {
   timeZone: "Asia/Ho_Chi_Minh",
 });
 type AllocationRevisionData = {
-  day: unknown;
+  day: AllocationDay;
   batches: {
     dishes: { dishId: string; Dish?: { standardUnit?: string } }[];
   }[];
@@ -107,7 +129,12 @@ export function allocationHash(
     }));
     value = {
       ...value,
-      data: { ...value.data, batches, countStandardUnits: undefined },
+      data: {
+        ...value.data,
+        day: allocationDayForRevision(value.data.day),
+        batches,
+        countStandardUnits: undefined,
+      },
     };
   }
   return createHash("sha256").update(JSON.stringify(value)).digest("hex");
@@ -359,7 +386,7 @@ export function buildMaterialPlan(
   const menuOfDemand = (demand: (typeof day.demands)[number]) =>
     day.menus.find(
       (menu) =>
-        menu.menuDayDishes.some((d) => d.mealType === demand.mealType) &&
+        menu.menuDayDishes.some((d) => mealCodeOf(d) === mealCodeOf(demand)) &&
         (menu.WeeklyMenu?.isSchoolWide !== false ||
           menu.WeeklyMenu.grades.some(
             (g) => g.gradeId === demand.Class.gradeId,
@@ -520,7 +547,7 @@ export function buildMaterialPlan(
     if (demand.totalPortions <= 0 || lockedIds.has(demand.id)) continue;
     const menus = day.menus.filter(
       (menu) =>
-        menu.menuDayDishes.some((d) => d.mealType === demand.mealType) &&
+        menu.menuDayDishes.some((d) => mealCodeOf(d) === mealCodeOf(demand)) &&
         (menu.WeeklyMenu?.isSchoolWide !== false ||
           menu.WeeklyMenu.grades.some(
             (g) => g.gradeId === demand.Class.gradeId,
@@ -532,7 +559,7 @@ export function buildMaterialPlan(
         "Dữ liệu chưa khớp. Kiểm tra thực đơn, khối và nhóm dị ứng.",
       );
     const dishDemands = menus[0].menuDayDishes
-      .filter((dish) => dish.mealType === demand.mealType)
+      .filter((dish) => mealCodeOf(dish) === mealCodeOf(demand))
       .map((dish) => ({
         dish,
         portions: materialDishDemand(menus[0], demand, dish.dishId, day),
@@ -544,7 +571,7 @@ export function buildMaterialPlan(
       );
     const sharedSeasoningIds = new Set(
       (menus[0].mealSeasonings ?? [])
-        .filter((seasoning) => seasoning.mealType === demand.mealType)
+        .filter((seasoning) => mealCodeOf(seasoning) === mealCodeOf(demand))
         .map((seasoning) => seasoning.ingredientEntry.ingredientId),
     );
     for (const { dish, portions } of dishDemands) {
@@ -637,7 +664,7 @@ export function buildMaterialPlan(
         gradeId: demand.Class.gradeId,
         gradeName: demand.Class.grade?.name ?? "Khối",
         dishId: dish.dishId,
-        mealType: demand.mealType,
+        mealType: mealCodeOf(demand),
         portions,
         recipes,
       });
@@ -831,7 +858,7 @@ export function buildMaterialPlan(
 function assertSuggestible(
   data: Awaited<ReturnType<typeof readMaterialAllocationData>>,
   date: string,
-  mealType: "LUNCH" | "AFTERNOON",
+  mealType: string,
 ) {
   if (
     data.allocations.some(
@@ -930,18 +957,18 @@ export function createMaterialAllocationService(
           return day;
         const schoolId = scope(principal);
         return withReadTransaction(async (tx) => {
-          const drafts = await tx.mealAllocationDraft.findMany({
-            where: { schoolId, mealDate: new Date(day.date), state: "DRAFT" },
-            select: { mealType: true },
-          });
+          const drafts = await listUnappliedDrafts(
+            tx,
+            schoolId,
+            new Date(day.date),
+          );
+          const draftCodes = new Set(drafts.map(mealCodeOf));
           return {
             ...day,
             hasUnappliedDrafts: drafts.length > 0,
             mealDistribution: day.mealDistribution.map((meal) => ({
               ...meal,
-              hasUnappliedDrafts: drafts.some(
-                (draft) => draft.mealType === meal.mealType,
-              ),
+              hasUnappliedDrafts: draftCodes.has(meal.mealType),
             })),
           };
         }, connect);
@@ -951,11 +978,7 @@ export function createMaterialAllocationService(
       const schoolId = scope(principal);
       return withReadTransaction(async (tx) => {
         const mealDate = new Date(day.date);
-        const draft = await tx.mealAllocationDraft.findUnique({
-          where: {
-            schoolId_mealDate_mealType: { schoolId, mealDate, mealType },
-          },
-        });
+        const draft = await findDraftForMeal(tx, schoolId, mealDate, mealType);
         const current = await readMaterialAllocationData(
           tx,
           schoolId,
@@ -1026,6 +1049,7 @@ export function createMaterialAllocationService(
     ) {
       assertPermission(principal, "meal_allocation.update");
       scope(principal);
+      const mealType = input.mealType;
       return withSchoolTransaction(
         await connect(),
         principal,
@@ -1033,10 +1057,12 @@ export function createMaterialAllocationService(
         async (tx, actor, schoolId) => {
           const date = allocationDateFormat.format(now());
           const mealDate = new Date(date);
-          const mealType = input.mealType;
-          const key = { schoolId, mealDate, mealType };
-          const where = { schoolId_mealDate_mealType: key };
-          const draft = await tx.mealAllocationDraft.findUnique({ where });
+          const draft = await findDraftForMeal(
+            tx,
+            schoolId,
+            mealDate,
+            mealType,
+          );
           const data = await readValidatedMaterialData(
             tx,
             schoolId,
@@ -1103,22 +1129,21 @@ export function createMaterialAllocationService(
               plan.entries,
               data.allocations,
             );
-            await tx.mealAllocationDraft.deleteMany({ where: key });
+            await deleteDraftForMeal(tx, schoolId, mealDate, mealType);
             return { date, mealType, applied: true };
           }
           const revision = draftRevision();
-          const values = {
-            state: "DRAFT",
-            revision,
-            sourceRevision,
-            plan: JSON.parse(JSON.stringify(plan)) as Prisma.InputJsonValue,
-            error: null,
-          };
-          await tx.mealAllocationDraft.upsert({
-            where,
-            update: values,
-            create: { ...key, ...values },
-          });
+          const write = await draftSchoolMealForWrite(tx, schoolId, mealType);
+          await saveDraft(
+            tx,
+            { schoolId, mealDate, schoolMealId: write.schoolMealId },
+            {
+              mealType: write.mealType,
+              revision,
+              sourceRevision,
+              plan: JSON.parse(JSON.stringify(plan)) as Prisma.InputJsonValue,
+            },
+          );
           return {
             date,
             mealType,
@@ -1136,17 +1161,13 @@ export function createMaterialAllocationService(
      * Không chạy solver trong giao dịch ghi: tính trên bản đọc, rồi kiểm tra lại
      * phiên bản nguồn trước khi ghi.
      */
-    async suggest(
-      input: { mealType: "LUNCH" | "AFTERNOON" },
-      principal: AuthPrincipal,
-    ) {
+    async suggest(input: { mealType: string }, principal: AuthPrincipal) {
       assertPermission(principal, "meal_allocation.update");
-      scope(principal);
-      const { mealType } = input;
+      const schoolId = scope(principal);
+      const mealType = input.mealType;
       const date = allocationDateFormat.format(now());
       const mealDate = new Date(date);
       const parameters = { mealType, priorityClassIds: [] };
-      const schoolId = scope(principal);
       const data = await withReadTransaction(
         (tx) => readValidatedMaterialData(tx, schoolId, mealDate, mealType),
         connect,
@@ -1175,22 +1196,20 @@ export function createMaterialAllocationService(
               "Dữ liệu đã thay đổi trong lúc tính. Hãy đề xuất lại.",
               "ALLOCATION_STALE",
             );
-          const key = { schoolId: id, mealDate, mealType };
           const revision = draftRevision();
-          const values = {
-            state: "DRAFT",
-            revision,
-            sourceRevision,
-            plan: JSON.parse(
-              JSON.stringify({ ...plan, revision: sourceRevision }),
-            ) as Prisma.InputJsonValue,
-            error: null,
-          };
-          await tx.mealAllocationDraft.upsert({
-            where: { schoolId_mealDate_mealType: key },
-            update: values,
-            create: { ...key, ...values },
-          });
+          const write = await draftSchoolMealForWrite(tx, id, mealType);
+          await saveDraft(
+            tx,
+            { schoolId: id, mealDate, schoolMealId: write.schoolMealId },
+            {
+              mealType: write.mealType,
+              revision,
+              sourceRevision,
+              plan: JSON.parse(
+                JSON.stringify({ ...plan, revision: sourceRevision }),
+              ) as Prisma.InputJsonValue,
+            },
+          );
           return {
             date,
             mealType,
@@ -1206,7 +1225,7 @@ export function createMaterialAllocationService(
         },
       );
     },
-    async retry(mealType: "LUNCH" | "AFTERNOON", principal: AuthPrincipal) {
+    async retry(mealType: string, principal: AuthPrincipal) {
       assertPermission(principal, "meal_allocation.update");
       scope(principal);
       return withSchoolTransaction(
@@ -1222,10 +1241,13 @@ export function createMaterialAllocationService(
             mealType,
           );
           if (view.status !== "READY") throw new HttpError(409, view.message);
-          await tx.mealAllocationDraft.updateMany({
-            where: { schoolId, mealDate, mealType, state: "FAILED" },
-            data: { state: "PENDING", revision: draftRevision(), error: null },
-          });
+          await retryDraftForMeal(
+            tx,
+            schoolId,
+            mealDate,
+            mealType,
+            draftRevision(),
+          );
           return { mealType, queued: true };
         },
       );

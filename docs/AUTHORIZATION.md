@@ -78,6 +78,11 @@ Theo [specs/school-time-windows](../specs/school-time-windows/spec.md). Mốc th
 
 Grant mặc định trong catalog: `school_time_windows.manage` chỉ cho `SCHOOL_MANAGEMENT_BOARD`; `school_time_windows.view` cho mọi vai trò nhóm `SCHOOL` (`SCHOOL_ADMINISTRATION`, `SCHOOL_MANAGEMENT_BOARD`, `SCHOOL_KITCHEN_STAFF`, `SCHOOL_NUTRITION_OFFICER`, `HOMEROOM_TEACHER`, `PARENTS_COMMITTEE`, `INGREDIENT_MANAGEMENT_DEPARTMENT`); `process_reminder.manage` chỉ cho `SYSTEM_ADMIN`. Migration `20261214000100_school_time_windows` chỉ thêm schema, không chèn permission hay grant; với database đang chạy, bootstrap chỉ gán mặc định cho role mới tạo (và `SYSTEM_ADMIN`), nên grant cho role trường đã tồn tại là thao tác System Admin/operator được duyệt riêng.
 
+### Cấu hình bữa ăn
+
+- `GET /api/school-meals` dành cho mọi tài khoản thuộc tổ chức `SCHOOL` đang hoạt động. Phạm vi là trường trong principal.
+- `POST /api/school-meals`, `PATCH /api/school-meals/:id` và `DELETE /api/school-meals/:id` yêu cầu vai trò `SCHOOL_MANAGEMENT_BOARD` và quyền `school_meal.manage`. Quyền này được gán mặc định cho Ban Giám hiệu. Transaction đọc lại tài khoản và quyền, khóa dòng trường, rồi áp dụng điều kiện sở hữu khi truy vấn và ghi.
+
 Tiếp nhận lô đồ lưu kho (`POST /api/deliveries/:id/inspections`, quyền không đổi) dùng `School.dryStockMinShelfDays ?? 7` làm số ngày hạn dùng tối thiểu, đọc trong cùng transaction của luồng tiếp nhận; đồ tươi giữ quy tắc còn hạn trong ngày nhận.
 
 ### Quản lý khối và lớp học của trường

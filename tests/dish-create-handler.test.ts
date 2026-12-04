@@ -116,6 +116,7 @@ for (const [index, [kind, label, change, status]] of cases.entries()) {
       id: "dish",
       ...input,
       standardUnit: writes[0]?.data.standardUnit ?? input.standardUnit,
+      schoolMeals: [],
       dishIngredientEntries: input.lines.map((item) => ({
         ...item,
         IngredientEntry: entry,

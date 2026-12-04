@@ -38,6 +38,7 @@ export async function loadAllocationFixture(
   ];
 
   await db.$transaction(async (tx) => {
+    const schoolMealId = await fixtureSchoolMealId(tx, schoolId, mealType);
     const [kitchen, teacher] = await Promise.all([
       tx.user.findFirst({
         where: {
@@ -118,8 +119,10 @@ export async function loadAllocationFixture(
         update: {},
       });
       await tx.menuDayDish.upsert({
-        where: { menuDayId_dishId_mealType: { menuDayId, dishId, mealType } },
-        create: { menuDayId, dishId, mealType },
+        where: {
+          menuDayId_dishId_schoolMealId: { menuDayId, dishId, schoolMealId },
+        },
+        create: { menuDayId, dishId, mealType, schoolMealId },
         update: {},
       });
     }
@@ -144,6 +147,7 @@ export async function loadAllocationFixture(
           confirmedByUserId: teacherId,
           mealDate: date,
           mealType,
+          schoolMealId,
           totalPortions,
           status: "FINALIZED",
           finalizedAt: confirmedAt,
@@ -158,6 +162,7 @@ export async function loadAllocationFixture(
         batchCode: `FIX-G-${batchGroupId}`,
         menuDayId,
         mealType,
+        schoolMealId,
         schoolId,
         serviceDate: date,
         createdByUserId: kitchenId,
@@ -182,6 +187,7 @@ export async function loadAllocationFixture(
           batchGroupId,
           menuDayId,
           mealType,
+          schoolMealId,
           schoolId,
           serviceDate: date,
           createdByUserId: kitchenId,
@@ -199,8 +205,11 @@ export async function loadAllocationFixture(
             dishId,
             menuDayId,
             mealType,
+            schoolMealId,
             plannedPortions,
-            menuDishes: { create: { menuDayId, mealType, plannedPortions } },
+            menuDishes: {
+              create: { menuDayId, mealType, schoolMealId, plannedPortions },
+            },
           },
           update: {},
         });
@@ -227,4 +236,16 @@ export async function loadAllocationFixture(
     }
   });
   return { batchIds, demandIds };
+}
+
+export async function fixtureSchoolMealId(
+  db: Pick<PrismaClient, "schoolMeal">,
+  schoolId: string,
+  code: string,
+) {
+  const meal = await db.schoolMeal.findUniqueOrThrow({
+    where: { schoolId_code: { schoolId, code } },
+    select: { id: true },
+  });
+  return meal.id;
 }

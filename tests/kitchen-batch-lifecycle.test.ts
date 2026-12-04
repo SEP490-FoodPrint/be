@@ -28,6 +28,7 @@ type MealType = "LUNCH" | "AFTERNOON";
 interface Scenario {
   state?: BatchStatus;
   mealType?: MealType;
+  schoolMeal?: { code: string };
   clock?: string;
   noLunchCutoff?: boolean;
   portions?: number;
@@ -75,6 +76,7 @@ function fixture(action: Action, options: Scenario = {}) {
     BatchGroup: { id: uuid(501), batchCode: "FP-BG-00001" },
     menuDayId,
     mealType,
+    schoolMeal: options.schoolMeal ?? { code: mealType },
     dishId,
     cookingModeApplied: "COMBINE_LOTS",
     status: originalStatus,
@@ -275,6 +277,7 @@ function fixture(action: Action, options: Scenario = {}) {
                 ...dish,
                 menuDayId: row.menuDayId,
                 mealType: row.mealType,
+                schoolMeal: row.schoolMeal,
                 CookingBatchDish: { CookingBatch: { status: row.status } },
               })),
             ),
@@ -307,7 +310,11 @@ function fixture(action: Action, options: Scenario = {}) {
           menuDayId?: string;
           mealType?: string;
           usedAt?: null;
-          OR?: { menuDayId: string; mealType: string }[];
+          OR?: {
+            menuDayId?: string;
+            schoolMeal?: { code: string };
+            OR?: { schoolMeal?: { code: string } }[];
+          }[];
         };
       }) =>
         Promise.resolve(
@@ -321,8 +328,9 @@ function fixture(action: Action, options: Scenario = {}) {
               (!where.OR ||
                 where.OR.some(
                   (meal) =>
-                    meal.menuDayId === row.menuDayId &&
-                    meal.mealType === row.mealType,
+                    (!meal.menuDayId || meal.menuDayId === row.menuDayId) &&
+                    (meal.schoolMeal?.code ?? meal.OR?.[0].schoolMeal?.code) ===
+                      row.mealType,
                 )),
           ),
         ),
@@ -829,4 +837,16 @@ void test("completeCookingBatch UTCID15 rolls back and returns 503 when proof pr
     logError.mock.calls.map((call) => call.arguments),
     [["Database operation failed"]],
   );
+});
+
+void test("TC19-22 | mẻ bữa mới đọc mã cấu hình và không bị chặn bởi giờ trưa", async () => {
+  const f = fixture("confirm", {
+    state: "CONFIRMED",
+    notStarted: true,
+    clock: "12:15:00",
+    schoolMeal: { code: "MEAL_3" },
+  });
+  const result = await f.service.confirm(batchId, f.principal);
+  assert.equal(result.mealType, "MEAL_3");
+  assert.equal(f.batchUpdates(), 1);
 });

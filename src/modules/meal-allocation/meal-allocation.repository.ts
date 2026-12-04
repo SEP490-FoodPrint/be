@@ -1,5 +1,10 @@
 import { portionsOrNull } from "../../utils/portions";
 import type { Prisma } from "../../generated/prisma/client";
+import {
+  mealCodeSelect,
+  mealCodeWhere,
+  type MealCodeSource,
+} from "../../utils/school-meal-code";
 import { measurementUnitRepository } from "../measurement-unit/measurement-unit.repository";
 import { normalizedUnitText } from "../measurement-unit/measurement-unit.validation";
 
@@ -7,9 +12,10 @@ export async function readAllocationDay(
   tx: Prisma.TransactionClient,
   schoolId: string,
   date: Date,
-  mealType?: "LUNCH" | "AFTERNOON",
+  mealType?: string,
 ) {
-  const [menus, batches, demands] = await Promise.all([
+  const mealWhere = mealType === undefined ? {} : mealCodeWhere(mealType);
+  const [menus, batches, demands, schoolMeals] = await Promise.all([
     tx.menuDay.findMany({
       where: {
         menuDate: date,
@@ -41,9 +47,9 @@ export async function readAllocationDay(
           },
         },
         mealSeasonings: {
-          where: { mealType },
+          where: mealWhere,
           select: {
-            mealType: true,
+            ...mealCodeSelect,
             ingredientEntry: {
               select: {
                 ingredientId: true,
@@ -53,10 +59,10 @@ export async function readAllocationDay(
           },
         },
         menuDayDishes: {
-          where: { mealType },
+          where: mealWhere,
           select: {
             dishId: true,
-            mealType: true,
+            ...mealCodeSelect,
             Dish: { select: { name: true } },
             ingredients: {
               select: {
@@ -68,11 +74,11 @@ export async function readAllocationDay(
           orderBy: [{ mealType: "asc" }, { dishId: "asc" }],
         },
         portionGroups: {
-          where: { mealType },
+          where: mealWhere,
           orderBy: { id: "asc" },
           select: {
             id: true,
-            mealType: true,
+            ...mealCodeSelect,
             isDefault: true,
             dishes: { orderBy: { dishId: "asc" }, select: { dishId: true } },
           },
@@ -80,14 +86,14 @@ export async function readAllocationDay(
       },
     }),
     tx.cookingBatch.findMany({
-      where: { mealType, schoolId, serviceDate: date },
+      where: { ...mealWhere, schoolId, serviceDate: date },
       orderBy: [{ createdAt: "asc" }, { id: "asc" }],
       select: {
         id: true,
         batchCode: true,
         batchNumber: true,
         menuDayId: true,
-        mealType: true,
+        ...mealCodeSelect,
         status: true,
         completedAt: true,
         plannedPortions: true,
@@ -134,11 +140,11 @@ export async function readAllocationDay(
       },
     }),
     tx.dailyMealPortion.findMany({
-      where: { mealType, mealDate: date, Class: { schoolId } },
+      where: { ...mealWhere, mealDate: date, Class: { schoolId } },
       orderBy: { id: "asc" },
       select: {
         id: true,
-        mealType: true,
+        ...mealCodeSelect,
         totalPortions: true,
         status: true,
         Class: {
@@ -188,9 +194,16 @@ export async function readAllocationDay(
         },
       },
     }),
+    tx.schoolMeal.findMany({
+      // Dữ liệu lịch sử có thể tham chiếu bữa đã xóa mềm.
+      where: { schoolId },
+      orderBy: [{ sortOrder: "asc" }, { code: "asc" }],
+      select: { code: true, name: true, sortOrder: true },
+    }),
   ]);
   return {
     menus,
+    schoolMeals,
     // Số suất mẻ là numeric(20,2) (TASK-10 v8); phân bổ tính bằng số thực làm tròn 0,01.
     batches: batches.map((batch) => ({
       ...batch,
@@ -226,6 +239,7 @@ export async function readAllocationDay(
 }
 
 type RawAllocationDay = Awaited<ReturnType<typeof readAllocationDay>>;
+type WithMealCode<Row> = Omit<Row, keyof MealCodeSource> & MealCodeSource;
 type RawDemand = RawAllocationDay["demands"][number];
 type RawRow = NonNullable<
   RawDemand["MealAllocation"]
@@ -239,10 +253,11 @@ type CompatibleRow = Omit<
   >;
 export type AllocationDay = Omit<
   RawAllocationDay,
-  "menus" | "demands" | "batches"
+  "menus" | "demands" | "batches" | "schoolMeals"
 > & {
+  schoolMeals?: RawAllocationDay["schoolMeals"];
   batches: (Omit<
-    RawAllocationDay["batches"][number],
+    WithMealCode<RawAllocationDay["batches"][number]>,
     "cookingBatchLots" | "dishes" | "supplyBatchNo"
   > & {
     /** Mẻ do luồng đợt giao lập (1|2); null/thiếu với mẻ lập thủ công cũ. */
@@ -270,9 +285,11 @@ export type AllocationDay = Omit<
     RawAllocationDay["menus"][number],
     "WeeklyMenu" | "portionGroups" | "mealSeasonings" | "menuDayDishes"
   > & {
-    mealSeasonings?: RawAllocationDay["menus"][number]["mealSeasonings"];
+    mealSeasonings?: WithMealCode<
+      RawAllocationDay["menus"][number]["mealSeasonings"][number]
+    >[];
     menuDayDishes: (Omit<
-      RawAllocationDay["menus"][number]["menuDayDishes"][number],
+      WithMealCode<RawAllocationDay["menus"][number]["menuDayDishes"][number]>,
       "ingredients"
     > & {
       ingredients?: RawAllocationDay["menus"][number]["menuDayDishes"][number]["ingredients"];
@@ -287,12 +304,12 @@ export type AllocationDay = Omit<
       }[];
     };
     portionGroups: (Omit<
-      RawAllocationDay["menus"][number]["portionGroups"][number],
+      WithMealCode<RawAllocationDay["menus"][number]["portionGroups"][number]>,
       "dishes"
     > & { dishes?: { dishId: string }[] })[];
   })[];
   demands: (Omit<
-    RawAllocationDay["demands"][number],
+    WithMealCode<RawAllocationDay["demands"][number]>,
     "Class" | "MealAllocation" | "dailyAllergyPortions"
   > & {
     dailyAllergyPortions: (Pick<
@@ -322,7 +339,7 @@ export async function confirmAllocationDistribution(
   tx: Prisma.TransactionClient,
   schoolId: string,
   date: Date,
-  mealType: "LUNCH" | "AFTERNOON",
+  mealType: string,
   allocationIds: string[],
   actorId: string,
   distributedAt: Date,
@@ -331,7 +348,11 @@ export async function confirmAllocationDistribution(
     where: {
       id: { in: allocationIds },
       status: "ALLOCATED",
-      DailyMealPortion: { mealDate: date, mealType, Class: { schoolId } },
+      DailyMealPortion: {
+        mealDate: date,
+        ...mealCodeWhere(mealType),
+        Class: { schoolId },
+      },
     },
     data: {
       status: "DISTRIBUTED",
@@ -399,11 +420,12 @@ export async function readMaterialAllocationData(
   tx: Prisma.TransactionClient,
   schoolId: string,
   date: Date,
-  mealType: "LUNCH" | "AFTERNOON",
+  mealType: string,
 ) {
   const day = await readAllocationDay(tx, schoolId, date, mealType);
+  const mealWhere = mealCodeWhere(mealType);
   const batches = await tx.cookingBatch.findMany({
-    where: { mealType, schoolId, serviceDate: date },
+    where: { ...mealWhere, schoolId, serviceDate: date },
     orderBy: [{ batchNumber: "asc" }, { createdAt: "asc" }, { id: "asc" }],
     select: {
       id: true,
@@ -414,7 +436,7 @@ export async function readMaterialAllocationData(
       MenuDay: {
         select: {
           menuDayDishes: {
-            where: { mealType },
+            where: mealWhere,
             select: {
               dishId: true,
               ingredients: {
@@ -515,7 +537,7 @@ export async function readMaterialAllocationData(
   });
   const allocations = await tx.mealAllocation.findMany({
     where: {
-      DailyMealPortion: { mealDate: date, mealType, Class: { schoolId } },
+      DailyMealPortion: { mealDate: date, ...mealWhere, Class: { schoolId } },
     },
     orderBy: { id: "asc" },
     select: {

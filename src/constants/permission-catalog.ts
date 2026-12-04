@@ -127,6 +127,13 @@ export const INITIAL_PERMISSIONS = [
       "Xem mốc thời gian các quy trình và hạn dùng tối thiểu khi nhập kho của trường.",
   },
   {
+    code: "school_meal.manage",
+    name: "Cấu hình bữa ăn của trường",
+    module: "school_meal",
+    action: "manage",
+    description: "Thêm, sửa, ẩn bữa ăn và khung giờ phát của trường.",
+  },
+  {
     code: "school_time_windows.manage",
     name: "Cấu hình mốc thời gian quy trình",
     module: "school_time_windows",
@@ -821,6 +828,7 @@ export const INITIAL_ROLE_PERMISSIONS = [
   ["SCHOOL_MANAGEMENT_BOARD", "school_academic_year.manage"],
   ["SCHOOL_MANAGEMENT_BOARD", "school_time_windows.view"],
   ["SCHOOL_MANAGEMENT_BOARD", "school_time_windows.manage"],
+  ["SCHOOL_MANAGEMENT_BOARD", "school_meal.manage"],
   ["SCHOOL_KITCHEN_STAFF", "dashboard.view"],
   ["SCHOOL_KITCHEN_STAFF", "menu.view"],
   ["SCHOOL_KITCHEN_STAFF", "cooking_batch.view"],

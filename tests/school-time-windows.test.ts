@@ -340,8 +340,37 @@ void test("process-reminder body: limits, duplicates, receipt roles and strict k
 });
 
 /** Fake PrismaClient chạy callback transaction với cùng một tx và nạp lại actor từ `identities`. */
-function fakeDatabase(identities: Record<string, AuthPrincipal>) {
+const time = (value: string) => new Date(`1970-01-01T${value}:00.000Z`);
+
+const lunch = {
+  id: "lunch-id",
+  code: "LUNCH",
+  name: "Bữa trưa",
+  servingStart: time("10:30"),
+  servingEnd: time("12:00"),
+  cookCutoff: time("10:00"),
+  sortOrder: 1,
+  isActive: true,
+  menuDayDishs: [{ schoolMealId: "lunch-id" }],
+};
+const afternoon = {
+  ...lunch,
+  id: "afternoon-id",
+  code: "AFTERNOON",
+  name: "Bữa xế",
+  servingStart: null,
+  servingEnd: null,
+  cookCutoff: null,
+  sortOrder: 2,
+};
+
+function fakeDatabase(
+  identities: Record<string, AuthPrincipal>,
+  initialMeals = [lunch, afternoon],
+) {
   const transactions: unknown[] = [];
+  const meals = initialMeals.map((meal) => ({ ...meal }));
+  const mealWrites: { id: string; servingStart: Date | null }[] = [];
   const tx = {
     user: {
       findUnique: ({ where }: { where: { id: string } }) => {
@@ -371,6 +400,26 @@ function fakeDatabase(identities: Record<string, AuthPrincipal>) {
       },
     },
     school: { findUnique: () => Promise.resolve({ status: "ACTIVE" }) },
+    schoolMeal: {
+      findMany: ({ where }: { where: { schoolId: string } }) => {
+        assert.equal(where.schoolId, schoolId);
+        return Promise.resolve(meals);
+      },
+      update: ({
+        where,
+        data,
+      }: {
+        where: { id: string; schoolId: string };
+        data: { servingStart: Date | null };
+      }) => {
+        assert.equal(where.schoolId, schoolId);
+        const meal = meals.find((row) => row.id === where.id);
+        assert.ok(meal);
+        meal.servingStart = data.servingStart;
+        mealWrites.push({ id: meal.id, servingStart: meal.servingStart });
+        return Promise.resolve({ id: meal.id });
+      },
+    },
     $queryRaw: () => Promise.resolve([]),
   };
   const db = {
@@ -382,12 +431,11 @@ function fakeDatabase(identities: Record<string, AuthPrincipal>) {
       return operation(tx);
     },
   } as unknown as PrismaClient;
-  return { db, tx, transactions };
+  return { db, tx, transactions, meals, mealWrites };
 }
 
 const settingsRow = {
-  lunchTime: new Date("1970-01-01T10:45:00.000Z"),
-  afternoonMealTime: null,
+  schoolMeals: [{ ...lunch, servingStart: time("10:45") }, afternoon],
   dryStockMinShelfDays: 30,
 };
 
@@ -447,7 +495,10 @@ void test("time-window reads return all 8 processes for the session school only"
     await assert.rejects(service.getMine(principal), isHttp(403));
 });
 
-void test("time-window replace writes windows and School meal times in one school transaction", async () => {
+void test("TC19-26: time-window replace writes windows and both sources in one school transaction even for meals in use", async () => {
+  const { db, tx, transactions, meals, mealWrites } = fakeDatabase({
+    [board.id]: board,
+  });
   const calls: { name: string; args: unknown[] }[] = [];
   const record =
     (name: string, value: unknown = undefined) =>
@@ -458,13 +509,11 @@ void test("time-window replace writes windows and School meal times in one schoo
   const repository = {
     replaceWindows: record("replaceWindows"),
     updateSchoolSettings: record("updateSchoolSettings", {
-      lunchTime: new Date("1970-01-01T10:45:00.000Z"),
-      afternoonMealTime: new Date("1970-01-01T14:30:00.000Z"),
+      schoolMeals: meals,
       dryStockMinShelfDays: 30,
     }),
     listWindows: record("listWindows", []),
   } as unknown as SchoolTimeWindowRepository;
-  const { db, tx, transactions } = fakeDatabase({ [board.id]: board });
   const service = createSchoolTimeWindowService(repository, () =>
     Promise.resolve(db),
   );
@@ -475,6 +524,10 @@ void test("time-window replace writes windows and School meal times in one schoo
   const result = await service.replaceMine(input, board);
   assert.deepEqual(transactions, [
     { isolationLevel: "Serializable", maxWait: 20000, timeout: 60000 },
+  ]);
+  assert.deepEqual(mealWrites, [
+    { id: lunch.id, servingStart: time("10:45") },
+    { id: afternoon.id, servingStart: time("14:30") },
   ]);
   assert.deepEqual(
     calls.map((call) => call.name),
@@ -541,6 +594,45 @@ void test("time-window replace writes windows and School meal times in one schoo
     isHttp(403),
   );
   assert.equal(calls.length, 0);
+});
+
+void test("TC19-26: time-window replace rejects invalid and overlapping default meal windows before writing", async () => {
+  const extra = {
+    ...lunch,
+    id: "third-id",
+    code: "MEAL_3",
+    name: "Bữa bổ sung",
+    servingStart: time("10:00"),
+    servingEnd: time("10:30"),
+  };
+  const { db, mealWrites } = fakeDatabase({ [board.id]: board }, [
+    lunch,
+    afternoon,
+    extra,
+  ]);
+  const service = createSchoolTimeWindowService(undefined, () =>
+    Promise.resolve(db),
+  );
+  for (const [start, message] of [
+    ["12:00", /Bữa trưa.*kết thúc/],
+    ["10:15", /Bữa trưa.*chồng.*Bữa bổ sung/],
+    ["09:59", /Bữa trưa.*Hạn nấu xong/],
+  ] as const) {
+    const windows = validWindows().map((window) =>
+      window.process === "LUNCH" ? { ...window, time: start } : window,
+    );
+    await assert.rejects(
+      service.replaceMine(
+        validateSchoolTimeWindows({
+          windows,
+          dryStockMinShelfDays: 30,
+        }),
+        board,
+      ),
+      { statusCode: 400, message },
+    );
+  }
+  assert.deepEqual(mealWrites, []);
 });
 
 void test("process reminders list all 8 processes with defaults and replace one process for System Admin", async () => {

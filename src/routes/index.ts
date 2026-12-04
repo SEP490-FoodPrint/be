@@ -63,6 +63,7 @@ import {
   createProcessReminderRouter,
   createSchoolTimeWindowRouter,
 } from "../modules/school-time-window/school-time-window.routes";
+import { createSchoolMealRouter } from "../modules/school-meal/school-meal.routes";
 import { createSampleStorageRouter } from "../modules/sample-storage/sample-storage.routes";
 import { createDeliveryTraceRouter } from "../modules/delivery-trace/delivery-trace.routes";
 import { createMealTraceabilityRouter } from "../modules/meal-traceability/meal-traceability.routes";
@@ -139,6 +140,7 @@ export function createApiRouter(
     "/school-time-windows",
     createSchoolTimeWindowRouter(undefined, authHandler),
   );
+  router.use("/school-meals", createSchoolMealRouter(undefined, authHandler));
   router.use(
     "/process-reminders",
     createProcessReminderRouter(undefined, authHandler),

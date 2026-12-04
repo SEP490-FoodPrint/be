@@ -1,15 +1,18 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import type { Prisma } from "../src/generated/prisma/client";
 import {
   collectNameIds,
   emptyNames,
   lotIdsOf,
+  mealNameKey,
   relatedRefs,
   relatedTitle,
   summarize,
   verdictOf,
   type Names,
 } from "../src/modules/blockchain-proof/blockchain-proof.lookup";
+import { createBlockchainProofRepository } from "../src/modules/blockchain-proof/blockchain-proof.repository";
 
 const named = (entries: Partial<Record<keyof Names, [string, string][]>>) => {
   const names = emptyNames();
@@ -147,7 +150,10 @@ void test("cooking, sample and distribution summaries read as plain facts", () =
     named({
       dishes: [["d1", "Canh bí"]],
       lots: [["lot1", "Bí đỏ (lô L-2)"]],
+      meals: [[mealNameKey("sc1", "LUNCH"), "Bữa trưa"]],
     }),
+    null,
+    "sc1",
   );
   assert.equal(cooking.title, "Mẻ nấu B-9");
   assert.equal(cooking.subtitle, "Bữa trưa");
@@ -179,12 +185,81 @@ void test("cooking, sample and distribution summaries read as plain facts", () =
       classes: [["c1", "Lớp 1A"]],
       batches: [["b1", "B-9"]],
       dishes: [["d1", "Canh bí"]],
+      meals: [[mealNameKey("sc1", "AFTERNOON"), "Bữa xế"]],
     }),
   );
   assert.equal(day.title, "Phát suất ăn 01/12/2026");
   assert.equal(day.sections[0].rows[0].primary, "Lớp 1A");
   assert.equal(day.sections[0].rows[0].secondary, "Bữa xế · 30 suất");
   assert.equal(day.sections[1].rows[0].primary, "Mẻ B-9 — Canh bí");
+});
+
+void test("TC19-9: meal names are fetched once by school and code, including soft-deleted meals", async () => {
+  const repository = createBlockchainProofRepository();
+  const queries: Prisma.SchoolMealFindManyArgs[] = [];
+  const db = {
+    schoolMeal: {
+      findMany: (query: Prisma.SchoolMealFindManyArgs) => {
+        queries.push(query);
+        return Promise.resolve([
+          {
+            schoolId: "sc1",
+            code: "MEAL_3",
+            name: "Bữa sáng",
+            deletedAt: new Date(),
+          },
+          { schoolId: "sc2", code: "MEAL_3", name: "Bữa phụ" },
+        ]);
+      },
+    },
+  } as unknown as Prisma.TransactionClient;
+  const snapshot = { type: "COOKING_COMPLETED", mealType: "MEAL_3" };
+  const usage = [
+    {
+      ingredientLotId: "lot-rice",
+      schoolId: "sc2",
+      dish: "Cơm",
+      batchCode: "B-1",
+      mealType: "MEAL_3",
+      date: "2026-11-18",
+    },
+    {
+      ingredientLotId: "lot-salt",
+      schoolId: "sc2",
+      dish: null,
+      batchCode: null,
+      mealType: "MEAL_4",
+      date: "2026-11-18",
+    },
+  ];
+  const names = await repository.lookupNames(
+    db,
+    collectNameIds(snapshot, [...usage, usage[0]], "sc1"),
+  );
+  assert.deepEqual(queries, [
+    {
+      where: {
+        OR: [
+          { schoolId: "sc1", code: { in: ["MEAL_3"] } },
+          { schoolId: "sc2", code: { in: ["MEAL_3", "MEAL_4"] } },
+        ],
+      },
+      select: { schoolId: true, code: true, name: true },
+    },
+  ]);
+  const cooking = summarize(snapshot, names, null, "sc1");
+  assert.equal(cooking.subtitle, "Bữa sáng");
+  assert.equal(
+    cooking.facts.find((fact) => fact.label === "Bữa ăn")?.value,
+    "Bữa sáng",
+  );
+  const rows = summarize(withLots, names, usage).sections[0].rows;
+  assert.deepEqual(rows[0].usedBy, ["Cơm · mẻ B-1 · Bữa phụ 18/11/2026"]);
+  assert.deepEqual(rows[1].usedBy, ["Gia vị dùng chung · MEAL_4 18/11/2026"]);
+  assert.equal(
+    summarize({ ...snapshot, mealType: "LUNCH" }, names, null, "sc1").subtitle,
+    "LUNCH",
+  );
 });
 
 void test("a summary never carries raw ids or the snapshot", () => {
@@ -316,9 +391,16 @@ void test("lotIdsOf lists each lot of a delivery once", () => {
 });
 
 void test("a delivery summary says where each item went, and counts the unused ones", () => {
-  const summary = summarize(withLots, emptyNames(), [
+  const names = named({
+    meals: [
+      [mealNameKey("sc1", "LUNCH"), "Bữa trưa"],
+      [mealNameKey("sc1", "AFTERNOON"), "Bữa xế"],
+    ],
+  });
+  const summary = summarize(withLots, names, [
     {
       ingredientLotId: "lot-rice",
+      schoolId: "sc1",
       dish: "Cơm trắng",
       batchCode: "B-1",
       mealType: "LUNCH",
@@ -326,6 +408,7 @@ void test("a delivery summary says where each item went, and counts the unused o
     },
     {
       ingredientLotId: "lot-rice",
+      schoolId: "sc1",
       dish: "Cơm trắng",
       batchCode: "B-1",
       mealType: "LUNCH",
@@ -333,6 +416,7 @@ void test("a delivery summary says where each item went, and counts the unused o
     },
     {
       ingredientLotId: "lot-rice",
+      schoolId: "sc1",
       dish: "Cơm rau củ",
       batchCode: "B-2",
       mealType: "LUNCH",
@@ -340,6 +424,7 @@ void test("a delivery summary says where each item went, and counts the unused o
     },
     {
       ingredientLotId: "lot-salt",
+      schoolId: "sc1",
       dish: null,
       batchCode: null,
       mealType: "AFTERNOON",
@@ -370,6 +455,7 @@ void test("without usage data a delivery summary has no usage fields", () => {
 void test("usage lists are capped so one lot used everywhere stays readable", () => {
   const many = Array.from({ length: 40 }, (_, index) => ({
     ingredientLotId: "lot-rice",
+    schoolId: "sc1",
     dish: `Món ${index}`,
     batchCode: `B-${index}`,
     mealType: "LUNCH",

@@ -1,3 +1,7 @@
+import {
+  mealCodeSelect,
+  schoolMealCatalogSelect,
+} from "../../utils/school-meal-code";
 import type { Prisma, PrismaClient } from "../../generated/prisma/client";
 import {
   complaintAttachmentsArgs,
@@ -15,7 +19,7 @@ const mealSelect = {
     select: {
       id: true,
       mealDate: true,
-      mealType: true,
+      ...mealCodeSelect,
       Class: { select: { id: true, name: true, academicYear: true } },
       MealAllocation: { select: { id: true, status: true } },
     },
@@ -173,11 +177,14 @@ export function createFeedbackRepository() {
         select: {
           id: true,
           name: true,
+          School: {
+            select: { schoolMeals: { select: schoolMealCatalogSelect } },
+          },
           dailyMealPortions: {
-            where: { mealDate, mealType: { in: ["LUNCH", "AFTERNOON"] } },
+            where: { mealDate },
             select: {
               id: true,
-              mealType: true,
+              ...mealCodeSelect,
               MealAllocation: { select: { status: true } },
             },
           },

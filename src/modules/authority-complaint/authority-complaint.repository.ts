@@ -1,3 +1,4 @@
+import { mealCodeSelect, mealNameSelect } from "../../utils/school-meal-code";
 import type { Prisma, PrismaClient } from "../../generated/prisma/client";
 import {
   complaintAttachmentsArgs,
@@ -67,7 +68,8 @@ const authorityComplaintDetailSelect = {
             select: {
               id: true,
               mealDate: true,
-              mealType: true,
+              ...mealCodeSelect,
+              schoolMeal: mealNameSelect,
               Class: refSelect,
             },
           },

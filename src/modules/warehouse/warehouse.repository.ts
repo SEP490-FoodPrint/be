@@ -1,3 +1,5 @@
+import { mealCodeSelect } from "../../utils/school-meal-code";
+import { kitchenRepository } from "../kitchen/kitchen.repository";
 import { Prisma } from "../../generated/prisma/client";
 import { getPrisma } from "../../utils/database";
 import { classScopeForMenuDay } from "../menu/menu.repository";
@@ -138,15 +140,18 @@ export const readWarehouseLotsFromDatabase: WarehouseListReader = async (
  */
 export async function readStockAlertSource(schoolId: string, from: Date) {
   const prisma = await getPrisma();
-  const entries = await prisma.ingredientEntry.findMany({
-    where: { schoolId, status: "ACTIVE" },
-    select: {
-      id: true,
-      ingredientId: true,
-      handlingType: true,
-      Ingredient: { select: { name: true, defaultUnit: true } },
-    },
-  });
+  const [schoolMeals, entries] = await Promise.all([
+    kitchenRepository.findSchoolMeals(prisma, schoolId),
+    prisma.ingredientEntry.findMany({
+      where: { schoolId, status: "ACTIVE" },
+      select: {
+        id: true,
+        ingredientId: true,
+        handlingType: true,
+        Ingredient: { select: { name: true, defaultUnit: true } },
+      },
+    }),
+  ]);
   const menuDays = await prisma.menuDay.findMany({
     where: {
       menuDate: { gte: from },
@@ -163,7 +168,7 @@ export async function readStockAlertSource(schoolId: string, from: Date) {
         select: {
           menuDayId: true,
           dishId: true,
-          mealType: true,
+          ...mealCodeSelect,
           ingredientId: true,
           quantityPerPortion: true,
           unit: true,
@@ -173,7 +178,7 @@ export async function readStockAlertSource(schoolId: string, from: Date) {
         where: { menuDayId: { in: menuDayIds } },
         select: {
           menuDayId: true,
-          mealType: true,
+          ...mealCodeSelect,
           quantityPerPortion: true,
           unit: true,
           ingredientEntry: { select: { ingredientId: true } },
@@ -184,7 +189,7 @@ export async function readStockAlertSource(schoolId: string, from: Date) {
         select: {
           id: true,
           menuDayId: true,
-          mealType: true,
+          ...mealCodeSelect,
           isDefault: true,
           dishes: { select: { dishId: true } },
         },
@@ -203,7 +208,7 @@ export async function readStockAlertSource(schoolId: string, from: Date) {
               menuDishes: {
                 select: {
                   menuDayId: true,
-                  mealType: true,
+                  ...mealCodeSelect,
                   plannedPortions: true,
                 },
               },
@@ -218,7 +223,7 @@ export async function readStockAlertSource(schoolId: string, from: Date) {
         where: { menuDayId: { in: menuDayIds } },
         select: {
           menuDayId: true,
-          mealType: true,
+          ...mealCodeSelect,
           quantityUsed: true,
           unit: true,
           ingredientLot: {
@@ -242,7 +247,11 @@ export async function readStockAlertSource(schoolId: string, from: Date) {
             : row.quantityUsed.div(links.length)
           : row.quantityUsed.mul(link.plannedPortions).div(total),
       unit: row.unit,
-      CookingBatch: { menuDayId: link.menuDayId, mealType: link.mealType },
+      CookingBatch: {
+        menuDayId: link.menuDayId,
+        mealType: link.mealType,
+        schoolMeal: link.schoolMeal,
+      },
       IngredientLot: row.IngredientLot,
     }));
   });
@@ -259,7 +268,7 @@ export async function readStockAlertSource(schoolId: string, from: Date) {
           dailyMealPortions: {
             where: { mealDate: day.menuDate, status: "FINALIZED" },
             select: {
-              mealType: true,
+              ...mealCodeSelect,
               totalPortions: true,
               portionGroups: {
                 select: { portionGroupId: true, portionCount: true },
@@ -319,6 +328,7 @@ export async function readStockAlertSource(schoolId: string, from: Date) {
     },
   });
   return {
+    schoolMeals,
     entries,
     menuDays,
     dishLines,

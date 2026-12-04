@@ -12,9 +12,11 @@ import { HttpError } from "../../utils/http-error";
 import { withReadTransaction } from "../../utils/read-transaction";
 import { RequestValidationError } from "../../utils/request-validation";
 import {
+  defaultMealTimesOf,
   formatMealTime,
   parseMealTime,
-} from "../organization/organization.service";
+} from "../../utils/school-meal-code";
+import { syncDefaultMealServingStarts } from "../school-meal/school-meal.service";
 import {
   DELIVERY_RECEIPT_REMINDER_ROLES,
   SCHOOL_PROCESSES,
@@ -81,6 +83,9 @@ function mapWindows(
   rows: readonly SchoolProcessWindowRow[],
 ): SchoolTimeWindowsResponseDTO {
   const byProcess = new Map(rows.map((row) => [row.process, row]));
+  const { lunchTime, afternoonMealTime } = defaultMealTimesOf(
+    school.schoolMeals,
+  );
   return {
     windows: SCHOOL_PROCESSES.map((process) => {
       if (isMealTimeProcess(process))
@@ -89,7 +94,7 @@ function mapWindows(
           label: SCHOOL_PROCESS_LABELS[process],
           dayOfWeek: null,
           time: formatMealTime(
-            process === "LUNCH" ? school.lunchTime : school.afternoonMealTime,
+            process === "LUNCH" ? lunchTime : afternoonMealTime,
           ),
         };
       const row = byProcess.get(process);
@@ -179,7 +184,7 @@ export function createSchoolTimeWindowService(
       }, connect);
     },
 
-    // Ghi đè toàn bộ cấu hình trong một transaction; giờ ăn trưa/bữa xế ghi vào School.
+    // Ghi đè cấu hình và đồng bộ hai nguồn giờ bữa trong cùng transaction.
     async replaceMine(
       input: SchoolTimeWindowsRequestDTO,
       principal: AuthPrincipal,
@@ -191,6 +196,11 @@ export function createSchoolTimeWindowService(
         SCHOOL_TIME_WINDOWS_MANAGE_PERMISSION,
         async (tx, actor, schoolId) => {
           requireBoard(actor);
+          const times = {
+            lunchTime: inputTime(input, "LUNCH"),
+            afternoonMealTime: inputTime(input, "AFTERNOON_MEAL"),
+          };
+          await syncDefaultMealServingStarts(tx, schoolId, times);
           await repository.replaceWindows(
             tx,
             schoolId,
@@ -198,8 +208,7 @@ export function createSchoolTimeWindowService(
             windowWrites(input),
           );
           const school = await repository.updateSchoolSettings(tx, schoolId, {
-            lunchTime: inputTime(input, "LUNCH"),
-            afternoonMealTime: inputTime(input, "AFTERNOON_MEAL"),
+            ...times,
             dryStockMinShelfDays: input.dryStockMinShelfDays,
           });
           return mapWindows(school, await repository.listWindows(tx, schoolId));

@@ -21,11 +21,19 @@ import { getPrisma } from "../../utils/database";
 import { toWardLocation } from "../../utils/ward-location";
 import { HttpError } from "../../utils/http-error";
 import { assertSchoolMealSettingsUnlocked } from "../supply-round/pipeline-lock";
+import { syncDefaultMealServingStarts } from "../school-meal/school-meal.service";
+import {
+  defaultMealTimesOf,
+  formatMealTime,
+  isLegacyMealCode,
+  mealCodeOf,
+  orderedMealCodes,
+  parseMealTime,
+} from "../../utils/school-meal-code";
 import { withReadTransaction } from "../../utils/read-transaction";
 import { listScopes } from "../../utils/resource-access";
 import {
   formatDateDMY,
-  formatTimeString,
   getDayOfWeekName,
   getWeekNumber,
   getSchoolMonday,
@@ -54,6 +62,7 @@ import type {
   PublicSchoolListResult,
   PublicLocationDTO,
   PublicDailyMenuDTO,
+  PublicMenuMealDTO,
   PublicWeeklyMenuDTO,
   AvailableWeekSummaryDTO,
   CookingModeResponseDTO,
@@ -117,8 +126,9 @@ function mapSchoolToDTO(school: PublicSchoolDbRow): PublicSchoolDTO {
     }
   }
 
-  const lunchTime = formatTimeString(school.lunchTime);
-  const afternoonMealTime = formatTimeString(school.afternoonMealTime);
+  const { lunchTime, afternoonMealTime } = defaultMealTimesOf(
+    school.schoolMeals,
+  );
   const createdAtIso = school.createdAt.toISOString();
   const updatedAtIso = school.updatedAt.toISOString();
 
@@ -137,8 +147,8 @@ function mapSchoolToDTO(school: PublicSchoolDbRow): PublicSchoolDTO {
     logoUrl: school.logoUrl,
     coverImageUrl: school.coverImageUrl,
     cookingMode: school.cookingMode,
-    lunchTime,
-    afternoonMealTime,
+    lunchTime: lunchTime?.toISOString().slice(11, 19) ?? null,
+    afternoonMealTime: afternoonMealTime?.toISOString().slice(11, 19) ?? null,
     boardingScale,
     status: school.status,
     createdAt: createdAtIso,
@@ -173,14 +183,6 @@ function assertMealTimesManager(
   ) {
     throw new HttpError(403, "Chỉ Ban Giám hiệu được cấu hình giờ phục vụ");
   }
-}
-
-export function formatMealTime(value: Date | null): string | null {
-  return value ? value.toISOString().slice(11, 16) : null;
-}
-
-export function parseMealTime(value: string | null): Date | null {
-  return value ? new Date(`1970-01-01T${value}:00.000Z`) : null;
 }
 
 const SAMPLE_POLICY_PERMISSION = "school_sample_policy.manage";
@@ -374,12 +376,14 @@ export function createOrganizationService(
         await getClient(),
         principal,
         MEAL_TIMES_PERMISSION,
-        (tx, actor, schoolId) => {
+        async (tx, actor, schoolId) => {
           assertMealTimesManager(actor);
-          return data.updateMealTimes(tx, schoolId, {
+          const times = {
             lunchTime: parseMealTime(input.lunchTime),
             afternoonMealTime: parseMealTime(input.afternoonMealTime),
-          });
+          };
+          await syncDefaultMealServingStarts(tx, schoolId, times);
+          return data.updateMealTimes(tx, schoolId, times);
         },
       );
       return {
@@ -596,16 +600,29 @@ export function createOrganizationService(
       const dmy = formatDateDMY(menuDay.menuDate);
       const dayName = getDayOfWeekName(menuDay.menuDate);
 
-      const lunchServingTime = school.lunchTime
-        ? formatTimeString(school.lunchTime)?.slice(0, 5)
-        : "10:45";
-      const snackServingTime = school.afternoonMealTime
-        ? formatTimeString(school.afternoonMealTime)?.slice(0, 5)
-        : "14:30";
-
-      // Định lượng và nguyên liệu theo khối đang xem; món thay thế theo nhóm dị ứng
-      const lunchDishes = buildPublicMealDishes(menuDay, "LUNCH", gradeId);
-      const snackDishes = buildPublicMealDishes(menuDay, "AFTERNOON", gradeId);
+      const mealMetadata = publicMealMetadata(
+        menuDay.menuDayDishes.map(mealCodeOf),
+        school.schoolMeals,
+      );
+      const dishesByMeal = new Map(
+        mealMetadata.map(({ mealType }) => [
+          mealType,
+          buildPublicMealDishes(menuDay, mealType, gradeId),
+        ]),
+      );
+      const lunchDishes = dishesByMeal.get("LUNCH") ?? [];
+      const snackDishes = dishesByMeal.get("AFTERNOON") ?? [];
+      const servingWindow = (code: string) => {
+        const config = school.schoolMeals.find((meal) => meal.code === code);
+        return config
+          ? [
+              formatMealTime(config.servingStart),
+              formatMealTime(config.servingEnd),
+            ]
+              .filter(Boolean)
+              .join(" – ")
+          : "";
+      };
       const snackItems: SnackItemDTO[] = snackDishes.map((item) => {
         const lower = item.name.toLowerCase();
         const isDrink =
@@ -626,27 +643,39 @@ export function createOrganizationService(
       const defaultSnackImage =
         "https://images.unsplash.com/photo-1550547660-d9450f859349?w=800&auto=format&fit=crop&q=80";
 
+      const lunch = {
+        title: "Bữa trưa chính",
+        servingWindow: servingWindow("LUNCH"),
+        trayImageUrl: defaultLunchImage,
+        trayType: "Khay chia 5 ngăn inox chuẩn y tế",
+        standardsNote: menuDay.note || "Đạt chuẩn 4 nhóm chất dinh dưỡng",
+        allergyWarning: "Đã kiểm thực 3 bước — An toàn dinh dưỡng học đường",
+        dishes: lunchDishes,
+      };
+      const snack = {
+        title: "Bữa phụ chiều",
+        servingWindow: servingWindow("AFTERNOON"),
+        imageUrl: defaultSnackImage,
+        items: snackItems,
+        dishes: snackDishes,
+      };
       return {
         date: dateStr,
         dateLabel: `${dayName}, ${dmy}`,
         menuTitle: menuDay.WeeklyMenu?.title ?? null,
         updatedAt: "07:15 sáng nay",
-        lunch: {
-          title: "Bữa trưa chính",
-          servingWindow: `${lunchServingTime} – 11:30`,
-          trayImageUrl: defaultLunchImage,
-          trayType: "Khay chia 5 ngăn inox chuẩn y tế",
-          standardsNote: menuDay.note || "Đạt chuẩn 4 nhóm chất dinh dưỡng",
-          allergyWarning: "Đã kiểm thực 3 bước — An toàn dinh dưỡng học đường",
-          dishes: lunchDishes,
-        },
-        snack: {
-          title: "Bữa phụ chiều",
-          servingWindow: `${snackServingTime} – 15:00`,
-          imageUrl: defaultSnackImage,
-          items: snackItems,
-          dishes: snackDishes,
-        },
+        lunch,
+        snack,
+        meals: mealMetadata.map((meal) => ({
+          ...(meal.mealType === "LUNCH"
+            ? lunch
+            : meal.mealType === "AFTERNOON"
+              ? snack
+              : {}),
+          ...meal,
+          servingWindow: servingWindow(meal.mealType),
+          dishes: dishesByMeal.get(meal.mealType) ?? [],
+        })),
       };
     },
 
@@ -801,14 +830,15 @@ export function createOrganizationService(
 
         const lunchDishes: string[] = [];
         const snackDishes: string[] = [];
-        const allDishes: DishItemDTO[] = [];
+        const legacyDishes: DishItemDTO[] = [];
+        const dishesByMeal = new Map<string, DishItemDTO[]>();
 
         // Món thay thế: nhóm suất riêng bỏ đúng 1 món của nhóm mặc định và thêm đúng 1 món mới.
         const substituteFor = new Map<string, string>();
         for (const group of day.portionGroups) {
           if (group.isDefault) continue;
           const regular = day.portionGroups.find(
-            (row) => row.isDefault && row.mealType === group.mealType,
+            (row) => row.isDefault && mealCodeOf(row) === mealCodeOf(group),
           );
           if (!regular) continue;
           const regularIds = new Set(regular.dishes.map((row) => row.dishId));
@@ -816,7 +846,7 @@ export function createOrganizationService(
           const removed = [...regularIds].filter((id) => !groupIds.has(id));
           const added = [...groupIds].filter((id) => !regularIds.has(id));
           if (removed.length === 1 && added.length === 1)
-            substituteFor.set(`${group.mealType}:${added[0]}`, removed[0]);
+            substituteFor.set(`${mealCodeOf(group)}:${added[0]}`, removed[0]);
         }
 
         for (const mdd of day.menuDayDishes) {
@@ -834,18 +864,21 @@ export function createOrganizationService(
             portionSize: mdd.portionSize ? Number(mdd.portionSize) : null,
             portionUnit: mdd.portionUnit || null,
             order: mdd.displayOrder,
-            mealType: mdd.mealType,
+            mealType: mealCodeOf(mdd),
             description: mdd.Dish?.description || null,
             substituteForDishId:
-              substituteFor.get(`${mdd.mealType}:${mdd.dishId}`) ?? null,
+              substituteFor.get(`${mealCodeOf(mdd)}:${mdd.dishId}`) ?? null,
           };
 
-          allDishes.push(dishItem);
+          const mealDishes = dishesByMeal.get(dishItem.mealType) ?? [];
+          mealDishes.push(dishItem);
+          dishesByMeal.set(dishItem.mealType, mealDishes);
+          if (isLegacyMealCode(dishItem.mealType)) legacyDishes.push(dishItem);
           // Món thay thế không tính vào danh sách món chung của bữa
           if (dishItem.substituteForDishId) continue;
-          if (mdd.mealType === "LUNCH") {
+          if (dishItem.mealType === "LUNCH") {
             lunchDishes.push(dishItem.name);
-          } else {
+          } else if (dishItem.mealType === "AFTERNOON") {
             snackDishes.push(dishItem.name);
           }
         }
@@ -865,7 +898,14 @@ export function createOrganizationService(
           isToday,
           lunchDishes,
           snackSummary,
-          dishes: allDishes,
+          dishes: legacyDishes,
+          meals: publicMealMetadata(
+            dishesByMeal.keys(),
+            school.schoolMeals,
+          ).map((meal) => ({
+            ...meal,
+            dishes: dishesByMeal.get(meal.mealType) ?? [],
+          })),
         };
       });
 
@@ -1123,7 +1163,7 @@ function toPublicDishItem(
         : null,
     portionUnit: servingQuantity ? standardUnit : mdd.portionUnit || null,
     order: mdd.displayOrder,
-    mealType: mdd.mealType,
+    mealType: mealCodeOf(mdd),
     description: mdd.Dish.description || null,
     category:
       mdd.Dish.schoolCategory?.name ??
@@ -1142,11 +1182,11 @@ function toPublicDishItem(
  */
 function buildPublicMealDishes(
   menuDay: PublicMenuDayDbRow,
-  mealType: "LUNCH" | "AFTERNOON",
+  mealType: string,
   gradeId: string | undefined,
 ): DishItemDTO[] {
   const isSchoolWide = menuDay.WeeklyMenu.isSchoolWide;
-  const rows = menuDay.menuDayDishes.filter((d) => d.mealType === mealType);
+  const rows = menuDay.menuDayDishes.filter((d) => mealCodeOf(d) === mealType);
   const items = new Map(
     rows.map((row) => [
       row.dishId,
@@ -1154,7 +1194,9 @@ function buildPublicMealDishes(
     ]),
   );
 
-  const groups = menuDay.portionGroups.filter((g) => g.mealType === mealType);
+  const groups = menuDay.portionGroups.filter(
+    (g) => mealCodeOf(g) === mealType,
+  );
   const defaultGroup = groups.find((g) => g.isDefault);
   const substituteOnly = new Set<string>();
 
@@ -1184,4 +1226,26 @@ function buildPublicMealDishes(
     .filter((row) => !substituteOnly.has(row.dishId))
     .map((row) => items.get(row.dishId)!)
     .filter(Boolean);
+}
+
+function publicMealMetadata(
+  codes: Iterable<string>,
+  meals: readonly {
+    code: string;
+    name: string;
+    sortOrder: number;
+    servingStart: Date | null;
+    servingEnd: Date | null;
+  }[],
+): Omit<PublicMenuMealDTO, "dishes">[] {
+  const byCode = new Map(meals.map((meal) => [meal.code, meal]));
+  return orderedMealCodes(codes, meals).map((mealType) => {
+    const meal = byCode.get(mealType);
+    return {
+      mealType,
+      mealName: meal?.name ?? null,
+      servingStart: formatMealTime(meal?.servingStart ?? null),
+      servingEnd: formatMealTime(meal?.servingEnd ?? null),
+    };
+  });
 }

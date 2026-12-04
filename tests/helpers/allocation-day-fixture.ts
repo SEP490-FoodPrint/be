@@ -15,6 +15,7 @@ export function fixture(): AllocationDay {
         portionGroups: [],
         menuDayDishes: dishIds.map((dishId) => ({
           mealType: "LUNCH",
+          schoolMeal: { code: "LUNCH" },
           dishId,
           Dish: { name: dishId },
         })),
@@ -23,6 +24,7 @@ export function fixture(): AllocationDay {
     demands: [40, 35, 25].map((totalPortions, index) => ({
       id: `d${index}`,
       mealType: "LUNCH",
+      schoolMeal: { code: "LUNCH" },
       totalPortions,
       status: "FINALIZED",
       Class: { id: `class${index}`, name: `5${index}` },
@@ -37,6 +39,7 @@ export function fixture(): AllocationDay {
         batchNumber: pIdx * dishIds.length + dIdx + 1,
         menuDayId: "menu",
         mealType: "LUNCH" as const,
+        schoolMeal: { code: "LUNCH" },
         status: "COMPLETED" as const,
         completedAt: new Date(fixtureDate),
         note: null,

@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { Prisma } from "../src/generated/prisma/client";
 import {
+  buildStockAlertSource,
   computeStockAlerts,
   mealDishPortions,
   type StockAlertSource,
@@ -176,4 +178,83 @@ void test("số suất: lớp chốt dùng số chốt, lớp chưa chốt dùng
     ).dishPortions.get("rice-dish"),
     30,
   );
+});
+
+void test("TC19-21 | kho tính nhu cầu từng bữa theo thứ tự cấu hình", () => {
+  const date = "2026-11-23";
+  const menuDayId = "menu";
+  const dishLine = {
+    menuDayId,
+    ingredientId: "rice",
+    dishId: "rice-dish",
+    quantityPerPortion: new Prisma.Decimal(100),
+    unit: "g",
+  };
+  for (const [sortOrder, expected] of [
+    [3, ["LUNCH", "AFTERNOON", "MEAL_3"]],
+    [0, ["MEAL_3", "LUNCH", "AFTERNOON"]],
+  ] as const) {
+    const rows = buildStockAlertSource(
+      {
+        entries: [
+          {
+            id: "rice-entry",
+            ingredientId: "rice",
+            handlingType: "DRY_STOCK",
+            Ingredient: { name: "Gạo tẻ", defaultUnit: "kg" },
+          },
+        ],
+        schoolMeals: [
+          { code: "LUNCH", sortOrder: 1 },
+          { code: "AFTERNOON", sortOrder: 2 },
+          { code: "MEAL_3", sortOrder },
+        ],
+        menuDays: [{ id: menuDayId, menuDate: new Date(date) }],
+        dishLines: [
+          { ...dishLine, mealType: "LUNCH", schoolMeal: { code: "MEAL_3" } },
+          {
+            ...dishLine,
+            mealType: "AFTERNOON",
+            schoolMeal: { code: "AFTERNOON" },
+          },
+          { ...dishLine, mealType: "LUNCH", schoolMeal: { code: "LUNCH" } },
+        ],
+        classes: [
+          {
+            menuDayId,
+            rows: [
+              {
+                registeredMealPortions: 10,
+                dailyMealPortions: [
+                  {
+                    mealType: "LUNCH",
+                    schoolMeal: { code: "MEAL_3" },
+                    totalPortions: 8,
+                    portionGroups: [],
+                  },
+                ],
+              },
+            ],
+          },
+        ],
+        seasonings: [],
+        groups: [],
+        batchLots: [],
+        seasoningLots: [],
+        lots: [],
+        reservations: [],
+        pendingItems: [],
+      },
+      date,
+    );
+    assert.deepEqual(
+      rows.demand.map(({ mealType }) => mealType),
+      expected,
+    );
+    assert.equal(
+      rows.demand.find(({ mealType }) => mealType === "MEAL_3")?.portions,
+      8,
+    );
+    assert.equal(computeStockAlerts(rows, date).items[0].shortage, "2.8");
+  }
 });

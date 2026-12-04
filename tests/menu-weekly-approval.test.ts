@@ -1,4 +1,5 @@
 import {
+  assertCompleteMenuWeek,
   assertMenuDaysEditable,
   assertMenuWeekOpen,
   assertNoHolidayMenuDays,
@@ -78,6 +79,12 @@ function decisionWeek(
     id: menuId,
     schoolId,
     status,
+    School: {
+      schoolMeals: [
+        { code: "LUNCH", name: "trưa" },
+        { code: "AFTERNOON", name: "xế" },
+      ],
+    },
     weekStartDate: new Date("2026-11-02"),
     menuDays: ready
       ? Array.from({ length: 5 }, (_, index) => ({
@@ -85,6 +92,7 @@ function decisionWeek(
           approvalStatus: "PENDING_APPROVAL",
           menuDayDishes: ["LUNCH", "AFTERNOON"].map((mealType) => ({
             mealType,
+            schoolMeal: { code: mealType },
             Dish: { status: "ACTIVE" },
             ingredients: [{}],
           })),
@@ -260,6 +268,45 @@ void test("approval refuses an incomplete week before writing", async () => {
   assert.equal(writes.weeks.length, 0);
 });
 
+void test("TC19-40: thiếu bữa đang hoạt động làm thực đơn chưa đầy đủ", () => {
+  const week = decisionWeek();
+  const menu = {
+    ...week,
+    menuDays: week.menuDays.map((day) => ({
+      ...day,
+      menuDayDishes: day.menuDayDishes.map((dish) => ({
+        mealType: dish.schoolMeal.code,
+      })),
+    })),
+  };
+  const schoolMeals = [
+    { code: "LUNCH", name: "Bữa chính", isActive: true },
+    { code: "AFTERNOON", name: "Bữa chiều", isActive: true },
+  ];
+  const extra = { code: "MEAL_3", name: "Bữa sáng", isActive: true };
+  assert.throws(
+    () => assertCompleteMenuWeek(menu, [], [...schoolMeals, extra]),
+    {
+      statusCode: 422,
+      message: /thiếu bữa.*Bữa sáng/,
+    },
+  );
+  assert.doesNotThrow(() =>
+    assertCompleteMenuWeek(
+      menu,
+      [],
+      [...schoolMeals, { ...extra, isActive: false }],
+    ),
+  );
+  assert.doesNotThrow(() =>
+    assertCompleteMenuWeek(
+      menu,
+      [],
+      [...schoolMeals, { ...extra, deletedAt: new Date() }],
+    ),
+  );
+});
+
 void test("approval rejects one saved day and a full week missing afternoon meals without recording a review", async () => {
   for (const mode of ["one-day", "lunch-only"]) {
     const week = decisionWeek();
@@ -357,7 +404,7 @@ function detailRow(): ApprovalDetailRow {
     status: "PENDING_APPROVAL",
     submittedAt: new Date("2026-10-30T01:00:00.000Z"),
     weekStartDate: monday,
-    School: { name: "Trường A" },
+    School: { name: "Trường A", schoolMeals: [] },
     User: { fullName: "Nguyễn Dinh Dưỡng" },
     menuDays: [
       {
@@ -427,10 +474,15 @@ void test("approval week shows registered meal portions of active classes", asyn
 void test("approval uses selected grades for demand and suppliers from the saved menu ingredients", async () => {
   const menu = detailRow();
   menu.isSchoolWide = false;
+  menu.School.schoolMeals = [
+    { code: "LUNCH", name: "Bữa trưa", sortOrder: 20 },
+    { code: "MEAL_3", name: "Bữa sáng", sortOrder: 10 },
+  ];
   menu.grades = [{ gradeId: "grade-one", grade: { name: "Khối 1" } }] as never;
   menu.menuDays[0].menuDayDishes = [
     {
       mealType: "LUNCH",
+      schoolMeal: { code: "LUNCH" },
       Dish: { name: "Thịt", description: null, dishIngredientEntries: [] },
       ingredients: [
         {
@@ -439,6 +491,12 @@ void test("approval uses selected grades for demand and suppliers from the saved
           },
         },
       ],
+    },
+    {
+      mealType: "LUNCH",
+      schoolMeal: { code: "MEAL_3" },
+      Dish: { name: "Sữa", description: null, dishIngredientEntries: [] },
+      ingredients: [],
     },
   ] as never;
   let selectedGrades: string[] | undefined;
@@ -463,6 +521,21 @@ void test("approval uses selected grades for demand and suppliers from the saved
   assert.equal(detail.summary.audience, "Khối 1");
   assert.equal(detail.summary.supplier, "1 nhà cung cấp");
   assert.equal(detail.days[0].lunch[0].supplier, "NCC đã chọn");
+  assert.deepEqual(
+    detail.days[0].lunch.map((dish) => dish.name),
+    ["Thịt"],
+  );
+  assert.deepEqual(
+    detail.days[0].meals.map(({ mealType, mealName, dishes }) => ({
+      mealType,
+      mealName,
+      dishNames: dishes.map((dish) => dish.name),
+    })),
+    [
+      { mealType: "MEAL_3", mealName: "Bữa sáng", dishNames: ["Sữa"] },
+      { mealType: "LUNCH", mealName: "Bữa trưa", dishNames: ["Thịt"] },
+    ],
+  );
 });
 
 void test("approval week is restricted to the school management board", async () => {

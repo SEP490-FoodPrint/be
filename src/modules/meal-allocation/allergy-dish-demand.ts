@@ -1,5 +1,6 @@
 import { allergenMatches } from "../../utils/allergy-match";
 import { HttpError } from "../../utils/http-error";
+import { mealCodeOf } from "../../utils/school-meal-code";
 import type { AllocationDay } from "./meal-allocation.repository";
 
 export function allergyDishDemand(
@@ -57,7 +58,7 @@ export function allergyDishDemand(
   for (const seasoning of menu.mealSeasonings ?? []) {
     const entry = seasoning.ingredientEntry;
     if (
-      seasoning.mealType === demand.mealType &&
+      mealCodeOf(seasoning) === mealCodeOf(demand) &&
       matches(entry.ingredientId, entry.Ingredient.name).length
     )
       throw new HttpError(
@@ -66,7 +67,7 @@ export function allergyDishDemand(
       );
   }
   const dish = menu.menuDayDishes.find(
-    (row) => row.dishId === dishId && row.mealType === demand.mealType,
+    (row) => row.dishId === dishId && mealCodeOf(row) === mealCodeOf(demand),
   );
   const planned =
     dish?.ingredients?.map((row) => ({
@@ -77,7 +78,7 @@ export function allergyDishDemand(
   // data.batches đã giới hạn theo trường + ngày + bữa, nên chỉ cần khớp bữa và món.
   const batches = data.batches.filter(
     (batch) =>
-      batch.mealType === demand.mealType &&
+      mealCodeOf(batch) === mealCodeOf(demand) &&
       batch.dishes.some((row) => row.dishId === dishId),
   );
   const ingredients = (batches.length ? batches : [undefined]).flatMap(

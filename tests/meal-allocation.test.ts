@@ -24,6 +24,11 @@ void test("draft is queued only when all batch dishes in the meal are sampled", 
     menuDay: { findMany: () => Promise.resolve(day.menus) },
     cookingBatch: { findMany: () => Promise.resolve(day.batches) },
     dailyMealPortion: { findMany: () => Promise.resolve(day.demands) },
+    schoolMeal: {
+      findMany: () =>
+        Promise.resolve([{ code: "LUNCH", name: "Bữa trưa", sortOrder: 1 }]),
+      findUnique: () => Promise.resolve({ id: "school-lunch" }),
+    },
     mealAllocationDraft: {
       findUnique: () => Promise.resolve(current),
       createMany: () => {
@@ -64,6 +69,7 @@ function gradeFixture(): AllocationDay {
       {
         dishId: `dish${index}`,
         mealType: "LUNCH",
+        schoolMeal: { code: "LUNCH" },
         Dish: { name: `dish${index}` },
       },
     ],
@@ -75,6 +81,7 @@ function gradeFixture(): AllocationDay {
     batchNumber: index + 1,
     menuDayId: `menu${index}`,
     mealType: "LUNCH" as const,
+    schoolMeal: { code: "LUNCH" },
     status: "COMPLETED" as const,
     completedAt: new Date(date),
     note: null,
@@ -152,6 +159,10 @@ void test("mở màn hình khi đủ suất, ưu tiên nấu trước lưu mẫu
 
 void test("chỉ mở xác nhận khi cả ngày đủ suất và không cộng lặp các món", () => {
   const data = fixture();
+  data.schoolMeals = [
+    { code: "LUNCH", name: "Bữa trưa", sortOrder: 1 },
+    { code: "AFTERNOON", name: "Bữa xế", sortOrder: 2 },
+  ];
   // Chuyển một cặp lô (b1-rice, b1-main) thành bữa phụ
   // LUNCH: b0-rice(60) + b0-main(60) → 2 lô, suất trưa = 60
   // AFTERNOON: b1-rice(40) + b1-main(40) → 2 lô, suất phụ = 40
@@ -162,6 +173,7 @@ void test("chỉ mở xác nhận khi cả ngày đủ suất và không cộng 
       batch.dishes[0].plannedPortions = 75;
     } else {
       batch.mealType = "AFTERNOON";
+      batch.schoolMeal = { code: "AFTERNOON" };
       batch.plannedPortions = 25;
       batch.dishes[0].plannedPortions = 25;
     }
@@ -171,10 +183,12 @@ void test("chỉ mở xác nhận khi cả ngày đủ suất và không cộng 
     ...["rice", "main"].map((dishId) => ({
       dishId,
       mealType: "AFTERNOON" as const,
+      schoolMeal: { code: "AFTERNOON" },
       Dish: { name: dishId },
     })),
   );
   data.demands[2].mealType = "AFTERNOON";
+  data.demands[2].schoolMeal = { code: "AFTERNOON" };
 
   // Phân bổ cho 1 lớp = phân bổ từ tất cả các lô đơn món liên quan
   const allocate = (
@@ -219,10 +233,12 @@ void test("không bù số suất giữa hai bữa và không đoán số suất
     ...["rice", "main"].map((dishId) => ({
       dishId,
       mealType: "AFTERNOON" as const,
+      schoolMeal: { code: "AFTERNOON" },
       Dish: { name: dishId },
     })),
   );
   data.demands[2].mealType = "AFTERNOON";
+  data.demands[2].schoolMeal = { code: "AFTERNOON" };
   const blocked = projectAllocationDay(data, date);
   assert.equal(blocked.totals.planned, blocked.totals.finalized);
   assert.equal(blocked.status, "RECONCILE");
@@ -507,18 +523,57 @@ void test("meal revisions cannot be used for another scope", () => {
   );
 });
 
+void test("the day lists only its meal codes and sorts unconfigured codes last", () => {
+  const data = fixture();
+  data.schoolMeals = [
+    { code: "LUNCH", name: "Bữa trưa", sortOrder: 1 },
+    { code: "MEAL_4", name: "Bữa tiệc", sortOrder: 2 },
+  ];
+  data.demands[0].schoolMeal = { code: "MEAL_3" };
+  data.menus[0].menuDayDishes[0].schoolMeal = { code: "AFTERNOON" };
+  const day = projectAllocationDay(data, date);
+  assert.deepEqual(
+    day.mealDistribution.map(({ mealType, mealName }) => [mealType, mealName]),
+    [
+      ["LUNCH", "Bữa trưa"],
+      ["AFTERNOON", null],
+      ["MEAL_3", null],
+    ],
+  );
+  assert.deepEqual(
+    projectAllocationDay(data, date, "MEAL_4").mealDistribution,
+    [],
+  );
+});
+
+void test("TC19-30 | the day breaks configured sort order ties by meal code", () => {
+  const data = fixture();
+  data.schoolMeals = [
+    { code: "LUNCH", name: "Bữa trưa", sortOrder: 10 },
+    { code: "AFTERNOON", name: "Bữa xế", sortOrder: 10 },
+  ];
+  data.demands[0].schoolMeal = { code: "AFTERNOON" };
+  const day = projectAllocationDay(data, date);
+  assert.deepEqual(
+    day.mealDistribution.map(({ mealType }) => mealType),
+    ["AFTERNOON", "LUNCH"],
+  );
+});
+
 void test("lunch readiness is independent from unfinished afternoon cooking", () => {
   const lunch = fixture();
   const day = structuredClone(lunch);
   day.menus[0].menuDayDishes.push({
     dishId: "snack",
     mealType: "AFTERNOON",
+    schoolMeal: { code: "AFTERNOON" },
     Dish: { name: "snack" },
   });
   day.demands.push({
     ...structuredClone(day.demands[0]),
     id: "afternoon",
     mealType: "AFTERNOON",
+    schoolMeal: { code: "AFTERNOON" },
     totalPortions: 500,
   });
   assert.equal(projectAllocationDay(day, date).status, "COOKING_PENDING");
@@ -541,19 +596,38 @@ void test("repository scopes every meal source consistently", async () => {
     menuDay: model,
     cookingBatch: model,
     dailyMealPortion: model,
+    schoolMeal: model,
   } as unknown as Prisma.TransactionClient;
-  await readAllocationDay(tx, "school", new Date(date), "LUNCH");
-  const [menu, batch, demand] = captured as {
-    where: { mealType?: string };
-    select: {
-      menuDayDishes: { where: { mealType: string } };
-      portionGroups: { where: { mealType: string } };
-    };
-  }[];
-  assert.equal(menu.select.menuDayDishes.where.mealType, "LUNCH");
-  assert.equal(menu.select.portionGroups.where.mealType, "LUNCH");
-  assert.equal(batch.where.mealType, "LUNCH");
-  assert.equal(demand.where.mealType, "LUNCH");
+  const mealDate = new Date(date);
+  for (const [code, filter] of [
+    ["LUNCH", { schoolMeal: { code: "LUNCH" } }],
+    ["MEAL_3", { schoolMeal: { code: "MEAL_3" } }],
+  ] as const) {
+    await readAllocationDay(tx, "school", mealDate, code);
+    const [menu, batch, demand, schoolMeals] = captured.splice(0) as {
+      where: unknown;
+      orderBy?: unknown;
+      select: Record<string, { where: unknown }>;
+    }[];
+    assert.deepEqual(menu.select.menuDayDishes.where, filter);
+    assert.deepEqual(menu.select.portionGroups.where, filter);
+    assert.deepEqual(menu.select.mealSeasonings.where, filter);
+    assert.deepEqual(batch.where, {
+      ...filter,
+      schoolId: "school",
+      serviceDate: mealDate,
+    });
+    assert.deepEqual(demand.where, {
+      ...filter,
+      mealDate,
+      Class: { schoolId: "school" },
+    });
+    assert.deepEqual(schoolMeals.where, { schoolId: "school" });
+    assert.deepEqual(schoolMeals.orderBy, [
+      { sortOrder: "asc" },
+      { code: "asc" },
+    ]);
+  }
 });
 
 void test("empty inactive-only grade menu does not block active grades from allocation", () => {

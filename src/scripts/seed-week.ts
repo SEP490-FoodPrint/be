@@ -84,6 +84,7 @@ import { createHash } from "node:crypto";
 import { Prisma } from "../generated/prisma/client";
 import { prisma } from "../config/prisma";
 import { convertQuantity } from "../modules/kitchen/kitchen.service";
+import { schoolMealForWrite } from "../utils/school-meal-code";
 import { scaleDishLines } from "../utils/dish-portion";
 
 // ---------------------------------------------------------------------------
@@ -485,6 +486,15 @@ function mealSeasonings(dishes: Candidate[]) {
 // INSERT
 // ---------------------------------------------------------------------------
 async function insertWeek(ctx: SchoolCtx, week: string) {
+  const schoolMeals = await prisma.schoolMeal.findMany({
+    where: { schoolId: ctx.school.id, code: { in: [...MEALS] } },
+    select: { code: true, id: true },
+  });
+  const mealFields = (code: MealType) =>
+    schoolMealForWrite(
+      code,
+      schoolMeals.find((meal) => meal.code === code)?.id,
+    );
   const today = vnToday();
   log(`\n=== Tuần ${dmy(week)} ===`);
   const stats = { menus: 0, days: 0, dishes: 0, attendance: 0 };
@@ -640,14 +650,18 @@ async function insertWeek(ctx: SchoolCtx, week: string) {
           mealDate: utcDate(p.day),
           classId: { in: classes.map((c) => c.id) },
         },
-        select: { classId: true, mealType: true },
+        select: { classId: true, schoolMealId: true },
       });
       for (const c of classes) {
         if (homeroomIds.has(c.id)) continue;
         if (c.academicYear && c.academicYear !== p.academicYear) continue;
         for (const meal of MEALS) {
           if (
-            existingRows.some((r) => r.classId === c.id && r.mealType === meal)
+            existingRows.some(
+              (r) =>
+                r.classId === c.id &&
+                r.schoolMealId === mealFields(meal).schoolMealId,
+            )
           )
             continue;
           toAttend.push({
@@ -655,7 +669,7 @@ async function insertWeek(ctx: SchoolCtx, week: string) {
             classId: c.id,
             confirmedByUserId: ctx.officer.id,
             mealDate: utcDate(p.day),
-            mealType: meal,
+            ...mealFields(meal),
             totalPortions: Math.floor(
               c.registeredMealPortions * CONFIG.attendanceRatio,
             ),
@@ -723,7 +737,7 @@ async function insertWeek(ctx: SchoolCtx, week: string) {
                 data: {
                   menuDayId: p.menuDayId,
                   dishId: d.dishId,
-                  mealType: meal,
+                  ...mealFields(meal),
                   displayOrder: order + 1,
                 },
               });
@@ -735,7 +749,7 @@ async function insertWeek(ctx: SchoolCtx, week: string) {
                 data: [...mains.values()].map((l) => ({
                   menuDayId: p.menuDayId,
                   dishId: d.dishId,
-                  mealType: meal,
+                  ...mealFields(meal),
                   ingredientId: l.entry.ingredientId,
                   quantityPerPortion: l.requiredQuantity,
                   unit: l.unit,
@@ -748,7 +762,7 @@ async function insertWeek(ctx: SchoolCtx, week: string) {
               await tx.menuMealSeasoning.createMany({
                 data: seasonings.map((s) => ({
                   menuDayId: p.menuDayId,
-                  mealType: meal,
+                  ...mealFields(meal),
                   ...s,
                 })),
               });

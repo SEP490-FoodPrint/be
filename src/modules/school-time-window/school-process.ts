@@ -33,7 +33,7 @@ export const SCHOOL_PROCESS_LABELS: Readonly<
 export const WEEKLY_SCHOOL_PROCESS =
   "MENU_SUBMISSION" satisfies SchoolProcessCode;
 
-/** Mốc giờ ăn lưu ở `School.lunchTime` / `School.afternoonMealTime`, không lưu ở `school_process_windows`. */
+/** Giờ ăn lấy từ school_meals, đồng bộ sang School để nhắc việc trong Đợt 1. */
 export const MEAL_TIME_PROCESSES = [
   "LUNCH",
   "AFTERNOON_MEAL",

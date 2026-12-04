@@ -1,3 +1,4 @@
+import { mealCodeOf } from "../../utils/school-meal-code";
 import type { GetGradeMealTraceabilityRequestDto } from "./meal-traceability.request.dto";
 import type {
   SourceFacilityDto,
@@ -574,6 +575,9 @@ export const mealTraceabilityService = {
       },
     );
     const first = records[0];
+    const mealType = first
+      ? mealCodeOf(first.DailyMealPortion)
+      : query.mealType;
 
     let school: {
       id: string;
@@ -582,6 +586,7 @@ export const mealTraceabilityService = {
       address: string | null;
     };
     let gradeName: string | null;
+    let mealName: string | null;
     let dishes: GradeDishTraceDto[];
     let extraSubjects:
       | {
@@ -596,6 +601,7 @@ export const mealTraceabilityService = {
       const klass = first.DailyMealPortion.Class;
       school = klass.School;
       gradeName = klass.grade?.name ?? null;
+      mealName = first.DailyMealPortion.schoolMeal.name ?? null;
       dishes = gradeDishesOf(records, first.DailyMealPortion.mealDate);
     } else {
       const ctx = await mealTraceabilityRepository.findProgressiveGradeContext({
@@ -612,6 +618,7 @@ export const mealTraceabilityService = {
       }
       school = ctx.school;
       gradeName = ctx.grade.name;
+      mealName = ctx.mealName ?? null;
       const progressive = buildProgressiveDishes(
         ctx,
         new Date(`${query.date}T00:00:00.000Z`),
@@ -628,7 +635,7 @@ export const mealTraceabilityService = {
           schoolId: school.id,
           gradeId: query.gradeId,
           date: query.date,
-          mealType: query.mealType,
+          mealType,
           ...(extraSubjects ? { extraSubjects } : {}),
         },
         Boolean(query.verify),
@@ -648,7 +655,7 @@ export const mealTraceabilityService = {
         address: school.address,
       },
       grade: { id: query.gradeId, name: gradeName },
-      meal: { mealDate: query.date, mealType: query.mealType },
+      meal: { mealDate: query.date, mealType, mealName },
       dishes,
       blockchainProof,
       blockchainProofError,

@@ -47,6 +47,9 @@ function school(p: AuthPrincipal): string {
     throw new HttpError(403, "Không có phạm vi trường");
   return p.schoolId;
 }
+export function schoolMealReadScope(principal: AuthPrincipal): string {
+  return school(principal);
+}
 function supplier(p: AuthPrincipal): string {
   if (!p.supplierId || p.orgType !== "SUPPLIER")
     throw new HttpError(403, "Chức năng chỉ dành cho nhà cung cấp.");

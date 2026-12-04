@@ -9,6 +9,7 @@ import {
   getSchoolMonday,
 } from "../../utils/date-time";
 import { assertCompleteMenuWeek } from "../../utils/menu-week";
+import { mealCodeOf, orderedMealCodes } from "../../utils/school-meal-code";
 import type {
   MenuApprovalDecisionRequestDTO,
   MenuApprovalWeekQueryRequestDTO,
@@ -16,6 +17,7 @@ import type {
 import type {
   MenuApprovalDecisionResponseDTO,
   MenuApprovalDetailResponseDTO,
+  MenuApprovalDishResponseDTO,
   MenuApprovalWeekOptionDTO,
   MenuApprovalWeekResponseDTO,
 } from "./menu-approval.response.dto";
@@ -79,10 +81,14 @@ function mapDetail(
       : menu.menuReviewRecords.find(
           (review) => review.User.Role.code === ROLES.SCHOOL_MANAGEMENT_BOARD,
         );
+  const schoolMeals = menu.School.schoolMeals;
+  const mealNames = new Map(schoolMeals.map(({ code, name }) => [code, name]));
   const days = menu.menuDays.map((day) => {
-    const placements = day.menuDayDishes.map((placement) => ({
-      mealType: placement.mealType,
-      item: {
+    const dishesByMeal = new Map<string, MenuApprovalDishResponseDTO[]>();
+    for (const placement of day.menuDayDishes) {
+      const mealType = mealCodeOf(placement);
+      const dishes = dishesByMeal.get(mealType) ?? [];
+      dishes.push({
         name: placement.Dish.name,
         description: placement.Dish.description,
         supplier:
@@ -93,20 +99,25 @@ function mapDetail(
               ),
             ),
           ].join(", ") || null,
-      },
-    }));
+      });
+      dishesByMeal.set(mealType, dishes);
+    }
     return {
       id: day.id,
       shortLabel: dayLabels[day.menuDate.getUTCDay()] ?? "",
       date: formatDate(day.menuDate),
       // Số suất lớp đăng ký ăn bán trú (không phải số GVCN điểm danh trong ngày).
       portions: registeredPortions,
-      lunch: placements
-        .filter((placement) => placement.mealType === "LUNCH")
-        .map((placement) => placement.item),
-      snack: placements
-        .filter((placement) => placement.mealType === "AFTERNOON")
-        .map((placement) => placement.item),
+      lunch: dishesByMeal.get("LUNCH") ?? [],
+      snack: dishesByMeal.get("AFTERNOON") ?? [],
+      meals: orderedMealCodes(
+        day.menuDayDishes.map(mealCodeOf),
+        schoolMeals,
+      ).map((mealType) => ({
+        mealType,
+        mealName: mealNames.get(mealType) ?? null,
+        dishes: dishesByMeal.get(mealType) ?? [],
+      })),
     };
   });
   const supplierIds = new Set(
@@ -319,8 +330,17 @@ export function createMenuApprovalService(
             }
             if (input.decision === "APPROVED") {
               assertCompleteMenuWeek(
-                menu,
+                {
+                  ...menu,
+                  menuDays: menu.menuDays.map((day) => ({
+                    ...day,
+                    menuDayDishes: day.menuDayDishes.map((dish) => ({
+                      mealType: mealCodeOf(dish),
+                    })),
+                  })),
+                },
                 await repository.academicYears(tx, schoolId),
+                menu.School.schoolMeals,
               );
               assertReady(menu);
             }

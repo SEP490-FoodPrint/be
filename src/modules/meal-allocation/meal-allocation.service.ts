@@ -14,7 +14,12 @@ import {
 } from "../../utils/authorization";
 import { getPrisma } from "../../utils/database";
 import { HttpError } from "../../utils/http-error";
+import { mealCodeOf } from "../../utils/school-meal-code";
 import { withReadTransaction } from "../../utils/read-transaction";
+import {
+  allocationDayForRevision,
+  mealCodesForDay,
+} from "./allocation-day-meals";
 import type { AuthPrincipal } from "../../types/auth";
 import {
   blockchainProofService,
@@ -46,7 +51,6 @@ const hasMaterials = (data: AllocationDay, batchId: string) =>
       (row) => row.cookingBatchId === batchId && row.allocationVersion === 2,
     ),
   );
-const mealTypes = ["LUNCH", "AFTERNOON"] as const;
 const dateFormatter = new Intl.DateTimeFormat("sv-SE", {
   timeZone: "Asia/Ho_Chi_Minh",
 });
@@ -62,7 +66,9 @@ function menuAcceptsDemand(
   demand: AllocationDay["demands"][number],
 ) {
   return (
-    menu.menuDayDishes.some((dish) => dish.mealType === demand.mealType) &&
+    menu.menuDayDishes.some(
+      (dish) => mealCodeOf(dish) === mealCodeOf(demand),
+    ) &&
     (menu.WeeklyMenu?.isSchoolWide !== false ||
       menu.WeeklyMenu.grades.some(
         (grade) => grade.gradeId === demand.Class.gradeId,
@@ -76,7 +82,8 @@ function batchAcceptsDemand(
 ) {
   const batch = data.batches.find((row) => row.id === batchId);
   const demand = data.demands.find((row) => row.id === demandId);
-  if (!batch || !demand || batch.mealType !== demand.mealType) return false;
+  if (!batch || !demand || mealCodeOf(batch) !== mealCodeOf(demand))
+    return false;
   // Lô nhận lớp khi một trong các thực đơn lô phục vụ nhận lớp đó.
   return data.menus.some(
     (menu) => servesMenu(batch, menu.id) && menuAcceptsDemand(menu, demand),
@@ -89,7 +96,9 @@ function mealDishDetails(
   demand: AllocationDay["demands"][number],
   dishId: string,
 ) {
-  if (menu.portionGroups.some((group) => group.mealType === demand.mealType))
+  if (
+    menu.portionGroups.some((group) => mealCodeOf(group) === mealCodeOf(demand))
+  )
     return {
       required: materialDishDemand(menu, demand, dishId, data),
       allergens: [] as string[],
@@ -140,7 +149,7 @@ function projectDistribution(
       const batch = batchesById.get(batchId);
       if (
         !batch ||
-        batch.mealType !== demand.mealType ||
+        mealCodeOf(batch) !== mealCodeOf(demand) ||
         !batchAcceptsDemand(data, batchId, demand.id)
       ) {
         invalid = true;
@@ -186,7 +195,7 @@ function projectDistribution(
     );
     const menuDishes =
       acceptedMenu?.menuDayDishes.filter(
-        (dish) => dish.mealType === demand.mealType,
+        (dish) => mealCodeOf(dish) === mealCodeOf(demand),
       ) ?? [];
 
     const requirements = menuDishes.map((dish) => ({
@@ -226,7 +235,7 @@ function projectDistribution(
       id: demand.id,
       classId: demand.Class.id,
       className: demand.Class.name,
-      mealType: demand.mealType,
+      mealType: mealCodeOf(demand),
       requiredPortions: demand.totalPortions,
       allocatedPortions,
       allocationStatus: allocation?.status ?? null,
@@ -234,8 +243,8 @@ function projectDistribution(
       batches,
     };
   });
-  const meals = mealTypes.flatMap((mealType) => {
-    const rows = demands.filter((demand) => demand.mealType === mealType);
+  const meals = mealCodesForDay(data).flatMap((mealType) => {
+    const rows = demands.filter((row) => row.mealType === mealType);
     return rows.length
       ? [
           {
@@ -273,7 +282,8 @@ function projectDistribution(
     required.some((demand) => !demand.demandFinalized) ||
     data.menus.some((menu) =>
       menu.menuDayDishes.some(
-        (dish) => !required.some((demand) => demand.mealType === dish.mealType),
+        (dish) =>
+          !required.some((demand) => demand.mealType === mealCodeOf(dish)),
       ),
     )
   )
@@ -299,19 +309,40 @@ function projectDistribution(
 export function projectAllocationDay(
   data: AllocationDay,
   date: string,
-  mealType?: "LUNCH" | "AFTERNOON",
+  mealType?: string,
 ): AllocationDayResponse {
   const day = projectAllocationView(
     mealType ? allocationDataForMeal(data, mealType) : data,
     date,
     mealType,
   );
-  const positiveDemands = data.demands.filter((row) => row.totalPortions > 0);
-  const lunchPending = positiveDemands.some(
-    (row) => row.mealType === "LUNCH" && !isServedAllocation(row),
+  const names = new Map(
+    data.schoolMeals?.map(({ code, name }) => [code, name]),
   );
-  day.mealDistribution = (mealType ? [mealType] : mealTypes).map((type) => {
-    const demands = positiveDemands.filter((row) => row.mealType === type);
+  const demandsByMeal = new Map<string, AllocationDay["demands"]>();
+  for (const row of data.demands) {
+    if (row.totalPortions <= 0) continue;
+    const code = mealCodeOf(row);
+    const demands = demandsByMeal.get(code) ?? [];
+    demands.push(row);
+    demandsByMeal.set(code, demands);
+  }
+  const codes = mealCodesForDay(data);
+  const blockingMeals = new Map<string, string>();
+  let previousUnserved: string | undefined;
+  for (const code of codes) {
+    if (previousUnserved !== undefined)
+      blockingMeals.set(code, previousUnserved);
+    const demands = demandsByMeal.get(code);
+    if (demands?.some((demand) => !isServedAllocation(demand)))
+      previousUnserved = code;
+  }
+  const selectedCodes = mealType
+    ? codes.filter((code) => code === mealType)
+    : codes;
+  day.mealDistribution = selectedCodes.map((type) => {
+    const demands = demandsByMeal.get(type) ?? [];
+    const mealName = names.get(type) ?? null;
     if (demands.length > 0 && demands.every(isServedAllocation)) {
       const timestamps = demands.flatMap((row) => {
         const timestamp = row.MealAllocation?.distributedAt;
@@ -319,6 +350,7 @@ export function projectAllocationDay(
       });
       return {
         mealType: type,
+        mealName,
         status: "DISTRIBUTED",
         distributedAt: timestamps.sort().at(-1) ?? null,
         message: "",
@@ -327,19 +359,29 @@ export function projectAllocationDay(
     const view = mealType
       ? day
       : projectAllocationView(allocationDataForMeal(data, type), date, type);
-    const blockedByLunch = type === "AFTERNOON" && lunchPending;
+    const blockedByMealCode = blockingMeals.get(type);
+    const blockedByMealName =
+      blockedByMealCode === undefined
+        ? undefined
+        : names.get(blockedByMealCode);
     const ready =
       demands.some((row) => row.MealAllocation?.status === "ALLOCATED") &&
       view.distribution.canConfirmDistribution &&
-      !blockedByLunch;
+      blockedByMealCode === undefined;
     return {
       mealType: type,
+      mealName,
       status: ready ? "READY" : "PENDING",
       distributedAt: null,
-      ...(blockedByLunch && { blockedByLunch }),
-      message: blockedByLunch
-        ? "Cần xác nhận giao bữa trưa trước."
-        : view.distribution.message || view.message,
+      ...(blockedByMealCode !== undefined && { blockedByMealCode }),
+      ...(blockedByMealName !== undefined && { blockedByMealName }),
+      ...(blockedByMealCode === "LUNCH" && { blockedByLunch: true }),
+      message:
+        blockedByMealCode === undefined
+          ? view.distribution.message || view.message
+          : blockedByMealName
+            ? `Cần xác nhận giao ${blockedByMealName} trước.`
+            : "Cần xác nhận giao suất ăn của bữa trước.",
     };
   });
   return day;
@@ -352,30 +394,31 @@ function isServedAllocation(demand: AllocationDay["demands"][number]) {
 
 function allocationDataForMeal(
   data: AllocationDay,
-  mealType: "LUNCH" | "AFTERNOON",
+  mealType: string,
 ): AllocationDay {
   return {
     menus: data.menus.map((menu) => ({
       ...menu,
       mealSeasonings: menu.mealSeasonings?.filter(
-        (row) => row.mealType === mealType,
+        (row) => mealCodeOf(row) === mealType,
       ),
       menuDayDishes: menu.menuDayDishes.filter(
-        (row) => row.mealType === mealType,
+        (row) => mealCodeOf(row) === mealType,
       ),
       portionGroups: menu.portionGroups.filter(
-        (row) => row.mealType === mealType,
+        (row) => mealCodeOf(row) === mealType,
       ),
     })),
-    batches: data.batches.filter((row) => row.mealType === mealType),
-    demands: data.demands.filter((row) => row.mealType === mealType),
+    batches: data.batches.filter((row) => mealCodeOf(row) === mealType),
+    demands: data.demands.filter((row) => mealCodeOf(row) === mealType),
+    schoolMeals: data.schoolMeals,
   };
 }
 
 function projectAllocationView(
   data: AllocationDay,
   date: string,
-  mealType?: "LUNCH" | "AFTERNOON",
+  mealType?: string,
 ): AllocationDayResponse {
   if (
     data.demands.some((d) =>
@@ -401,7 +444,7 @@ function projectAllocationView(
               menu.WeeklyMenu?.grades.map((grade) => grade.grade.name) ?? [],
           )
           .join(", ") || "Toàn trường",
-      mealType: batch.mealType,
+      mealType: mealCodeOf(batch),
       plannedPortions: batch.plannedPortions,
       note: batch.note,
       status: batch.status,
@@ -430,24 +473,24 @@ function projectAllocationView(
     )
   )
     issue ??= "Lô chế biến không thuộc thực đơn đã duyệt trong ngày.";
-  const menuStats = mealTypes
+  const menuStats = mealCodesForDay(data)
     .flatMap((mealType) =>
       data.menus
         .filter((menu) =>
-          menu.menuDayDishes.some((dish) => dish.mealType === mealType),
+          menu.menuDayDishes.some((dish) => mealCodeOf(dish) === mealType),
         )
         .map((menu) => ({ mealType, menu })),
     )
     .flatMap(({ mealType, menu }) => {
       const rawBatches = data.batches.filter(
-        (batch) => batch.mealType === mealType && servesMenu(batch, menu.id),
+        (batch) => mealCodeOf(batch) === mealType && servesMenu(batch, menu.id),
       );
       const mealBatches = batches.filter((batch) =>
         rawBatches.some((raw) => raw.id === batch.id),
       );
       const daily = data.demands.filter(
         (demand) =>
-          demand.mealType === mealType && menuAcceptsDemand(menu, demand),
+          mealCodeOf(demand) === mealType && menuAcceptsDemand(menu, demand),
       );
       if (
         !daily.length &&
@@ -463,11 +506,12 @@ function projectAllocationView(
         return [];
       }
       const groups =
-        menu?.portionGroups.filter((group) => group.mealType === mealType) ??
+        menu?.portionGroups.filter((group) => mealCodeOf(group) === mealType) ??
         [];
       const common = groups.find((group) => group.isDefault);
       const mealDishes =
-        menu?.menuDayDishes.filter((dish) => dish.mealType === mealType) ?? [];
+        menu?.menuDayDishes.filter((dish) => mealCodeOf(dish) === mealType) ??
+        [];
       if (
         !daily.length ||
         daily.some((demand) => demand.status !== "FINALIZED")
@@ -619,7 +663,7 @@ function projectAllocationView(
         },
       ];
     });
-  const meals = mealTypes.flatMap((mealType) => {
+  const meals = mealCodesForDay(data).flatMap((mealType) => {
     const stats = menuStats.filter((row) => row.mealType === mealType);
     return stats.length
       ? [
@@ -646,7 +690,13 @@ function projectAllocationView(
     (batch) => batch.status === "COMPLETED" && !batch.hasSample,
   ).length;
   const revision = createHash("sha256")
-    .update(JSON.stringify({ date, mealType: mealType ?? null, data }))
+    .update(
+      JSON.stringify({
+        date,
+        mealType: mealType ?? null,
+        data: allocationDayForRevision(data),
+      }),
+    )
     .digest("hex");
   const response: AllocationDayResponse = {
     supportsMaterialAllocation:
@@ -829,7 +879,8 @@ function projectAllocationView(
     if (rawDemand) {
       const menu = data.menus.find((m) => menuAcceptsDemand(m, rawDemand));
       const menuDishes =
-        menu?.menuDayDishes.filter((d) => d.mealType === demand.mealType) ?? [];
+        menu?.menuDayDishes.filter((d) => mealCodeOf(d) === demand.mealType) ??
+        [];
       if (menuDishes.length > 0) {
         const counts = menuDishes.map(
           (dish) =>
@@ -866,7 +917,8 @@ function projectAllocationView(
       if (!rawDemand) return false;
       const menu = data.menus.find((m) => menuAcceptsDemand(m, rawDemand));
       const menuDishes =
-        menu?.menuDayDishes.filter((d) => d.mealType === demand.mealType) ?? [];
+        menu?.menuDayDishes.filter((d) => mealCodeOf(d) === demand.mealType) ??
+        [];
       if (!menuDishes.length) return false;
       return menuDishes.some((dish) => {
         const key = `${demand.id}:${dish.dishId}`;
@@ -916,22 +968,18 @@ export function buildGradeAllocationGroups(
 
     const dishMap = new Map<
       string,
-      { dishId: string; dishName: string; mealType: (typeof mealTypes)[number] }
+      { dishId: string; dishName: string; mealType: string }
     >();
     for (const menu of acceptedMenus) {
       for (const mdd of menu.menuDayDishes) {
-        if (!dishMap.has(mdd.dishId)) {
-          const dishRecord = mdd as {
-            dishId: string;
-            mealType: (typeof mealTypes)[number];
-            Dish?: { name: string } | null;
-          };
-          const dishName =
-            dishRecord.Dish?.name || `Món ăn ${mdd.dishId.slice(0, 6)}`;
-          dishMap.set(mdd.dishId, {
+        const mealType = mealCodeOf(mdd);
+        const key = `${mealType}:${mdd.dishId}`;
+        if (!dishMap.has(key)) {
+          const dishName = mdd.Dish?.name || `Món ăn ${mdd.dishId.slice(0, 6)}`;
+          dishMap.set(key, {
             dishId: mdd.dishId,
             dishName,
-            mealType: mdd.mealType,
+            mealType,
           });
         }
       }
@@ -940,15 +988,16 @@ export function buildGradeAllocationGroups(
     const dishes: import("./meal-allocation.response.dto").DishAllocationGroup[] =
       [];
 
-    for (const [dishId, dishInfo] of dishMap) {
+    for (const dishInfo of dishMap.values()) {
+      const { dishId } = dishInfo;
       const relevantDemands = gradeDemands.filter(
-        (d) => d.mealType === dishInfo.mealType,
+        (d) => mealCodeOf(d) === dishInfo.mealType,
       );
       const classRequirements = relevantDemands.map((d) => {
         const requiredPortions = dishRequirement(data, d, dishId);
         const menu = data.menus.find((item) => menuAcceptsDemand(item, d));
         const grouped = menu?.portionGroups.some(
-          (group) => group.mealType === d.mealType,
+          (group) => mealCodeOf(group) === mealCodeOf(d),
         );
         const excludedPortions = grouped
           ? 0
@@ -974,7 +1023,7 @@ export function buildGradeAllocationGroups(
         [];
 
       for (const rawBatch of data.batches) {
-        if (rawBatch.mealType !== dishInfo.mealType) continue;
+        if (mealCodeOf(rawBatch) !== dishInfo.mealType) continue;
         const dishInBatch = rawBatch.dishes.find((d) => d.dishId === dishId);
         if (!dishInBatch) continue;
 
@@ -1206,7 +1255,7 @@ export function prepareChanges(
           if (
             !demand ||
             demand.locked ||
-            demand.mealType !== rawBatch.mealType ||
+            demand.mealType !== mealCodeOf(rawBatch) ||
             !batchAcceptsDemand(data, item.cookingBatchId, demand.id) ||
             seen.has(demand.id)
           )
@@ -1319,12 +1368,8 @@ export function createMealAllocationService(
       const date = dateFormatter.format(now());
       return withReadTransaction(async (tx) => {
         const day = projectAllocationDay(
-          await readAllocationDay(
-            tx,
-            schoolId,
-            new Date(date),
-            query.mealType === "LUNCH" ? query.mealType : undefined,
-          ),
+          // Đọc cả ngày để tìm bữa liền trước có suất theo cấu hình của trường.
+          await readAllocationDay(tx, schoolId, new Date(date)),
           date,
           query.mealType,
         );
@@ -1357,13 +1402,11 @@ export function createMealAllocationService(
         async (tx, actor, schoolId) => {
           const date = dateFormatter.format(now());
           const day = new Date(date);
-          const data = await readAllocationDay(
-            tx,
-            schoolId,
-            day,
-            input.mealType,
-          );
-          const view = projectAllocationDay(data, date, input.mealType);
+          const all = await readAllocationDay(tx, schoolId, day);
+          const data = input.mealType
+            ? allocationDataForMeal(all, input.mealType)
+            : all;
+          const view = projectAllocationDay(all, date, input.mealType);
           if (view.status !== "READY")
             throw new HttpError(409, view.message, view.status);
           if (view.revision !== input.revision)
@@ -1386,7 +1429,7 @@ export function createMealAllocationService(
           if (!changes.length) return view;
           await writeAllocationDay(tx, actor.id, schoolId, day, changes);
           return projectAllocationDay(
-            await readAllocationDay(tx, schoolId, day, input.mealType),
+            await readAllocationDay(tx, schoolId, day),
             date,
             input.mealType,
           );
@@ -1441,10 +1484,12 @@ export function createMealAllocationService(
           if (meal?.status !== "READY")
             throw new HttpError(
               409,
-              meal?.message || view.distribution.message,
+              meal?.message ||
+                view.distribution.message ||
+                "Không có suất ăn cần xác nhận cho bữa này.",
             );
           const ids = data.demands.flatMap((demand) =>
-            demand.mealType === mealType &&
+            mealCodeOf(demand) === mealType &&
             demand.totalPortions > 0 &&
             demand.MealAllocation?.status === "ALLOCATED"
               ? [demand.MealAllocation.id]

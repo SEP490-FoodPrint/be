@@ -1,3 +1,10 @@
+import {
+  mealCodeOf,
+  mealCodeSelect,
+  mealCodeWhere,
+  menuMealCodeWhere,
+  type MenuMealCode,
+} from "../../utils/school-meal-code";
 import { addPortion } from "../../utils/portions";
 import { Prisma } from "../../generated/prisma/client";
 import { convertQuantity } from "../../utils/quantity-conversion";
@@ -18,7 +25,7 @@ export type RoundKey = {
   deliveryDate: Date;
   batchNo: number;
 };
-export type RoundMeal = { menuDayId: string; mealType: "LUNCH" | "AFTERNOON" };
+export type RoundMeal = MenuMealCode;
 
 const activeRequest = { notIn: ["DRAFT", "CANCELLED"] } as const;
 const lotSelect = {
@@ -149,14 +156,13 @@ export const supplyRoundRepository = {
   async batchMenuMeals(tx: Tx, batchIds: string[]): Promise<RoundMeal[]> {
     const rows = await tx.cookingBatchMenuDish.findMany({
       where: { cookingBatchId: { in: batchIds } },
-      select: { menuDayId: true, mealType: true },
+      select: { menuDayId: true, ...mealCodeSelect },
       orderBy: { menuDayId: "asc" },
     });
-    return rows.flatMap((row) =>
-      row.mealType === "LUNCH" || row.mealType === "AFTERNOON"
-        ? [{ menuDayId: row.menuDayId, mealType: row.mealType }]
-        : [],
-    );
+    return rows.map((row) => ({
+      menuDayId: row.menuDayId,
+      mealType: mealCodeOf(row),
+    }));
   },
   confirmBatches(tx: Tx, ids: string[], at: Date) {
     return tx.cookingBatch.updateMany({
@@ -257,7 +263,6 @@ export const supplyRoundRepository = {
   occurrences(tx: Tx, { schoolId, deliveryDate }: RoundKey) {
     return tx.menuDayDish.findMany({
       where: {
-        mealType: { in: ["LUNCH", "AFTERNOON"] },
         MenuDay: {
           menuDate: deliveryDate,
           approvalStatus: "APPROVED",
@@ -274,7 +279,7 @@ export const supplyRoundRepository = {
       select: {
         dishId: true,
         menuDayId: true,
-        mealType: true,
+        ...mealCodeSelect,
         Dish: {
           select: {
             name: true,
@@ -400,7 +405,7 @@ export const supplyRoundRepository = {
   ) {
     return tx.cookingBatch.findMany({
       where: {
-        mealType: meal.mealType,
+        ...mealCodeWhere(meal.mealType),
         menuDayId: { in: meal.menuDayIds },
         dishId,
         status: { notIn: ["COMPLETED", "CANCELLED"] },
@@ -514,7 +519,7 @@ export const supplyRoundRepository = {
         CookingBatch: {
           select: {
             batchCode: true,
-            mealType: true,
+            ...mealCodeSelect,
             sampleStrategy: true,
             dishes: {
               select: {
@@ -531,17 +536,20 @@ export const supplyRoundRepository = {
   },
   seasoningLots(tx: Tx, meal: RoundMeal) {
     return tx.menuMealSeasoningLot.findMany({
-      where: { ...meal, usedAt: null },
+      where: { ...menuMealCodeWhere(meal), usedAt: null },
       orderBy: { id: "asc" },
     });
   },
   seasoningSamples(tx: Tx, occurrences: RoundMeal[]) {
     return tx.menuMealSeasoningLot.findMany({
-      where: { OR: occurrences, sampleQuantity: { gt: 0 } },
+      where: {
+        OR: occurrences.map(menuMealCodeWhere),
+        sampleQuantity: { gt: 0 },
+      },
       select: {
         sampleQuantity: true,
         unit: true,
-        mealType: true,
+        ...mealCodeSelect,
         ingredientLot: { select: lotSelect },
       },
     });
@@ -561,7 +569,7 @@ export const supplyRoundRepository = {
     const [batches, parts] = await Promise.all([
       tx.cookingBatch.findMany({
         where: {
-          ...meal,
+          ...menuMealCodeWhere(meal),
           dishId,
           status: { not: "CANCELLED" },
           BatchGroup: { supplyRoundId },
@@ -573,7 +581,10 @@ export const supplyRoundRepository = {
           supplyRoundId,
           dishId,
           cookingBatchDish: {
-            CookingBatch: { ...meal, status: { not: "CANCELLED" } },
+            CookingBatch: {
+              ...menuMealCodeWhere(meal),
+              status: { not: "CANCELLED" },
+            },
           },
         },
         select: { plannedPortions: true },
@@ -816,7 +827,7 @@ export const roundSampleRepository = {
       where: {
         supplyRoundId: round1Id,
         menuDayId: { in: meal.menuDayIds },
-        mealType: meal.mealType,
+        ...mealCodeWhere(meal.mealType),
         dishId,
         releasedAt: null,
       },
@@ -877,7 +888,7 @@ export const roundSampleRepository = {
         ingredientLotId: true,
         quantityUsed: true,
         unit: true,
-        CookingBatch: { select: { menuDayId: true, mealType: true } },
+        CookingBatch: { select: { menuDayId: true, ...mealCodeSelect } },
         IngredientLot: { select: lotSelect },
       },
     });
@@ -902,7 +913,7 @@ export const roundSampleRepository = {
       where: { supplyRoundId: round1Id },
       select: {
         menuDayId: true,
-        mealType: true,
+        ...mealCodeSelect,
         dishId: true,
         quantity: true,
         unit: true,
@@ -933,7 +944,7 @@ export const roundSampleRepository = {
         );
       rows.push({
         menuDayId: lot.CookingBatch.menuDayId,
-        mealType: lot.CookingBatch.mealType,
+        mealType: mealCodeOf(lot.CookingBatch),
         dishId: lot.dishId,
         ingredientEntryId,
         quantity: Prisma.Decimal.max(0, lot.quantityUsed.sub(fromRound2)),
@@ -945,7 +956,7 @@ export const roundSampleRepository = {
       if (ingredientEntryId)
         rows.push({
           menuDayId: row.menuDayId,
-          mealType: row.mealType,
+          mealType: mealCodeOf(row),
           dishId: row.dishId,
           ingredientEntryId,
           quantity: row.quantity,
@@ -956,15 +967,9 @@ export const roundSampleRepository = {
   },
   createLeftovers(
     tx: Tx,
-    rows: {
-      supplyRoundId: string;
-      menuDayId: string;
-      mealType: "LUNCH" | "AFTERNOON";
-      dishId: string;
-      ingredientLotId: string;
-      quantity: Prisma.Decimal;
-      unit: string;
-    }[],
+    rows: (Prisma.SupplyRoundLeftoverCreateManyInput & {
+      schoolMealId: string;
+    })[],
   ) {
     return rows.length
       ? tx.supplyRoundLeftover.createMany({ data: rows })
@@ -992,7 +997,7 @@ export const roundSampleRepository = {
       select: {
         quantity: true,
         unit: true,
-        mealType: true,
+        ...mealCodeSelect,
         releasedAt: true,
         dish: { select: { name: true } },
         ingredientLot: {
@@ -1076,7 +1081,7 @@ export const roundSampleRepository = {
   /** Còn lớp đăng ký suất ăn chưa chốt điểm danh bữa trưa của ngày. */
   /** Điểm danh của ngày theo từng bữa có thực đơn đã duyệt cho khối của lớp. */
   async attendanceByMeal(tx: Tx, schoolId: string, deliveryDate: Date) {
-    const [classes, menus] = await Promise.all([
+    const [classes, menus, schoolMeals] = await Promise.all([
       tx.class.findMany({
         where: {
           schoolId,
@@ -1091,9 +1096,8 @@ export const roundSampleRepository = {
             where: {
               mealDate: deliveryDate,
               status: "FINALIZED",
-              mealType: { in: ["LUNCH", "AFTERNOON"] },
             },
-            select: { mealType: true, totalPortions: true },
+            select: { ...mealCodeSelect, totalPortions: true },
           },
         },
       }),
@@ -1108,12 +1112,16 @@ export const roundSampleRepository = {
           grades: { select: { gradeId: true } },
           menuDays: {
             where: { menuDate: deliveryDate },
-            select: { menuDayDishes: { select: { mealType: true } } },
+            select: { menuDayDishes: { select: mealCodeSelect } },
           },
         },
       }),
+      tx.schoolMeal.findMany({
+        where: { schoolId },
+        select: { code: true, sortOrder: true },
+      }),
     ]);
-    return summarizeAttendance(classes, menus);
+    return summarizeAttendance(classes, menus, schoolMeals);
   },
   async attendancePending(tx: Tx, schoolId: string, deliveryDate: Date) {
     return (

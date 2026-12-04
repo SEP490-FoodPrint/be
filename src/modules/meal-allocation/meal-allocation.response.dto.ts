@@ -1,10 +1,12 @@
-type MealType = "LUNCH" | "AFTERNOON";
 export interface MealDistributionStatus {
-  mealType: MealType;
+  mealType: string;
+  mealName: string | null;
   status: "PENDING" | "READY" | "DISTRIBUTED";
   distributedAt: string | null;
   message: string;
   blockedByLunch?: boolean;
+  blockedByMealCode?: string;
+  blockedByMealName?: string;
   hasUnappliedDrafts?: boolean;
   /** Set once any meal of the day is distributed: lock state of this meal (specs/sealed-record-lock). */
   seal?: import("../blockchain-proof/blockchain-proof.response.dto").SealViewDTO;
@@ -58,7 +60,7 @@ export interface DishBatchSlot {
 export interface DishAllocationGroup {
   dishId: string;
   dishName: string;
-  mealType: MealType;
+  mealType: string;
   totalRequiredPortions: number;
   classRequirements?: {
     demandId: string;
@@ -94,13 +96,13 @@ export interface AllocationDayResponse {
   materialPlan?: import("./material-allocation.response.dto").PublicMaterialPlanDTO;
   materialPlanError?: string;
   supportsMaterialAllocation?: boolean;
-  mealType: MealType | null;
+  mealType: string | null;
   date: string;
   status: Status;
   message: string;
   action: "RETRY" | "COOKING" | "SAMPLES" | null;
   totals: Totals;
-  meals: (Totals & { mealType: MealType })[];
+  meals: (Totals & { mealType: string })[];
   mealDistribution: MealDistributionStatus[];
   missingSampleBatches: number;
   revision: string;
@@ -108,12 +110,12 @@ export interface AllocationDayResponse {
     status: "PENDING" | "READY" | "DISTRIBUTED";
     canConfirmDistribution: boolean;
     message: string;
-    meals: { mealType: MealType; allocatedPortions: number }[];
+    meals: { mealType: string; allocatedPortions: number }[];
     demands: {
       id: string;
       classId: string;
       className: string;
-      mealType: MealType;
+      mealType: string;
       requiredPortions: number;
       allocatedPortions: number;
       allocationStatus:
@@ -133,7 +135,7 @@ export interface AllocationDayResponse {
     id: string;
     batchCode?: string;
     batchNumber?: number | null;
-    mealType: MealType;
+    mealType: string;
     plannedPortions: number | null;
     note: string | null;
     /** Trạng thái mới (Chờ duyệt, Đã duyệt Đợt 1/2, Đã hủy) chỉ phát sinh từ lập mẻ theo đợt giao. */
@@ -155,7 +157,7 @@ export interface AllocationDayResponse {
   demands: {
     id: string;
     name: string;
-    mealType: MealType;
+    mealType: string;
     totalPortions: number;
     locked: boolean;
   }[];

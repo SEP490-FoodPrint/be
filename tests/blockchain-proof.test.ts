@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { id as keccakId } from "ethers";
-import { Prisma } from "../src/generated/prisma/client";
+import { Prisma, type PrismaClient } from "../src/generated/prisma/client";
 import {
   buildCookingCompletedPayload,
   buildDeliveryInspectedPayload,
+  buildMealDistributedPayload,
   buildSampleDisposedPayload,
   buildSampleStoredPayload,
   changedFields,
@@ -13,6 +14,7 @@ import {
   hashPayload,
   integer,
   type DeliveryInspectedInput,
+  type MealDistributedInput,
 } from "../src/modules/blockchain-proof/blockchain-proof.payload";
 import {
   ANCHOR_MAX_ATTEMPTS,
@@ -28,12 +30,19 @@ import {
 } from "../src/modules/blockchain-proof/blockchain-proof.service";
 import {
   emptyNames,
+  mealNameKey,
   type LotUsage,
+  type NameIds,
 } from "../src/modules/blockchain-proof/blockchain-proof.lookup";
 import {
+  createBlockchainProofRepository,
   mealStatus,
   type VersionRow,
 } from "../src/modules/blockchain-proof/blockchain-proof.repository";
+import {
+  validateGradeChainQuery,
+  validatePublicGradeChainQuery,
+} from "../src/modules/blockchain-proof/blockchain-proof.validation";
 import { createRetainedSampleService } from "../src/modules/retained-sample/retained-sample.service";
 import {
   SEALED_CODE,
@@ -171,6 +180,7 @@ void test("cooking, stored and disposed payloads keep their reference hashes and
     batchCode: "B-1",
     batchGroupId: B,
     menuDayId: C,
+    schoolMeal: { code: "LUNCH" },
     mealType: "LUNCH",
     cookingModeApplied: "COMBINE_LOTS",
     plannedPortions: 120,
@@ -302,6 +312,7 @@ function proofHarness(
     batchGroupId: A,
     menuDayId: C,
     mealType: "LUNCH",
+    schoolMeal: { code: "LUNCH" },
     cookingModeApplied: "COMBINE_LOTS",
     plannedPortions: 10,
     completedAt: at,
@@ -317,13 +328,18 @@ function proofHarness(
       },
     ],
   };
-  const distribution = [
+  const distribution: MealDistributedInput["allocations"] = [
     {
       id: A,
       dailyMealPortionId: C,
       distributedAt: at,
       distributedByUserId: B,
-      DailyMealPortion: { classId: A, mealType: "LUNCH", totalPortions: 8 },
+      DailyMealPortion: {
+        classId: A,
+        schoolMeal: { code: "LUNCH" },
+        mealType: "LUNCH",
+        totalPortions: 8,
+      },
       mealAllocationBatches: [
         { cookingBatchId: B, dishId: A, allocatedPortions: 8 },
       ],
@@ -341,6 +357,7 @@ function proofHarness(
       gradeId: A,
       gradeName: "Khối 3",
       mealType: "LUNCH",
+      mealName: null,
       portions: 8,
       status: "DISTRIBUTED",
       distributedAt: null,
@@ -429,6 +446,7 @@ function proofHarness(
     }
   };
   const usage: LotUsage[] = [];
+  const mealNames = new Map<string, string>();
   const find = (id: string) => versions.find((v) => v.id === id) ?? null;
   const repository = {
     readDelivery: () => Promise.resolve(deliveryRow),
@@ -512,13 +530,30 @@ function proofHarness(
         return Promise.resolve({
           row: byTransaction,
           matchedBy: "TRANSACTION_HASH" as const,
+          cookingSchoolId: byTransaction.kind === "cooking-batches" ? B : null,
         });
       const byRecord = versions.find((v) => proofRecordId(v.id) === hash);
       return Promise.resolve(
-        byRecord ? { row: byRecord, matchedBy: "RECORD_ID" as const } : null,
+        byRecord
+          ? {
+              row: byRecord,
+              matchedBy: "RECORD_ID" as const,
+              cookingSchoolId: byRecord.kind === "cooking-batches" ? B : null,
+            }
+          : null,
       );
     },
-    lookupNames: () => Promise.resolve(emptyNames()),
+    lookupNames: (_db: unknown, ids: NameIds) => {
+      const names = emptyNames();
+      for (const [schoolId, codes] of ids.meals) {
+        for (const code of codes) {
+          const key = mealNameKey(schoolId, code);
+          const name = mealNames.get(key);
+          if (name) names.meals.set(key, name);
+        }
+      }
+      return Promise.resolve(names);
+    },
     lotUsage: () => Promise.resolve(usage),
     relatedProofs: (_db: unknown, _refs: unknown, selfId: string) =>
       Promise.resolve(versions.filter((v) => v.id !== selfId)),
@@ -628,6 +663,7 @@ function proofHarness(
     txStates,
     sampleRow,
     usage,
+    mealNames,
     deliveryRow,
     distribution,
   };
@@ -1054,6 +1090,7 @@ function sampleTx(existing: boolean, disposed: boolean) {
     CookingBatch: {
       batchCode: "B-1",
       mealType: "LUNCH",
+      schoolMeal: { code: "LUNCH", name: "Bữa trưa" },
       BatchGroup: { id: A, batchCode: "G-1" },
     },
     CookingBatchDish: { plannedPortions: 10, Dish: { name: "Cơm" } },
@@ -1329,6 +1366,68 @@ void test("meal distribution is one proof per school-day, linked to its cooking 
   assert.equal(await disabled.service.prepareDeliveryDeclared(tx, A, C), null);
 });
 
+void test("TC19-7: a backfilled school meal preserves the cooking and distribution payload bytes", () => {
+  const batch = {
+    id: B,
+    batchCode: "B-1",
+    batchGroupId: A,
+    menuDayId: C,
+    schoolMeal: { code: "LUNCH" },
+    mealType: "LUNCH",
+    cookingModeApplied: "COMBINE_LOTS",
+    plannedPortions: 10,
+    completedAt: at,
+    completedByUserId: B,
+    dishes: [{ dishId: A, plannedPortions: 10 }],
+    lots: [],
+  };
+  const schoolMeal = { code: "LUNCH", name: "Bữa trưa mới" };
+  const legacyCooking = buildCookingCompletedPayload(batch);
+  const backfilledCooking = buildCookingCompletedPayload({
+    ...batch,
+    schoolMeal,
+  });
+  assert.equal(
+    JSON.stringify(backfilledCooking),
+    JSON.stringify(legacyCooking),
+  );
+  assert.equal(hashPayload(backfilledCooking), hashPayload(legacyCooking));
+  assert.equal(
+    buildCookingCompletedPayload({
+      ...batch,
+      mealType: null,
+      schoolMeal: { code: "MEAL_3" },
+    }).mealType,
+    "MEAL_3",
+  );
+
+  const [allocation] = proofHarness().distribution;
+  const distribution = {
+    schoolId: C,
+    date: "2026-11-15",
+    allocations: [allocation],
+    cookingCompletedHash: () => hashPayload(legacyCooking),
+  };
+  const legacyDistribution = buildMealDistributedPayload(distribution);
+  const backfilledDistribution = buildMealDistributedPayload({
+    ...distribution,
+    allocations: [
+      {
+        ...allocation,
+        DailyMealPortion: { ...allocation.DailyMealPortion, schoolMeal },
+      },
+    ],
+  });
+  assert.equal(
+    JSON.stringify(backfilledDistribution),
+    JSON.stringify(legacyDistribution),
+  );
+  assert.equal(
+    hashPayload(backfilledDistribution),
+    hashPayload(legacyDistribution),
+  );
+});
+
 void test("TCC-7: each confirmed meal seals a new version of the school-day distribution", async () => {
   const h = proofHarness();
   const D = "44444444-4444-4444-8444-444444444444";
@@ -1345,7 +1444,12 @@ void test("TCC-7: each confirmed meal seals a new version of the school-day dist
     dailyMealPortionId: D,
     distributedAt: at,
     distributedByUserId: B,
-    DailyMealPortion: { classId: A, mealType: "AFTERNOON", totalPortions: 5 },
+    DailyMealPortion: {
+      classId: A,
+      schoolMeal: { code: "AFTERNOON" },
+      mealType: "AFTERNOON",
+      totalPortions: 5,
+    },
     mealAllocationBatches: [
       { cookingBatchId: B, dishId: A, allocatedPortions: 5 },
     ],
@@ -1369,15 +1473,189 @@ void test("TCC-7: each confirmed meal seals a new version of the school-day dist
   assert.deepEqual(meals(v2).sort(), ["AFTERNOON", "LUNCH"]);
   assert.equal((v2.snapshot as { totalPortions: number }).totalPortions, 13);
 
+  // TC19-8: a third meal has a relation and no legacy enum value.
+  const E = "55555555-5555-4555-8555-555555555555";
+  h.distribution.push({
+    id: E,
+    dailyMealPortionId: E,
+    distributedAt: at,
+    distributedByUserId: B,
+    DailyMealPortion: {
+      classId: A,
+      mealType: null,
+      schoolMeal: { code: "MEAL_3" },
+      totalPortions: 4,
+    },
+    mealAllocationBatches: [
+      { cookingBatchId: B, dishId: A, allocatedPortions: 4 },
+    ],
+  });
+  const third = await h.service.prepareMealDistributed(tx, C, date, B);
+  assert.ok(third);
+  assert.equal(await h.service.prepareMealDistributed(tx, C, date, B), null);
+  const v3 = h.versions.find((v) => v.id === third.id)!;
+  assert.equal(v3.version, 3);
+  assert.equal(v3.previousVersionId, v2.id);
+  assert.equal(v3.payloadVersion, v2.payloadVersion);
+  assert.deepEqual(meals(v3).sort(), ["AFTERNOON", "LUNCH", "MEAL_3"]);
+
   // The older version still verifies after the later meal was added.
   await h.service.anchorVersion(lunch);
   await h.service.anchorVersion(afternoon);
-  for (const ref of [lunch, afternoon]) {
+  await h.service.anchorVersion(third);
+  for (const ref of [lunch, afternoon, third]) {
     const check = await h.service.verify(
       { kind: "meal-distributions", versionId: ref.id },
       verifier,
     );
     assert.equal(check.verificationStatus, "VERIFIED", ref.id);
+  }
+});
+
+void test("TC19-8 / TC19-42: grade meals preserve codes and resolve display names", async () => {
+  const repository = createBlockchainProofRepository();
+  const base = {
+    id: A,
+    status: "DISTRIBUTED",
+    distributedAt: at,
+    mealAllocationBatches: [],
+  };
+  const portion = {
+    mealDate: at,
+    totalPortions: 8,
+    Class: {
+      schoolId: C,
+      name: "3A",
+      gradeId: B,
+      grade: { name: "Khối 3" },
+      School: { name: "Trường A" },
+    },
+  };
+  const third = {
+    ...base,
+    DailyMealPortion: {
+      ...portion,
+      mealType: null,
+      schoolMeal: { code: "MEAL_3" },
+    },
+  };
+  const catalog = [
+    { schoolId: C, code: "MEAL_3", name: "Bữa phụ sáng", deletedAt: null },
+    { schoolId: C, code: "LUNCH", name: "Bữa trưa cũ", deletedAt: at },
+    { schoolId: A, code: "MEAL_3", name: "Bữa khác trường", deletedAt: null },
+  ];
+  const mealQueries: Prisma.SchoolMealFindManyArgs[] = [];
+  const queries: Prisma.MealAllocationFindManyArgs[] = [];
+  const db = {
+    mealAllocation: {
+      findMany: (query: Prisma.MealAllocationFindManyArgs) => {
+        queries.push(query);
+        return Promise.resolve(
+          queries.length === 1
+            ? [
+                third,
+                {
+                  ...base,
+                  DailyMealPortion: {
+                    ...portion,
+                    mealType: "LUNCH",
+                    schoolMeal: { code: "LUNCH" },
+                  },
+                },
+              ]
+            : [
+                {
+                  ...third,
+                  DailyMealPortion: {
+                    ...portion,
+                    schoolMeal: (
+                      query.where?.DailyMealPortion as {
+                        schoolMeal: { code: string };
+                      }
+                    ).schoolMeal,
+                  },
+                },
+              ],
+        );
+      },
+    },
+    schoolMeal: {
+      findMany: (query: Prisma.SchoolMealFindManyArgs) => {
+        mealQueries.push(query);
+        assert.equal(query.where?.deletedAt, undefined);
+        return Promise.resolve(
+          catalog.filter((row) =>
+            query.where?.OR?.some(
+              (filter) =>
+                filter.schoolId === row.schoolId &&
+                (filter.code as { in: string[] }).in.includes(row.code),
+            ),
+          ),
+        );
+      },
+    },
+    blockchainProof: { findMany: () => Promise.resolve([]) },
+  } as unknown as PrismaClient;
+  const service = createBlockchainProofService({
+    connect: () => Promise.resolve(db),
+    repository,
+    enabled: () => false,
+  });
+  const principal = { ...verifier, schoolId: C };
+  const date = "2026-11-15";
+  const groups = await service.gradeMeals({ date }, principal);
+  assert.equal(mealQueries.length, 1);
+  assert.deepEqual(
+    groups.map(({ key, mealType, mealName }) => [key, mealType, mealName]),
+    [
+      [`${B}:LUNCH`, "LUNCH", "Bữa trưa cũ"],
+      [`${B}:MEAL_3`, "MEAL_3", "Bữa phụ sáng"],
+    ],
+  );
+  const gradeChain = (mealType: string) =>
+    service.gradeChain(
+      { gradeId: B },
+      { date, mealType, verify: false },
+      principal,
+    );
+  const thirdChain = await gradeChain("MEAL_3");
+  assert.equal(thirdChain.meal.mealType, "MEAL_3");
+  assert.equal(thirdChain.meal.mealName, "Bữa phụ sáng");
+  const scope = {
+    mealDate: new Date(`${date}T00:00:00.000Z`),
+    Class: { gradeId: B, schoolId: C },
+  };
+  assert.deepEqual(queries[1].where?.DailyMealPortion, {
+    ...scope,
+    schoolMeal: { code: "MEAL_3" },
+  });
+  for (const [mealType, mealName] of [
+    ["LUNCH", "Bữa trưa cũ"],
+    ["AFTERNOON", null],
+  ] as const) {
+    const chain = await gradeChain(mealType);
+    assert.equal(chain.meal.mealName, mealName);
+    assert.deepEqual(queries.at(-1)?.where?.DailyMealPortion, {
+      ...scope,
+      schoolMeal: { code: mealType },
+    });
+  }
+});
+
+void test("TC19-9: both grade chain queries validate school meal codes", () => {
+  const date = "2026-11-15";
+  for (const validate of [
+    validateGradeChainQuery,
+    validatePublicGradeChainQuery,
+  ]) {
+    for (const mealType of ["MEAL_3", "LUNCH", "A".repeat(40)])
+      assert.equal(validate({ date, mealType }).mealType, mealType);
+    for (const mealType of ["meal_3", "", "A".repeat(41)]) {
+      assert.throws(() => validate({ date, mealType }), {
+        statusCode: 400,
+        fields: [{ field: "mealType", message: "Mã bữa ăn không hợp lệ" }],
+      });
+    }
   }
 });
 
@@ -1499,6 +1777,7 @@ void test("chain API lists a meal's proofs in scope and flags a broken link", as
       gradeId: A,
       gradeName: "Khối 3",
       mealType: "LUNCH",
+      mealName: null,
       portions: 30,
       status: "DISTRIBUTED",
       distributedAt: null,
@@ -1858,6 +2137,7 @@ void test("lookup answers 404 for an unknown hash and 403 without traceability a
 
 void test("lookup links a cooking batch up to its delivery inspection", async () => {
   const h = proofHarness();
+  h.mealNames.set(mealNameKey(B, "LUNCH"), "Bữa chính của trường");
   const inspected = (await h.service.prepareDeliveryInspected(tx, A, B))!;
   const cooking = (await h.service.prepareCookingCompleted(tx, B, B))!;
   await h.service.anchorVersion(inspected);
@@ -1867,6 +2147,7 @@ void test("lookup links a cooking batch up to its delivery inspection", async ()
     { hash: batch.transactionHash! },
     verifier,
   );
+  assert.equal(result.summary.subtitle, "Bữa chính của trường");
   const upstream = result.related.filter((r) => r.relation === "UPSTREAM");
   assert.deepEqual(
     upstream.map((r) => r.kind),
@@ -1895,11 +2176,13 @@ void test("lookup of a delivery shows which items were used, and where", async (
 
   h.usage.push({
     ingredientLotId: C,
+    schoolId: C,
     dish: "Canh bí",
     batchCode: "B-9",
     mealType: "LUNCH",
     date: "2026-11-18",
   });
+  h.mealNames.set(mealNameKey(C, "LUNCH"), "Bữa trưa");
   const used = await h.service.lookup({ hash: sent }, verifier);
   assert.match(
     used.summary.overview ?? "",

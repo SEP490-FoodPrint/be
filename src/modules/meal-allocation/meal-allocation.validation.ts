@@ -4,7 +4,9 @@ import {
   requestUuidSchema,
 } from "../../utils/request-validation";
 
-const mealTypeSchema = z.enum(["LUNCH", "AFTERNOON"]);
+const mealTypeSchema = z
+  .string()
+  .regex(/^[A-Z][A-Z0-9_]{1,39}$/, "Mã bữa ăn không hợp lệ");
 export const allocationQuerySchema = z.strictObject({
   mealType: mealTypeSchema.optional(),
 });

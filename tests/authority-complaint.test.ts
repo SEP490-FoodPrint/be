@@ -130,7 +130,12 @@ function sourceRow(
   };
 }
 
-function detailRow() {
+function detailRow(
+  schoolMeal: { code: string; name?: string } = {
+    code: "LUNCH",
+    name: "Bữa trưa",
+  },
+) {
   return {
     id: createdId,
     code: "FP-AC-00042",
@@ -156,6 +161,7 @@ function detailRow() {
           id: "p1",
           mealDate: new Date("2026-11-20T00:00:00.000Z"),
           mealType: "LUNCH",
+          schoolMeal: { ...schoolMeal, name: schoolMeal.name ?? "Bữa sáng" },
           Class: { id: "c1", name: "1A" },
         },
         Complaint: {
@@ -179,6 +185,7 @@ function escalateHarness(options: {
   locationId?: string | null;
   unit?: { id: string } | null;
   transitionOk?: boolean;
+  schoolMeal?: { code: string };
 }) {
   const calls: string[] = [];
   const transitions: TransitionInput[] = [];
@@ -215,7 +222,7 @@ function escalateHarness(options: {
     },
     findOne: (_tx, _scope, id) => {
       calls.push(`read:${id}`);
-      return Promise.resolve(detailRow() as never);
+      return Promise.resolve(detailRow(options.schoolMeal) as never);
     },
   };
   const tickets: ComplaintTicketRepository = {
@@ -416,6 +423,13 @@ void test("escalate: khóa C03, đóng ESCALATED, ghi chú lý do, cấp FP-AC v
   assert.equal(detail.displayStatus, "IN_PROGRESS");
   assert.equal(detail.escalatedFrom.code, "FP-MC-48213");
   assert.equal(detail.recipientUnit.id, unitId);
+});
+
+void test("TC19-28 chi tiết khiếu nại ATTP trả mã bữa của suất nguồn", async () => {
+  const { service } = escalateHarness({ schoolMeal: { code: "MEAL_3" } });
+  const detail = await service.escalate({ mealComplaintId }, parent);
+  assert.equal(detail.escalatedFrom.meal.mealType, "MEAL_3");
+  assert.equal(detail.escalatedFrom.meal.mealName, "Bữa sáng");
 });
 
 void test("escalate: từ chối khi không phải C03 của mình, sai trạng thái/hạn, đã chuyển, thiếu địa bàn hoặc đơn vị", async () => {

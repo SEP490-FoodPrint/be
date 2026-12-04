@@ -3,14 +3,13 @@ import { HttpError } from "../../utils/http-error";
 import type { readValidatedMaterialData } from "./material-allocation.service";
 import type { MaterialPlanResponseDTO } from "./material-allocation.response.dto";
 
-type MealType = "LUNCH" | "AFTERNOON";
-const parameters = (mealType: MealType) => ({ mealType, priorityClassIds: [] });
+const parameters = (mealType: string) => ({ mealType, priorityClassIds: [] });
 
 /** Chạy GLPK trong worker thread để không chặn luồng HTTP. */
 export function solveInWorker(
   data: Awaited<ReturnType<typeof readValidatedMaterialData>>,
   date: string,
-  mealType: MealType,
+  mealType: string,
 ) {
   return new Promise<MaterialPlanResponseDTO>((resolve, reject) => {
     const worker = new Worker(

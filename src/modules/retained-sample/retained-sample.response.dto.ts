@@ -23,7 +23,8 @@ export interface RetainedSampleResponseDTO {
   CookingBatch: {
     batchCode: string;
     BatchGroup: { id: string; batchCode: string };
-    mealType: "LUNCH" | "AFTERNOON";
+    mealType: string;
+    mealName: string | null;
     plannedPortions: number | null;
     Dish: { name: string };
   };

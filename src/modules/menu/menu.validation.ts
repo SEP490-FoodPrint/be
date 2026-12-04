@@ -21,9 +21,9 @@ const calendarDateSchema = z
     { error: "Ngày không hợp lệ" },
   )
   .transform((value) => new Date(value + "T00:00:00.000Z"));
-const mealTypeSchema = z.enum(["LUNCH", "AFTERNOON"], {
-  error: "Ca ăn không hợp lệ",
-});
+const mealTypeSchema = z
+  .string({ error: "Mã bữa ăn không hợp lệ" })
+  .regex(/^[A-Z][A-Z0-9_]{1,39}$/, "Mã bữa ăn không hợp lệ");
 const quantitySchema = z
   .union(
     [

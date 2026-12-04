@@ -155,6 +155,7 @@ const row = (overrides: Record<string, unknown> = {}) => ({
       id: "p1",
       mealDate: new Date("2026-11-19T00:00:00Z"),
       mealType: "LUNCH",
+      schoolMeal: { code: "LUNCH" },
       Class: { id: "k1", name: "5A", academicYear: "2026-2027" },
       MealAllocation: null,
     },
@@ -274,6 +275,7 @@ void test("RESOLVED: người gửi có 48h để Hài lòng / Yêu cầu xử l
 // ---------------------------------------------------------------------------
 const LUNCH_ID = "10000000-0000-4000-8000-000000000021";
 const AFTERNOON_ID = "10000000-0000-4000-8000-000000000022";
+const EXTRA_MEAL_ID = "10000000-0000-4000-8000-000000000023";
 const CREATED_ID = "10000000-0000-4000-8000-000000000030";
 const COMPLAINTS_PATH = "/api/meal-complaints";
 
@@ -339,6 +341,7 @@ function createFixture(
     lunchStatus?: string;
     classes?: unknown[];
     schoolStatus?: string;
+    extraMeal?: { code: string; name: string; sortOrder: number };
   } = {},
 ) {
   const actor = options.actor ?? principal();
@@ -363,17 +366,36 @@ function createFixture(
     {
       id: "k1",
       name: "5A",
+      School: {
+        schoolMeals: [
+          { code: "LUNCH", name: "Bữa trưa", sortOrder: 10 },
+          { code: "AFTERNOON", name: "Bữa xế", sortOrder: 30 },
+          ...(options.extraMeal ? [options.extraMeal] : []),
+        ],
+      },
       dailyMealPortions: [
         {
           id: LUNCH_ID,
           mealType: "LUNCH",
+          schoolMeal: { code: "LUNCH" },
           MealAllocation: { status: options.lunchStatus ?? "DISTRIBUTED" },
         },
         {
           id: AFTERNOON_ID,
           mealType: "AFTERNOON",
+          schoolMeal: { code: "AFTERNOON" },
           MealAllocation: { status: "FINALIZED" },
         },
+        ...(options.extraMeal
+          ? [
+              {
+                id: EXTRA_MEAL_ID,
+                mealType: "LUNCH",
+                schoolMeal: { code: options.extraMeal.code },
+                MealAllocation: { status: "DISTRIBUTED" },
+              },
+            ]
+          : []),
       ],
     },
   ];
@@ -418,6 +440,10 @@ function createFixture(
               id: data.dailyMealPortionId,
               mealDate: new Date("2026-11-20T00:00:00Z"),
               mealType,
+              schoolMeal:
+                data.dailyMealPortionId === EXTRA_MEAL_ID
+                  ? { code: options.extraMeal?.code }
+                  : { code: mealType },
               Class: { id: "k1", name: "5A", academicYear: "2026-2027" },
               MealAllocation: {
                 id: "a1",
@@ -493,6 +519,7 @@ function createFixture(
   );
   return {
     actor,
+    service,
     created,
     history,
     emails,
@@ -560,6 +587,31 @@ const businessResponse = (statusCode: number, message: string) => ({
   success: false,
   statusCode,
   message,
+});
+
+void test("TC19-28 lựa chọn và khiếu nại theo mã bữa của suất nguồn", async (context) => {
+  const fixture = createFixture({
+    extraMeal: { code: "MEAL_3", name: "Bữa sáng", sortOrder: 20 },
+  });
+  const [klass] = (await fixture.service.mealOptions(fixture.actor)).classes;
+  assert.deepEqual(
+    klass.meals.map(({ mealType, mealName }) => [mealType, mealName]),
+    [
+      ["LUNCH", "Bữa trưa"],
+      ["MEAL_3", "Bữa sáng"],
+      ["AFTERNOON", "Bữa xế"],
+    ],
+  );
+  assert.equal(klass.lunch?.dailyMealPortionId, LUNCH_ID);
+  assert.equal(klass.afternoon?.dailyMealPortionId, AFTERNOON_ID);
+  assert.equal(klass.meals[1].dailyMealPortionId, EXTRA_MEAL_ID);
+  const response = await fixture.post(
+    context,
+    complaintBody({ dailyMealPortionId: EXTRA_MEAL_ID }),
+  );
+  assert.equal(response.status, 201);
+  assert.equal(fixture.created[0]?.dailyMealPortionId, EXTRA_MEAL_ID);
+  assert.equal(response.body.data?.meal.mealType, "MEAL_3");
 });
 
 void test("UTCID01 [N] create: GVCN gửi MEAL_QUALITY cho suất trưa đã giao → 201, tạo khiếu nại FP-MC, ghi lịch sử, gửi email", async (context) => {

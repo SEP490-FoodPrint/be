@@ -36,6 +36,14 @@ import {
 import { currentAcademicYear } from "../class/academic-year";
 import { expandMenuHolidays } from "../../utils/menu-week";
 import {
+  mealCodeOf,
+  mealCodeSelect,
+  mealCodeWhere,
+  menuMealCodeWhere,
+  schoolMealForWrite,
+  type MealCodeSource,
+} from "../../utils/school-meal-code";
+import {
   mealAttendanceRepository,
   type MealAttendanceRepository,
 } from "./meal-attendance.repository";
@@ -45,7 +53,7 @@ const select = {
   classId: true,
   confirmedByUserId: true,
   mealDate: true,
-  mealType: true,
+  ...mealCodeSelect,
   totalPortions: true,
   status: true,
   finalizedAt: true,
@@ -71,6 +79,13 @@ const readFromDatabase: ListReader = async (args) => {
   return prisma.dailyMealPortion.findMany(args);
 };
 
+function toMealResponse<T extends MealCodeSource>({ schoolMeal, ...row }: T) {
+  return {
+    ...row,
+    mealType: mealCodeOf({ schoolMeal }),
+  };
+}
+
 /**
  * Sau khi GVCN chốt sĩ số: nếu thực đơn của bữa đã duyệt và có nhóm suất, tự ghi phần chia nhóm
  * (suất dị ứng GVCN khai lúc điểm danh -> nhóm suất riêng; còn lại -> nhóm thường) để bếp chế biến được.
@@ -87,7 +102,7 @@ export async function autoSplitPortionGroups(
     select: {
       classId: true,
       mealDate: true,
-      mealType: true,
+      ...mealCodeSelect,
       totalPortions: true,
       status: true,
       _count: { select: { portionGroups: true } },
@@ -125,7 +140,7 @@ export async function autoSplitPortionGroups(
   if (!day) return;
   const groups = await assertPortionGroupSafety(
     tx,
-    { menuDayId: day.id, mealType: demand.mealType },
+    { menuDayId: day.id, mealType: mealCodeOf(demand) },
     schoolId,
   );
   if (!groups.length) return;
@@ -173,8 +188,9 @@ export function createMealAttendanceService(
       schoolId: string;
       classId: string;
       date: Date;
-      mealType: "LUNCH" | "AFTERNOON";
+      mealType: string;
     },
+    mealName: string,
   ) {
     const iso = key.date.toISOString().slice(0, 10);
     const today = vietnamToday();
@@ -201,8 +217,20 @@ export function createMealAttendanceService(
     if (!(await repository.findClassMenuDay(db, key)))
       throw new HttpError(
         422,
-        `Hôm nay chưa có thực đơn ${key.mealType === "LUNCH" ? "bữa trưa" : "bữa xế"} cho khối của lớp`,
+        `Hôm nay chưa có thực đơn ${mealName} cho khối của lớp`,
       );
+  }
+
+  async function resolveMealForWrite(
+    tx: Prisma.TransactionClient,
+    schoolId: string,
+    code: string,
+  ) {
+    const meal = await repository.findSchoolMeal(tx, schoolId, code);
+    return {
+      fields: schoolMealForWrite(code, meal?.id),
+      name: meal!.name,
+    };
   }
 
   async function assignedClass(
@@ -235,7 +263,11 @@ export function createMealAttendanceService(
       throw new HttpError(403, "Cần phạm vi trường");
     const demand = await db.dailyMealPortion.findFirst({
       where: { id, Class: { schoolId: principal.schoolId } },
-      include: { portionGroups: true, dailyAllergyPortions: true },
+      include: {
+        schoolMeal: mealCodeSelect.schoolMeal,
+        portionGroups: true,
+        dailyAllergyPortions: true,
+      },
     });
     if (!demand) throw new HttpError(404, "Không tìm thấy suất ăn của lớp");
     if (principal.role === "HOMEROOM_TEACHER") {
@@ -365,7 +397,10 @@ export function createMealAttendanceService(
         mealDate: query.date,
         mealType: query.mealType,
       });
-      return { class: assigned, submission };
+      return {
+        class: assigned,
+        submission: submission && toMealResponse(submission),
+      };
     },
 
     async saveDraft(input: DailyMealPortionInput, principal: AuthPrincipal) {
@@ -373,19 +408,24 @@ export function createMealAttendanceService(
         await connect(),
         principal,
         "daily_meal_portion.update",
-        async (tx, actor) => {
+        async (tx, actor, schoolId) => {
           const assigned = await assignedClass(tx, actor, input.date);
           if (input.totalPortions > assigned.registeredMealPortions)
             throw new HttpError(
               422,
               `Tối đa ${assigned.registeredMealPortions} suất, đang nhập ${input.totalPortions}.`,
             );
-          await assertDeclarableDay(tx, {
-            schoolId: actor.schoolId!,
-            classId: assigned.id,
-            date: input.date,
-            mealType: input.mealType,
-          });
+          const meal = await resolveMealForWrite(tx, schoolId, input.mealType);
+          await assertDeclarableDay(
+            tx,
+            {
+              schoolId,
+              classId: assigned.id,
+              date: input.date,
+              mealType: input.mealType,
+            },
+            meal.name,
+          );
           // Nhóm dị ứng hiện tại của lớp: groupNo -> số học sinh + các nguyên liệu
           const masterGroups = new Map<
             number,
@@ -440,8 +480,8 @@ export function createMealAttendanceService(
           };
           const demand = await repository.saveDraft(
             tx,
-            existing?.id ?? null,
-            key,
+            { classId: key.classId, mealDate: key.mealDate },
+            meal.fields,
             data,
           );
           // Lưu bản chụp từng nhóm: mỗi nguyên liệu của nhóm một dòng, cùng số suất của nhóm
@@ -459,7 +499,9 @@ export function createMealAttendanceService(
                 })),
             ),
           );
-          return repository.getSubmissionById(tx, demand.id);
+          return toMealResponse(
+            await repository.getSubmissionById(tx, demand.id),
+          );
         },
       );
     },
@@ -474,21 +516,28 @@ export function createMealAttendanceService(
         await connect(),
         principal,
         "daily_meal_portion.update",
-        async (tx, actor) => {
+        async (tx, actor, schoolId) => {
           if (actor.role !== "HOMEROOM_TEACHER")
             throw new HttpError(403, "Chỉ GVCN được chốt suất ăn của lớp");
           const demand = await owned(tx, id, actor);
-          if (demand.status === "FINALIZED") return demand;
-          await assertDeclarableDay(tx, {
-            schoolId: actor.schoolId!,
-            classId: demand.classId,
-            date: demand.mealDate,
-            mealType: demand.mealType,
-          });
+          if (demand.status === "FINALIZED") return toMealResponse(demand);
+          const mealType = mealCodeOf(demand);
+          const meal = await resolveMealForWrite(tx, schoolId, mealType);
+          await assertDeclarableDay(
+            tx,
+            {
+              schoolId,
+              classId: demand.classId,
+              date: demand.mealDate,
+              mealType,
+            },
+            meal.name,
+          );
           const now = new Date();
           const finalized = await repository.finalizeSubmission(
             tx,
             id,
+            meal.fields.schoolMealId,
             actor.id,
             now,
           );
@@ -505,7 +554,7 @@ export function createMealAttendanceService(
               deliveryDate: demand.mealDate,
               actorId: actor.id,
             };
-          return finalized;
+          return toMealResponse(finalized);
         },
       );
       if (dayFinalized) {
@@ -541,9 +590,10 @@ export function createMealAttendanceService(
               ],
             },
           },
-          mealType: demand.mealType,
+          ...mealCodeWhere(mealCodeOf(demand)),
         },
         include: {
+          schoolMeal: mealCodeSelect.schoolMeal,
           dishes: { select: { dishId: true } },
           avoidances: { select: { ingredientEntryId: true } },
         },
@@ -552,7 +602,7 @@ export function createMealAttendanceService(
       return {
         dailyMealPortionId: id,
         totalPortions: demand.totalPortions,
-        groups,
+        groups: groups.map(toMealResponse),
         counts: demand.portionGroups,
         dailyAllergyPortions: demand.dailyAllergyPortions,
       };
@@ -574,7 +624,7 @@ export function createMealAttendanceService(
             throw new HttpError(409, "Cần chốt tổng số suất của lớp trước");
           const meal = {
             menuDayId: input.menuDayId,
-            mealType: demand.mealType,
+            mealType: mealCodeOf(demand),
           };
           const day = await tx.menuDay.findFirst({
             where: {
@@ -726,7 +776,9 @@ export function createMealAttendanceService(
             (await tx.cookingBatch.count({
               where: batchesServingMeal(meal),
             })) ||
-            (await tx.menuMealSeasoningLot.count({ where: meal })) ||
+            (await tx.menuMealSeasoningLot.count({
+              where: menuMealCodeWhere(meal),
+            })) ||
             (await tx.mealAllocation.count({
               where: { dailyMealPortionId: id },
             }))
@@ -782,7 +834,7 @@ export function createMealAttendanceService(
         async (tx) => {
           const where: Prisma.DailyMealPortionWhereInput = {
             mealDate: query.date,
-            mealType: query.mealType,
+            ...mealCodeWhere(query.mealType),
             Class: {
               schoolId: principal.schoolId!,
               ...(principal.role === "HOMEROOM_TEACHER" && {
@@ -877,17 +929,19 @@ export function createMealAttendanceService(
     getAll(query: ListQuery, principal: AuthPrincipal) {
       const where = listScopes["meal-attendance"](principal);
       return readListPage(
-        () =>
-          read({
-            ...listWindow(query),
-            where,
-            select,
-            orderBy: [
-              { mealDate: "desc" },
-              { mealType: "asc" },
-              { id: "desc" },
-            ],
-          }),
+        async () =>
+          (
+            await read({
+              ...listWindow(query),
+              where,
+              select,
+              orderBy: [
+                { mealDate: "desc" },
+                { mealType: "asc" },
+                { id: "desc" },
+              ],
+            })
+          ).map(toMealResponse),
         query,
       );
     },

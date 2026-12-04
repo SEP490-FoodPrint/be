@@ -10,6 +10,7 @@ import {
   createMenuSummaryRepository,
   type MenuListReader,
   type MenuDetailRow,
+  type MenuListRow,
   type MenuSummaryRow,
 } from "./menu.repository";
 import type {
@@ -21,6 +22,7 @@ import type {
   MenuWeekScheduleDTO,
   MenuCreationAllergyReportDTO,
   MenuGradeBatchResponseDTO,
+  MenuMealDTO,
 } from "./menu.response.dto";
 import type { AuthPrincipal } from "../../types/auth";
 
@@ -33,6 +35,11 @@ import { getPrisma } from "../../utils/database";
 import { queueMenuSubmissions } from "../menu-notification/menu-notification.service";
 
 import { HttpError } from "../../utils/http-error";
+import {
+  mealCodeOf,
+  schoolMealForWrite,
+  type MealCodeSource,
+} from "../../utils/school-meal-code";
 import { directUseWasteRate, grossFromNet } from "../../utils/waste-rate";
 import {
   assertCompleteMenuWeek,
@@ -48,10 +55,10 @@ import { listScopes } from "../../utils/resource-access";
 import { readListPage } from "../../utils/list-query";
 
 import {
-  convertQuantity,
-  readPlanningStock,
-  readMealPortionDemand,
   assertPortionGroupSafety,
+  convertQuantity,
+  readMealPortionDemand,
+  readPlanningStock,
   readSchoolContext,
 } from "../kitchen/kitchen.service";
 
@@ -130,7 +137,9 @@ export async function reviewMenuAllergies(
 ): Promise<MenuCreationAllergyReportDTO> {
   const allergyChecks: MenuCreationAllergyReportDTO["allergyChecks"] = [];
   for (const day of days) {
-    const mealTypes = [...new Set(day.menuDayDishes.map((d) => d.mealType))];
+    const mealTypes = [
+      ...new Set(day.menuDayDishes.map((row) => row.mealType)),
+    ];
     if (!mealTypes.length) continue;
     const scopeKey = menuId || day.weeklyMenuId || day.id;
     let classAllergies = allergiesByMenu.get(scopeKey);
@@ -229,8 +238,18 @@ async function mealDay(tx: Tx, meal: MenuMeal, schoolId: string) {
   return day;
 }
 
+async function schoolMealIds(tx: Tx, schoolId: string) {
+  const rows = await repository.schoolMealIds(tx, schoolId);
+  return new Map(rows.map(({ code, id }) => [code, id]));
+}
+
+function mealForWrite(code: string, ids: ReadonlyMap<string, string>) {
+  return schoolMealForWrite(code, ids.get(code));
+}
+
 function menuIngredientValidationCache() {
   return {
+    schoolMealIds: undefined as Map<string, string> | undefined,
     units: new Set<string>(),
     ingredients: new Map<
       string,
@@ -262,7 +281,7 @@ async function validateIngredientSources(
 
   schoolId: string,
   menuDayId?: string,
-  mealType?: "LUNCH" | "AFTERNOON",
+  mealType?: string,
   cache = menuIngredientValidationCache(),
   existingNorms?: Awaited<ReturnType<typeof repository.existingUnitNorms>>,
 ) {
@@ -383,7 +402,7 @@ function createIngredientOperations(
       return {
         ...meal,
 
-        groups: await repository.portionGroups(db, meal),
+        groups: (await repository.portionGroups(db, meal)).map(withMealCode),
       };
     },
 
@@ -402,6 +421,10 @@ function createIngredientOperations(
         "menu.update",
 
         async (tx, _actor, schoolId) => {
+          const write = {
+            ...meal,
+            ...mealForWrite(meal.mealType, await schoolMealIds(tx, schoolId)),
+          };
           const day = await mealDay(tx, meal, schoolId);
 
           const editable = canEditMenuDay(
@@ -465,7 +488,7 @@ function createIngredientOperations(
 
           for (const group of input.groups) {
             const data = {
-              ...meal,
+              ...write,
 
               name: group.name,
 
@@ -482,7 +505,7 @@ function createIngredientOperations(
 
             await repository.insertGroupDishes(
               tx,
-              meal,
+              write,
               saved.id,
               group.dishIds,
             );
@@ -501,7 +524,9 @@ function createIngredientOperations(
           return {
             ...meal,
 
-            groups: await repository.savedPortionGroups(tx, meal),
+            groups: (await repository.savedPortionGroups(tx, meal)).map(
+              withMealCode,
+            ),
           };
         },
       );
@@ -630,19 +655,19 @@ function createIngredientOperations(
               .map((dish) => dish.dishId),
 
             ingredients: ingredients.map((row) => ({
-              ...row,
+              ...withMealCode(row),
 
               quantityPerPortion: row.quantityPerPortion.toString(),
             })),
 
             seasonings: seasonings.map((row) => ({
-              ...row,
+              ...withMealCode(row),
 
               quantityPerPortion: row.quantityPerPortion.toString(),
             })),
 
             seasoningLots: allocations.map((row) => ({
-              ...row,
+              ...withMealCode(row),
 
               quantityUsed: row.quantityUsed.toString(),
             })),
@@ -670,6 +695,10 @@ function createIngredientOperations(
         "menu.update",
 
         async (tx, _actor, schoolId) => {
+          const write = {
+            ...meal,
+            ...mealForWrite(meal.mealType, await schoolMealIds(tx, schoolId)),
+          };
           const day = await mealDay(tx, meal, schoolId);
 
           const editable = canEditMenuDay(
@@ -715,10 +744,10 @@ function createIngredientOperations(
 
           await repository.deleteMealSeasonings(tx, meal);
 
-          await repository.insertMealIngredients(tx, meal, input);
+          await repository.insertMealIngredients(tx, write, input);
 
           if (input.seasonings.length)
-            await repository.insertMealSeasonings(tx, meal, input.seasonings);
+            await repository.insertMealSeasonings(tx, write, input.seasonings);
 
           await assertPortionGroupSafety(tx, meal, schoolId);
 
@@ -817,11 +846,15 @@ function createIngredientOperations(
       return db.$transaction(
         async (tx) => {
           const day = await mealDay(tx, meal, schoolId);
+          const kitchenMeal = {
+            ...meal,
+            mealType: meal.mealType,
+          };
 
           const demand = await readMealPortionDemand(
             tx,
 
-            meal,
+            kitchenMeal,
 
             schoolId,
 
@@ -831,7 +864,7 @@ function createIngredientOperations(
           const portions = demand.totalPortions;
           const missingClasses = await kitchenRepository.unfinalizedClasses(
             tx,
-            meal,
+            kitchenMeal,
             schoolId,
             day.menuDate,
           );
@@ -1191,7 +1224,71 @@ export function assertMenuWeekEditable(
     throw new HttpError(409, approvedMessage);
 }
 
-function menuCategoryDto(menu: MenuDetailRow) {
+function withMealCode<T extends MealCodeSource>(row: T) {
+  const { schoolMeal, ...fields } = row;
+  return {
+    ...fields,
+    mealType: mealCodeOf({ schoolMeal }),
+  };
+}
+
+function menuDayMeals<
+  Dish extends MealCodeSource,
+  Seasoning extends MealCodeSource,
+  PortionGroup extends MealCodeSource,
+>(
+  day: {
+    menuDayDishes: Dish[];
+    mealSeasonings: Seasoning[];
+    portionGroups: PortionGroup[];
+  },
+  names: ReadonlyMap<string, string>,
+) {
+  const menuDayDishes = day.menuDayDishes.map(withMealCode);
+  const mealSeasonings = day.mealSeasonings.map(withMealCode);
+  const portionGroups = day.portionGroups.map(withMealCode);
+  const meals: MenuMealDTO<
+    (typeof menuDayDishes)[number],
+    (typeof mealSeasonings)[number],
+    (typeof portionGroups)[number]
+  >[] = [...new Set(menuDayDishes.map((row) => row.mealType))]
+    .sort((a, b) => a.localeCompare(b))
+    .map((mealType) => ({
+      mealType,
+      mealName: names.get(mealType) ?? null,
+      dishes: menuDayDishes.filter((row) => row.mealType === mealType),
+      seasonings: mealSeasonings.filter((row) => row.mealType === mealType),
+      portionGroups: portionGroups.filter((row) => row.mealType === mealType),
+    }));
+  return { menuDayDishes, mealSeasonings, portionGroups, meals };
+}
+
+function menuMealNames(school: MenuDetailRow["School"] | undefined) {
+  return new Map(school?.schoolMeals.map(({ code, name }) => [code, name]));
+}
+
+function menuListDto({ School, ...menu }: MenuListRow) {
+  const names = menuMealNames(School);
+  return {
+    ...menu,
+    menuDays: menu.menuDays.map((day) => ({
+      ...day,
+      ...menuDayMeals(
+        {
+          ...day,
+          menuDayDishes: day.menuDayDishes.map((dish) => ({
+            ...dish,
+            ingredients: dish.ingredients.map(withMealCode),
+          })),
+        },
+        names,
+      ),
+    })),
+  };
+}
+
+function menuCategoryDto({ School, ...menu }: MenuDetailRow) {
+  const names = menuMealNames(School);
   return {
     ...menu,
 
@@ -1199,29 +1296,35 @@ function menuCategoryDto(menu: MenuDetailRow) {
       ...day,
       canEdit: canEditMenuDay(day.approvalStatus, menu.status),
 
-      menuDayDishes: day.menuDayDishes.map((dish) => ({
-        ...dish,
+      ...menuDayMeals(
+        {
+          ...day,
+          menuDayDishes: day.menuDayDishes.map((dish) => ({
+            ...dish,
 
-        Dish: {
-          ...dish.Dish,
-          category: dish.Dish.categoryId,
-          categoryLabel: dish.Dish.schoolCategory?.name ?? null,
-        },
-
-        ingredients: dish.ingredients.map((row) => {
-          const { ingredientCategory, ...ingredient } = row.ingredient;
-
-          return {
-            ...row,
-
-            ingredient: {
-              ...ingredient,
-
-              category: ingredientCategory?.categoryName ?? null,
+            Dish: {
+              ...dish.Dish,
+              category: dish.Dish.categoryId,
+              categoryLabel: dish.Dish.schoolCategory?.name ?? null,
             },
-          };
-        }),
-      })),
+
+            ingredients: dish.ingredients.map((row) => {
+              const { ingredientCategory, ...ingredient } = row.ingredient;
+
+              return {
+                ...withMealCode(row),
+
+                ingredient: {
+                  ...ingredient,
+
+                  category: ingredientCategory?.categoryName ?? null,
+                },
+              };
+            }),
+          })),
+        },
+        names,
+      ),
     })),
   };
 }
@@ -1237,8 +1340,9 @@ function gradeBatchWrite(
     );
     for (const meal of day.meals) {
       const dishes =
-        stored?.menuDayDishes.filter((row) => row.mealType === meal.mealType) ??
-        [];
+        stored?.menuDayDishes.filter(
+          (row) => mealCodeOf(row) === meal.mealType,
+        ) ?? [];
       const sameDishes =
         JSON.stringify(meal.dishes.map((row) => row.dishId).sort()) ===
         JSON.stringify(dishes.map((row) => row.dishId).sort());
@@ -1253,7 +1357,7 @@ function gradeBatchWrite(
           })),
         }));
         meal.seasonings = stored.mealSeasonings
-          .filter((row) => row.mealType === meal.mealType)
+          .filter((row) => mealCodeOf(row) === meal.mealType)
           .map((line) => ({
             ingredientEntryId: line.ingredientEntryId,
             quantityPerPortion: line.quantityPerPortion.toString(),
@@ -1269,7 +1373,7 @@ function gradeBatchWrite(
           JSON.stringify([[...dishIds].sort(), [...avoidedIds].sort()]);
         const match = stored?.portionGroups.find(
           (row) =>
-            row.mealType === meal.mealType &&
+            mealCodeOf(row) === meal.mealType &&
             row.name === group.name &&
             row.isDefault === group.isDefault &&
             shape(
@@ -1477,7 +1581,7 @@ function createMenuOperations(
         const expected = {
           note: stored.note,
 
-          meals: [...new Set(stored.menuDayDishes.map((d) => d.mealType))]
+          meals: [...new Set(stored.menuDayDishes.map((row) => row.mealType))]
 
             .map((mealType) => ({
               mealType,
@@ -1536,9 +1640,14 @@ function createMenuOperations(
         await repository.deleteDaySeasonings(tx, saved.id);
       }
 
-      const desired: { dishId: string; mealType: "LUNCH" | "AFTERNOON" }[] = [];
+      const desired: { dishId: string; mealType: string }[] = [];
 
       for (const meal of day.meals) {
+        validationCache.schoolMealIds ??= await schoolMealIds(tx, schoolId);
+        const write = {
+          menuDayId: saved.id,
+          ...mealForWrite(meal.mealType, validationCache.schoolMealIds),
+        };
         const storedDay = snapshot?.menuDays.find(
           (stored) => stored.id === old?.id,
         );
@@ -1638,14 +1747,15 @@ function createMenuOperations(
               tx,
               saved.id,
               dish.id,
-              meal.mealType,
+              write.mealType,
               displayOrder + 1,
+              write.schoolMealId,
             );
         }
         if (!old)
           await repository.createMealDishes(
             tx,
-            { menuDayId: saved.id, mealType: meal.mealType },
+            write,
             dishes.map(({ dishId }) => dishId),
           );
 
@@ -1662,9 +1772,7 @@ function createMenuOperations(
 
         const ingredients = dishes.flatMap((d) =>
           d.ingredients.map((i) => ({
-            menuDayId: saved.id,
-
-            mealType: meal.mealType,
+            ...write,
 
             dishId: d.dishId,
 
@@ -1679,8 +1787,9 @@ function createMenuOperations(
           await repository.insertDaySeasonings(
             tx,
             saved.id,
-            meal.mealType,
+            write.mealType,
             meal.seasonings,
+            write.schoolMealId,
           );
         if (meal.portionGroups !== undefined) {
           const key = { menuDayId: saved.id, mealType: meal.mealType };
@@ -1725,7 +1834,7 @@ function createMenuOperations(
           await repository.removeObsoleteGroups(tx, key, meal.portionGroups);
           for (const group of meal.portionGroups) {
             const data = {
-              ...key,
+              ...write,
               name: group.name,
               isDefault: group.isDefault,
             };
@@ -1734,7 +1843,12 @@ function createMenuOperations(
               : await repository.createGroup(tx, data);
             await repository.clearGroupDishes(tx, row.id);
             await repository.clearGroupAvoidances(tx, row.id);
-            await repository.insertGroupDishes(tx, key, row.id, group.dishIds);
+            await repository.insertGroupDishes(
+              tx,
+              write,
+              row.id,
+              group.dishIds,
+            );
             if (group.avoidedIngredientEntryIds.length)
               await repository.insertGroupAvoidances(
                 tx,
@@ -1751,7 +1865,14 @@ function createMenuOperations(
 
       if (
         oldDishes.length &&
-        (await repository.referencedMealDishCount(tx, saved.id, oldDishes))
+        (await repository.referencedMealDishCount(
+          tx,
+          saved.id,
+          oldDishes.map((row) => ({
+            dishId: row.dishId,
+            mealType: mealCodeOf(row),
+          })),
+        ))
       )
         throw new HttpError(
           409,
@@ -1800,7 +1921,9 @@ function createMenuOperations(
           "Còn món chưa có định lượng.",
         );
 
-      for (const mealType of new Set(day.menuDayDishes.map((d) => d.mealType)))
+      for (const mealType of new Set(
+        day.menuDayDishes.map((row) => row.mealType),
+      ))
         await validateIngredientSources(
           tx,
 
@@ -1858,7 +1981,7 @@ function createMenuOperations(
         );
 
       for (const mealType of new Set(
-        day.menuDayDishes.map((d) => d.mealType),
+        day.menuDayDishes.map((row) => row.mealType),
       )) {
         const groups = day.portionGroups.some((g) => g.mealType === mealType)
           ? await assertPortionGroupSafety(
@@ -2011,6 +2134,7 @@ function createMenuOperations(
     assertCompleteMenuWeek(
       menu,
       await cachedAcademicYears(tx, schoolId, validationCache),
+      await repository.activeSchoolMeals(tx, schoolId),
     );
     await repository.submitDraftDays(tx, menu.id);
     await repository.submitWeeklyMenu(
@@ -2066,7 +2190,10 @@ function createMenuOperations(
     );
     assertMenuDaysEditable(
       input.days,
-      existingWeekly?.menuDays ?? [],
+      existingWeekly?.menuDays.map((day) => ({
+        ...day,
+        menuDayDishes: day.menuDayDishes.map(withMealCode),
+      })) ?? [],
       calendarYears,
       today(),
     );
@@ -2109,13 +2236,13 @@ function createMenuOperations(
 
           note: d.note,
 
-          meals: [...new Set(d.menuDayDishes.map((mdd) => mdd.mealType))].map(
+          meals: [...new Set(d.menuDayDishes.map(mealCodeOf))].map(
             (mealType) => ({
               mealType,
 
               dishes: d.menuDayDishes
 
-                .filter((mdd) => mdd.mealType === mealType)
+                .filter((mdd) => mealCodeOf(mdd) === mealType)
 
                 .map((mdd) => ({
                   dishId: mdd.dishId,
@@ -2133,7 +2260,7 @@ function createMenuOperations(
 
               seasonings: d.mealSeasonings
 
-                .filter((s) => s.mealType === mealType)
+                .filter((s) => mealCodeOf(s) === mealType)
 
                 .map((s) => ({
                   ingredientEntryId: s.ingredientEntryId,
@@ -2163,9 +2290,7 @@ function createMenuOperations(
           incomingDay.meals.map((meal) => meal.mealType),
         );
 
-        const retainedMeals = [
-          ...new Set(oldDay.menuDayDishes.map((row) => row.mealType)),
-        ]
+        const retainedMeals = [...new Set(oldDay.menuDayDishes.map(mealCodeOf))]
 
           .filter((mealType) => !incomingMealTypes.has(mealType))
 
@@ -2174,7 +2299,7 @@ function createMenuOperations(
 
             dishes: oldDay.menuDayDishes
 
-              .filter((row) => row.mealType === mealType)
+              .filter((row) => mealCodeOf(row) === mealType)
 
               .map((row) => ({
                 dishId: row.dishId,
@@ -2192,7 +2317,7 @@ function createMenuOperations(
 
             seasonings: oldDay.mealSeasonings
 
-              .filter((row) => row.mealType === mealType)
+              .filter((row) => mealCodeOf(row) === mealType)
 
               .map((row) => ({
                 ingredientEntryId: row.ingredientEntryId,
@@ -2384,6 +2509,11 @@ function createMenuOperations(
           const savedMenus = [];
           const previousSubmittedByMenuId = new Map<string, Date>();
           const allergyChecks: MenuGradeBatchResponseDTO["allergyChecks"] = [];
+          validationCache.schoolMealIds = await schoolMealIds(tx, schoolId);
+          for (const code of new Set(
+            input.days.flatMap((day) => day.meals.map((meal) => meal.mealType)),
+          ))
+            mealForWrite(code, validationCache.schoolMealIds);
           for (const target of targets) {
             try {
               const saved = await saveDraft(
@@ -2499,7 +2629,7 @@ function createMenuOperations(
       ]);
 
       return {
-        items,
+        items: items.map(menuListDto),
 
         pagination: {
           ...query,
@@ -2672,6 +2802,7 @@ function createMenuOperations(
             assertCompleteMenuWeek(
               menu,
               await repository.academicYears(tx, schoolId),
+              await repository.activeSchoolMeals(tx, schoolId),
             );
             await ready(tx, { ...menu, menuDays: days }, schoolId);
           }
@@ -2757,14 +2888,16 @@ function createMenuOperations(
 
       const weekInfo = getSchoolWeekSchedule(date);
 
-      const [academicYears, weeklyMenus] = await Promise.all([
+      const [academicYears, weeklyMenus, schoolMeals] = await Promise.all([
         repository.academicYears(db, schoolId),
         repository.weekScheduleMenu(
           db,
           scope,
           new Date(weekInfo.weekStartDate + "T00:00:00.000Z"),
         ),
+        repository.activeSchoolMeals(db, schoolId),
       ]);
+      const requiredCodes = schoolMeals.map(({ code }) => code);
 
       const weeklyMenu = selection.menuId
         ? weeklyMenus.find((menu) => menu.id === selection.menuId)
@@ -2829,9 +2962,11 @@ function createMenuOperations(
           status: found?.approvalStatus ?? "MISSING",
 
           dishCount: found?.menuDayDishes?.length ?? 0,
-          isComplete: ["LUNCH", "AFTERNOON"].every((mealType) =>
-            found?.menuDayDishes.some((dish) => dish.mealType === mealType),
-          ),
+          isComplete:
+            !!found &&
+            requiredCodes.every((mealType) =>
+              found.menuDayDishes.some((dish) => mealCodeOf(dish) === mealType),
+            ),
         };
       });
 

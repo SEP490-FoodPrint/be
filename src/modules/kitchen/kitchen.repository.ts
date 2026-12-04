@@ -1,10 +1,25 @@
 import { classScopeForMenuDay } from "../menu/menu.repository";
 import { batchesServingMeal } from "./batch-menu-scope";
 import { Prisma } from "../../generated/prisma/client";
-import type { MealType } from "../../generated/prisma/enums";
+import {
+  mealCodeOf,
+  mealCodeSelect,
+  mealCodeWhere,
+  menuMealCodeWhere,
+  type MealCodeSource,
+  type MenuMealCode,
+} from "../../utils/school-meal-code";
 import { getPrisma } from "../../utils/database";
 
 export type Tx = Prisma.TransactionClient;
+
+const schoolMealSelect = {
+  id: true,
+  code: true,
+  name: true,
+  sortOrder: true,
+  servingStart: true,
+} as const;
 
 export const kitchenDetailSelect = {
   id: true,
@@ -31,7 +46,7 @@ export const kitchenDetailSelect = {
   batchNumber: true,
   menuDayId: true,
   dishId: true,
-  mealType: true,
+  ...mealCodeSelect,
   cookingModeApplied: true,
   status: true,
   plannedPortions: true,
@@ -138,7 +153,7 @@ export const kitchenSummarySelect = {
   batchNumber: true,
   menuDayId: true,
   dishId: true,
-  mealType: true,
+  ...mealCodeSelect,
   cookingModeApplied: true,
   status: true,
   plannedPortions: true,
@@ -183,7 +198,7 @@ interface KitchenFilterValues {
   date?: Date;
   startDate?: Date;
   endDate?: Date;
-  mealType?: "LUNCH" | "AFTERNOON";
+  mealType?: string;
   status?: NonNullable<
     Extract<Prisma.CookingBatchWhereInput["status"], string>
   >;
@@ -207,7 +222,7 @@ function kitchenFilterWhere(
       ...(query.dishId ? [{ dishes: { some: { dishId: query.dishId } } }] : []),
       {
         status: query.status,
-        mealType: query.mealType,
+        ...(query.mealType ? { AND: [mealCodeWhere(query.mealType)] } : {}),
         // Lô phục vụ thực đơn (bảng nối lô ↔ thực đơn).
         ...(query.menuDayId
           ? {
@@ -285,7 +300,7 @@ export const kitchenRepository = {
         sampleStrategy: true,
         supplyBatchNo: true,
         menuDayId: true,
-        mealType: true,
+        ...mealCodeSelect,
         dishId: true,
         dishes: { select: { menuDishes: { select: { menuDayId: true } } } },
         BatchGroup: {
@@ -320,7 +335,7 @@ export const kitchenRepository = {
                   ),
                 ],
               },
-              mealType: batch.mealType,
+              ...mealCodeWhere(mealCodeOf(batch)),
               dishId: batch.dishId,
               supplyRound: {
                 schoolId: round.schoolId,
@@ -352,7 +367,7 @@ export const kitchenRepository = {
   },
   async unfinalizedClasses(
     client: Tx,
-    meal: { menuDayId: string; mealType: "LUNCH" | "AFTERNOON" },
+    meal: MenuMealCode,
     schoolId: string,
     menuDate: Date,
   ) {
@@ -384,7 +399,7 @@ export const kitchenRepository = {
             dailyMealPortions: {
               none: {
                 mealDate: menuDate,
-                mealType: meal.mealType,
+                ...mealCodeWhere(meal.mealType),
                 status: "FINALIZED",
               },
             },
@@ -396,13 +411,10 @@ export const kitchenRepository = {
     });
   },
   /** Suất đã lập cho từng món của bữa thực đơn, theo dòng nối lô ↔ thực đơn (lô nấu chung chỉ tính phần của thực đơn). */
-  async findMealDishPlans(
-    client: Tx,
-    meal: { menuDayId: string; mealType: "LUNCH" | "AFTERNOON" },
-  ) {
+  async findMealDishPlans(client: Tx, meal: MenuMealCode) {
     const rows = await client.cookingBatchMenuDish.findMany({
       where: {
-        ...meal,
+        ...menuMealCodeWhere(meal),
         CookingBatchDish: { CookingBatch: { status: { not: "CANCELLED" } } },
       },
       select: {
@@ -422,24 +434,21 @@ export const kitchenRepository = {
   /** Các bữa thực đơn mà lô phục vụ (dòng nối); thực đơn chính đứng đầu. */
   async findBatchMeals(
     client: Tx,
-    batch: { id: string; menuDayId: string; mealType: MealType },
+    batch: { id: string; menuDayId: string } & MealCodeSource,
   ) {
     const rows = await client.cookingBatchMenuDish.findMany({
       where: { cookingBatchId: batch.id },
-      select: { menuDayId: true, mealType: true },
+      select: { menuDayId: true, ...mealCodeSelect },
       orderBy: { menuDayId: "asc" },
     });
-    const meals = new Map<string, { menuDayId: string; mealType: MealType }>();
-    meals.set(batch.menuDayId, {
-      menuDayId: batch.menuDayId,
-      mealType: batch.mealType,
-    });
-    for (const row of rows)
-      if (!meals.has(row.menuDayId))
-        meals.set(row.menuDayId, {
-          menuDayId: row.menuDayId,
-          mealType: row.mealType,
-        });
+    const meals = new Map<string, MenuMealCode>();
+    for (const row of [batch, ...rows]) {
+      const mealType = mealCodeOf(row);
+      meals.set(`${row.menuDayId}:${mealType}`, {
+        menuDayId: row.menuDayId,
+        mealType,
+      });
+    }
     return [...meals.values()];
   },
   allocationGradeRecipes(client: Tx, schoolId: string, dishIds: string[]) {
@@ -468,7 +477,7 @@ export const kitchenRepository = {
   findPlanMeal(
     client: Tx,
     menuDayId: string,
-    mealType: "LUNCH" | "AFTERNOON",
+    mealType: string,
     schoolId: string,
   ) {
     return client.menuDay.findFirst({
@@ -481,14 +490,15 @@ export const kitchenRepository = {
         approvalStatus: true,
         // Gia vị chung của bữa: đã giữ kho riêng, không giữ thêm theo công thức từng món
         mealSeasonings: {
-          where: { mealType },
+          where: mealCodeWhere(mealType),
           select: { ingredientEntryId: true },
         },
         menuDayDishes: {
-          where: { mealType },
+          where: mealCodeWhere(mealType),
           orderBy: { dishId: "asc" },
           select: {
             dishId: true,
+            schoolMealId: true,
             Dish: { select: { schoolId: true, status: true, name: true } },
             ingredients: {
               orderBy: { ingredientId: "asc" },
@@ -510,13 +520,10 @@ export const kitchenRepository = {
     });
   },
   /** Lô phục vụ bữa của thực đơn: thực đơn chính hoặc có dòng nối tới thực đơn (cooking-batch-shared-planning). */
-  listMealBatches(
-    client: Tx,
-    meal: { menuDayId: string; mealType: "LUNCH" | "AFTERNOON" },
-  ) {
+  listMealBatches(client: Tx, meal: MenuMealCode) {
     return client.cookingBatch.findMany({
       where: {
-        mealType: meal.mealType,
+        AND: [mealCodeWhere(meal.mealType)],
         OR: [{ menuDayId: meal.menuDayId }, batchesServingMeal(meal)],
       },
       select: {
@@ -534,7 +541,7 @@ export const kitchenRepository = {
   hasRecipeAllergy(
     client: Tx,
     menuDate: Date,
-    mealType: "LUNCH" | "AFTERNOON",
+    mealType: string,
     schoolId: string,
     entryIds: string[],
     menuDayId?: string,
@@ -543,7 +550,7 @@ export const kitchenRepository = {
       where: {
         DailyMealPortion: {
           mealDate: menuDate,
-          mealType,
+          ...mealCodeWhere(mealType),
           status: "FINALIZED",
           Class: menuDayId
             ? classScopeForMenuDay(schoolId, menuDayId)
@@ -557,14 +564,8 @@ export const kitchenRepository = {
   },
   createPlanGroup(
     client: Tx,
-    input: {
-      menuDayId: string;
-      mealType: "LUNCH" | "AFTERNOON";
-      schoolId: string;
-      serviceDate: Date;
-      createdByUserId: string;
-      batchCode: string;
-      supplyRoundId?: string;
+    input: Prisma.CookingBatchGroupUncheckedCreateInput & {
+      schoolMealId: string;
     },
   ) {
     return client.cookingBatchGroup.create({
@@ -574,7 +575,7 @@ export const kitchenRepository = {
   },
   async createPlannedChild(
     client: Tx,
-    input: Prisma.CookingBatchUncheckedCreateInput,
+    input: Prisma.CookingBatchUncheckedCreateInput & { schoolMealId: string },
     lots: {
       dishId: string;
       ingredientLotId: string;
@@ -586,7 +587,8 @@ export const kitchenRepository = {
     menuDishes?: {
       dishId: string;
       menuDayId: string;
-      mealType: "LUNCH" | "AFTERNOON";
+      mealType: Prisma.CookingBatchMenuDishCreateManyInput["mealType"];
+      schoolMealId: string;
       plannedPortions: Prisma.Decimal | string | number;
     }[],
   ) {
@@ -595,9 +597,10 @@ export const kitchenRepository = {
       select: {
         id: true,
         menuDayId: true,
-        mealType: true,
         plannedPortions: true,
-        dishes: { select: { dishId: true, plannedPortions: true } },
+        dishes: {
+          select: { dishId: true, plannedPortions: true },
+        },
       },
     });
     // Bảng nối lô ↔ thực đơn (cooking-batch-menu-dishes): mặc định lô phục vụ đúng thực đơn chính.
@@ -608,7 +611,8 @@ export const kitchenRepository = {
             cookingBatchId: child.id,
             dishId: dish.dishId,
             menuDayId: child.menuDayId,
-            mealType: child.mealType,
+            mealType: input.mealType,
+            schoolMealId: input.schoolMealId,
             plannedPortions: dish.plannedPortions ?? child.plannedPortions ?? 0,
           })),
     });
@@ -628,7 +632,7 @@ export const kitchenRepository = {
         id: true,
         batchCode: true,
         menuDayId: true,
-        mealType: true,
+        ...mealCodeSelect,
         createdAt: true,
         cookingBatches: {
           select: kitchenDetailSelect,
@@ -660,7 +664,7 @@ export const kitchenRepository = {
         menuDayDishes: {
           orderBy: [{ displayOrder: "asc" }, { dishId: "asc" }],
           select: {
-            mealType: true,
+            ...mealCodeSelect,
             dishId: true,
             Dish: { select: { name: true } },
             // Lô phục vụ món của thực đơn này (bảng nối), kể cả lô nấu chung với khối khác.
@@ -679,6 +683,12 @@ export const kitchenRepository = {
       },
     });
   },
+  findSchoolMeals(client: Tx, schoolId: string) {
+    return client.schoolMeal.findMany({
+      where: { schoolId },
+      select: schoolMealSelect,
+    });
+  },
   findSchoolContext(client: Tx, schoolId: string) {
     return client.school.findFirst({
       where: { id: schoolId, status: "ACTIVE" },
@@ -692,6 +702,7 @@ export const kitchenRepository = {
         },
         lunchTime: true,
         afternoonMealTime: true,
+        schoolMeals: { select: schoolMealSelect },
         academicYears: {
           select: {
             id: true,

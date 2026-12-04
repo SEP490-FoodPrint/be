@@ -1,3 +1,4 @@
+import { fixtureSchoolMealId } from "./helpers/meal-allocation-fixture";
 import { recordLocalTestDatabase } from "./helpers/local-test-database";
 import { withEmail } from "./helpers/account-email";
 import assert from "node:assert/strict";
@@ -874,14 +875,21 @@ void test("supplier onboarding with real login, PostgreSQL migration, files, con
           name: "Hidden history dish",
         },
       });
+      const schoolMealId = await fixtureSchoolMealId(db, schoolA, "LUNCH");
       await db.menuDayDish.create({
-        data: { menuDayId: day.id, dishId: dish.id, mealType: "LUNCH" },
+        data: {
+          menuDayId: day.id,
+          dishId: dish.id,
+          mealType: "LUNCH",
+          schoolMealId,
+        },
       });
       await db.menuDayDishIngredient.create({
         data: {
           menuDayId: day.id,
           dishId: dish.id,
           mealType: "LUNCH",
+          schoolMealId,
           ingredientId: ingredientA,
           quantityPerPortion: 1,
           unit: "kg",
