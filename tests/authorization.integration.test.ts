@@ -807,11 +807,17 @@ void test("authorization with real PostgreSQL, scoped HTTP APIs and concurrent a
       });
       await db.schoolMeal.updateMany({
         where: { schoolId: school.id, code: "LUNCH" },
-        data: { servingStart: new Date("1970-01-01T11:30:00Z") },
+        data: {
+          servingStart: new Date("1970-01-01T11:30:00Z"),
+          servingEnd: new Date("1970-01-01T12:30:00Z"),
+        },
       });
       await db.schoolMeal.updateMany({
         where: { schoolId: school.id, code: "AFTERNOON" },
-        data: { servingStart: new Date("1970-01-01T15:00:00Z") },
+        data: {
+          servingStart: new Date("1970-01-01T15:00:00Z"),
+          servingEnd: new Date("1970-01-01T16:00:00Z"),
+        },
       });
       await db.schoolAcademicYear.createMany({
         data: [
