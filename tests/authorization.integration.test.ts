@@ -805,6 +805,24 @@ void test("authorization with real PostgreSQL, scoped HTTP APIs and concurrent a
           afternoonMealTime: new Date("1970-01-01T15:00:00Z"),
         },
       });
+      await db.schoolMeal.createMany({
+        data: [
+          {
+            schoolId: school.id,
+            code: "LUNCH",
+            name: "Bữa trưa",
+            servingStart: new Date("1970-01-01T11:30:00Z"),
+            sortOrder: 1,
+          },
+          {
+            schoolId: school.id,
+            code: "AFTERNOON",
+            name: "Bữa chiều",
+            servingStart: new Date("1970-01-01T15:00:00Z"),
+            sortOrder: 2,
+          },
+        ],
+      });
       await db.schoolAcademicYear.createMany({
         data: [
           {
