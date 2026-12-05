@@ -320,7 +320,6 @@ void test("nutrition context reads current school meal times with menu.view and 
               isRequired: false,
               servingStart: new Date("1970-01-01T07:15:00Z"),
               servingEnd: new Date("1970-01-01T08:00:00Z"),
-              cookCutoff: null,
             },
           ],
           academicYears: [],
@@ -370,7 +369,6 @@ void test("nutrition context reads current school meal times with menu.view and 
       isRequired: false,
       servingStart: "07:15",
       servingEnd: "08:00",
-      cookCutoff: null,
     },
   ]);
 });

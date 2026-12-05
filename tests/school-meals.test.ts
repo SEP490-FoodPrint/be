@@ -77,7 +77,6 @@ function meal(
     name,
     servingStart: null,
     servingEnd: null,
-    cookCutoff: null,
     sortOrder: number,
     isActive: true,
     isRequired: true,
@@ -293,6 +292,7 @@ void test("TC19-3: create trims the name, allocates code and ranks by serving ti
       name: "  Bữa sáng  ",
       servingStart: "07:00",
       servingEnd: "08:00",
+      // TASK-22: client cũ còn gửi cookCutoff; máy chủ nhận nhưng bỏ qua.
       cookCutoff: "07:00",
     }),
     board,
@@ -303,7 +303,6 @@ void test("TC19-3: create trims the name, allocates code and ranks by serving ti
     name: "Bữa sáng",
     servingStart: "07:00",
     servingEnd: "08:00",
-    cookCutoff: "07:00",
     sortOrder: 1,
     isActive: true,
     isRequired: true,
@@ -352,7 +351,6 @@ void test("TC19-3: rejects duplicate names, overlapping active windows and inval
   for (const times of [
     { servingStart: "10:00", servingEnd: "10:00" },
     { servingStart: "10:00", servingEnd: "09:59" },
-    { servingStart: "10:00", cookCutoff: "10:01" },
   ]) {
     await assert.rejects(create({ name: "Bữa mới", ...times }), isHttp(400));
   }
@@ -733,13 +731,13 @@ void test("TC19-5: router requires management permission for writes and school s
   );
 });
 
-void test("D2: current meal errors point to the cook cutoff or serving start", async () => {
+void test("D2 (TASK-22): current meal errors point to the serving start", async () => {
   const { service, mealWrites } = fakeDatabase(undefined, {
     windows: standardWindows,
   });
   for (const [field, clock, isRequired] of [
-    ["cookCutoff", "06:59", true],
-    ["cookCutoff", "06:59", false],
+    ["servingStart", "06:59", true],
+    ["servingStart", "06:59", false],
     ["servingStart", "06:45", true],
   ] as const) {
     const name = "Bữa sáng";
@@ -747,9 +745,8 @@ void test("D2: current meal errors point to the cook cutoff or serving start", a
       service.create(
         validateSchoolMealCreate({
           name,
-          servingStart: "07:30",
+          servingStart: clock,
           servingEnd: "08:00",
-          [field]: clock,
           isRequired,
         }),
         board,
@@ -821,7 +818,7 @@ void test("D3/D7: editing, hiding, removing or making the last qualifying meal o
       {
         field: "timeline",
         message:
-          "Cần ít nhất một bữa bắt buộc đang hoạt động có mốc nấu từ 10:30 (giờ nhận hàng đợt 2) trở đi.",
+          "Cần ít nhất một bữa bắt buộc đang hoạt động có giờ bắt đầu từ 10:30 (giờ nhận hàng đợt 2) trở đi.",
       },
     ],
   };
@@ -855,7 +852,11 @@ void test("D3/D7: editing, hiding, removing or making the last qualifying meal o
 });
 
 void test("D3: only an active required meal at or after DR2 can satisfy the timeline", async () => {
-  const early = { ...lunch, cookCutoff: time("10:29") };
+  const early = {
+    ...lunch,
+    servingStart: time("09:00"),
+    servingEnd: time("10:29"),
+  };
   const hidden = meal(4, "MEAL_4", "Bữa ẩn", {
     servingStart: time("13:00"),
     servingEnd: time("14:00"),
@@ -866,9 +867,8 @@ void test("D3: only an active required meal at or after DR2 can satisfy the time
   });
   const input = {
     name: "Bữa muộn",
-    servingStart: "15:00",
-    servingEnd: "16:00",
-    cookCutoff: "10:30",
+    servingStart: "10:30",
+    servingEnd: "11:00",
   };
   await assert.rejects(service.create({ ...input, isRequired: false }, board), {
     statusCode: 400,

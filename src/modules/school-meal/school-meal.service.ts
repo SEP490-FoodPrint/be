@@ -67,7 +67,6 @@ function toResponse(row: SchoolMealRow, inUse: boolean): SchoolMealResponseDTO {
     name: row.name,
     servingStart: formatMealTime(row.servingStart),
     servingEnd: formatMealTime(row.servingEnd),
-    cookCutoff: formatMealTime(row.cookCutoff),
     sortOrder: row.sortOrder,
     isActive: row.isActive,
     isRequired: row.isRequired,
@@ -78,22 +77,14 @@ function toResponse(row: SchoolMealRow, inUse: boolean): SchoolMealResponseDTO {
 
 type MealSettings = Omit<SchoolMealFields, "sortOrder">;
 
-function validateTimes({ servingStart, servingEnd, cookCutoff }: MealSettings) {
-  const fields = [];
-  if (servingStart && servingEnd && servingStart >= servingEnd) {
-    fields.push({
-      field: "servingEnd",
-      message: "Giờ kết thúc phát phải sau giờ bắt đầu phát.",
-    });
-  }
-  if (cookCutoff && servingStart && cookCutoff > servingStart) {
-    fields.push({
-      field: "cookCutoff",
-      message: "Hạn nấu xong không được muộn hơn giờ bắt đầu phát.",
-    });
-  }
-  if (!fields.length) return;
-  throw new RequestValidationError(fields);
+function validateTimes({ servingStart, servingEnd }: MealSettings) {
+  if (servingStart && servingEnd && servingStart >= servingEnd)
+    throw new RequestValidationError([
+      {
+        field: "servingEnd",
+        message: "Giờ kết thúc phải sau giờ bắt đầu.",
+      },
+    ]);
 }
 
 function validateWindowOverlap(
@@ -111,10 +102,7 @@ function validateWindowOverlap(
       other.servingStart < servingEnd,
   );
   if (conflict)
-    throw new HttpError(
-      400,
-      `Khung giờ phát bị chồng với bữa "${conflict.name}".`,
-    );
+    throw new HttpError(400, `Khung giờ bị chồng với bữa "${conflict.name}".`);
 }
 
 function validateAgainstOtherMeals(
@@ -147,7 +135,7 @@ async function validateTimeline(
       fields.push({ field: "timeline", message: violation.message });
     } else if (violation.meal === currentMeal) {
       fields.push({
-        field: currentMeal.cookCutoff ? "cookCutoff" : "servingStart",
+        field: "servingStart",
         message: earlyCookPointMessage(violation, "currentMeal"),
       });
     } else {
@@ -291,7 +279,6 @@ export function createSchoolMealService(
           name: input.name,
           servingStart: parseMealTime(input.servingStart ?? null),
           servingEnd: parseMealTime(input.servingEnd ?? null),
-          cookCutoff: parseMealTime(input.cookCutoff ?? null),
           isActive: true,
           isRequired: input.isRequired ?? true,
         };
@@ -339,10 +326,6 @@ export function createSchoolMealService(
             input.servingEnd === undefined
               ? meal.servingEnd
               : parseMealTime(input.servingEnd),
-          cookCutoff:
-            input.cookCutoff === undefined
-              ? meal.cookCutoff
-              : parseMealTime(input.cookCutoff),
           isActive: input.isActive ?? meal.isActive,
           isRequired: input.isRequired ?? meal.isRequired,
         };

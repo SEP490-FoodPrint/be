@@ -17,24 +17,23 @@ const windows = [
 ];
 const times = batchTimes(windows);
 
-function meal(servingStart: string | null, cookCutoff: string | null = null) {
+function meal(servingStart: string | null) {
   return {
     name: "Bữa thử",
     isActive: true,
     isRequired: true,
     servingStart: parseMealTime(servingStart),
-    cookCutoff: parseMealTime(cookCutoff),
   };
 }
 
-void test("D2: cook cutoff takes priority, falling back to serving start", () => {
-  const afterBatch2 = meal("11:00", "10:30");
+void test("D2 (TASK-22): serving start is compared with batch 1 receipt", () => {
+  const afterBatch2 = meal("10:30");
   const hiddenMeal = { ...meal("06:45"), isActive: false };
-  const optionalMeal = { ...meal("07:30", "06:59"), isRequired: false };
+  const optionalMeal = { ...meal("06:59"), isRequired: false };
   for (const [candidate, expected, rejected] of [
-    [meal("07:30", "06:59"), "06:59", true],
+    [meal("06:59"), "06:59", true],
     [optionalMeal, "06:59", true],
-    [meal("07:30", "07:00"), "07:00", false],
+    [meal("07:00"), "07:00", false],
     [meal("06:45"), "06:45", true],
     [meal("07:15"), "07:15", false],
     [hiddenMeal, "06:45", false],
@@ -59,11 +58,11 @@ void test("D2: cook cutoff takes priority, falling back to serving start", () =>
 
 void test("D3/D5: only active required meals count at the inclusive cutoff, and receipts may be absent", () => {
   for (const cutoff of ["10:30", "10:31"]) {
-    assert.deepEqual(timelineViolations([meal("11:00", cutoff)], times), []);
+    assert.deepEqual(timelineViolations([meal(cutoff)], times), []);
   }
   const noLateMeal = [
-    meal("11:00", "10:00"),
-    { ...meal("11:00", "10:30"), isRequired: false },
+    meal("10:00"),
+    { ...meal("10:30"), isRequired: false },
     { ...meal("11:00"), isActive: false },
     meal(null),
   ];
@@ -71,7 +70,7 @@ void test("D3/D5: only active required meals count at the inclusive cutoff, and 
     {
       process: "DELIVERY_RECEIPT_BATCH_2",
       message:
-        "Cần ít nhất một bữa bắt buộc đang hoạt động có mốc nấu từ 10:30 (giờ nhận hàng đợt 2) trở đi.",
+        "Cần ít nhất một bữa bắt buộc đang hoạt động có giờ bắt đầu từ 10:30 (giờ nhận hàng đợt 2) trở đi.",
     },
   ]);
   const without = (process: string) =>
@@ -97,15 +96,15 @@ void test("D2: messages distinguish the edited meal, another meal and the receip
   };
   assert.equal(
     earlyCookPointMessage(violation, "currentMeal"),
-    "Mốc nấu 06:45 sớm hơn giờ nhận hàng đợt 1 (07:00).",
+    "Giờ bắt đầu 06:45 sớm hơn giờ nhận hàng đợt 1 (07:00).",
   );
   assert.equal(
     earlyCookPointMessage(violation, "otherMeal"),
-    'Cần sửa trước: bữa "Bữa thử" có mốc nấu 06:45 sớm hơn giờ nhận hàng đợt 1 (07:00).',
+    'Cần sửa trước: bữa "Bữa thử" có giờ bắt đầu 06:45 sớm hơn giờ nhận hàng đợt 1 (07:00).',
   );
   assert.equal(
     earlyCookPointMessage(violation, "windows"),
-    'Bữa "Bữa thử" có mốc nấu 06:45 sớm hơn giờ nhận hàng đợt 1 (07:00).',
+    'Bữa "Bữa thử" có giờ bắt đầu 06:45 sớm hơn giờ nhận hàng đợt 1 (07:00).',
   );
 });
 

@@ -420,7 +420,6 @@ const lunch = {
   name: "Bữa trưa",
   servingStart: time("10:30"),
   servingEnd: time("12:00"),
-  cookCutoff: time("10:30"),
   sortOrder: 1,
   isActive: true,
   isRequired: true,
@@ -433,7 +432,6 @@ const afternoon = {
   name: "Bữa xế",
   servingStart: null,
   servingEnd: null,
-  cookCutoff: null,
   sortOrder: 2,
 };
 
@@ -681,20 +679,20 @@ void test("D4/D13/D15: replacing windows rechecks the whole timeline before writ
     ...lunch,
     name: "Bữa sáng",
     id: "early-id",
-    servingStart: time("07:45"),
+    servingStart: time("07:30"),
     servingEnd: time("08:00"),
-    cookCutoff: time("07:30"),
   };
   const deleted = {
     ...lunch,
     id: "deleted-id",
-    cookCutoff: time("12:30"),
+    servingStart: time("12:30"),
+    servingEnd: time("13:00"),
     deletedAt: new Date("2026-12-01"),
   };
   const hidden = {
     ...early,
     id: "hidden-id",
-    cookCutoff: time("05:30"),
+    servingStart: time("05:30"),
     isActive: false,
   };
   const writes: string[] = [];
@@ -776,7 +774,7 @@ void test("D4/D13/D15: replacing windows rechecks the whole timeline before writ
     },
   );
 
-  const legacy = { ...early, cookCutoff: time("06:45") };
+  const legacy = { ...early, servingStart: time("06:45") };
   const replaceLegacy = withMeals(legacy);
   await assert.rejects(
     replaceLegacy(validWindows(), 31),
@@ -796,7 +794,7 @@ void test("D4/D13/D15: replacing windows rechecks the whole timeline before writ
     ...legacy,
     id: "second-early-id",
     name: "Bữa sáng thứ hai",
-    cookCutoff: time("06:35"),
+    servingStart: time("06:35"),
   };
   const replaceTwoLegacy = withMeals(legacy, secondLegacy);
   assert.equal(
@@ -962,8 +960,7 @@ void test("D3: PUT requires a required meal at or after the new DR2 cutoff", asy
     id: "late-id",
     code: "MEAL_3",
     name: "Bữa muộn",
-    cookCutoff: time("12:00"),
-    servingStart: time("12:30"),
+    servingStart: time("12:00"),
     servingEnd: time("13:00"),
     isRequired: false,
   };
@@ -1008,7 +1005,7 @@ void test("D3: PUT requires a required meal at or after the new DR2 cutoff", asy
     {
       field: "windows.5.time",
       message:
-        "Cần ít nhất một bữa bắt buộc đang hoạt động có mốc nấu từ 12:00 (giờ nhận hàng đợt 2) trở đi.",
+        "Cần ít nhất một bữa bắt buộc đang hoạt động có giờ bắt đầu từ 12:00 (giờ nhận hàng đợt 2) trở đi.",
     },
   ]);
   assert.deepEqual(writes, []);

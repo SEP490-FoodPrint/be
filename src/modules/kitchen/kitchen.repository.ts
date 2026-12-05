@@ -706,7 +706,6 @@ export const kitchenRepository = {
             ...schoolMealSelect,
             isRequired: true,
             servingEnd: true,
-            cookCutoff: true,
           },
         },
         academicYears: {

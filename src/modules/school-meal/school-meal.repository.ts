@@ -8,7 +8,6 @@ const mealSelect = {
   name: true,
   servingStart: true,
   servingEnd: true,
-  cookCutoff: true,
   sortOrder: true,
   isActive: true,
   isRequired: true,

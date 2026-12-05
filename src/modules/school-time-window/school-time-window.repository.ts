@@ -75,7 +75,6 @@ export function createSchoolTimeWindowRepository() {
           isActive: true,
           isRequired: true,
           servingStart: true,
-          cookCutoff: true,
         },
       });
     },

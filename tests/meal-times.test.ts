@@ -26,7 +26,6 @@ void test("TC8-2 | kitchen context exposes both seeded meals with unset times", 
     isRequired: true,
     servingStart: null,
     servingEnd: null,
-    cookCutoff: null,
   }));
   const db = {
     school: {

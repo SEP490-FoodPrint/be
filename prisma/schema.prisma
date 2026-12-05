@@ -3314,8 +3314,6 @@ model SchoolMeal {
   /// Giờ Việt Nam; NULL khi trường chưa cấu hình (không tự đặt giờ).
   servingStart              DateTime?                  @map("serving_start") @db.Time(6)
   servingEnd                DateTime?                  @map("serving_end") @db.Time(6)
-  /// Hạn nấu xong; không muộn hơn giờ bắt đầu phát.
-  cookCutoff                DateTime?                  @map("cook_cutoff") @db.Time(6)
   sortOrder                 Int                        @map("sort_order") @db.SmallInt
   isActive                  Boolean                    @default(true) @map("is_active")
   isRequired                Boolean                    @default(true) @map("is_required")

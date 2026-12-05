@@ -122,7 +122,6 @@ export interface SchoolContextResponseDTO {
     isRequired: boolean;
     servingStart: string | null;
     servingEnd: string | null;
-    cookCutoff: string | null;
   }[];
   academicYears: {
     id: string;

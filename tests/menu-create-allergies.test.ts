@@ -918,7 +918,6 @@ void test("menu context exposes the meal ID and required flag with the configure
               ...optionalMeal,
               servingStart: new Date("1970-01-01T07:15:00Z"),
               servingEnd: null,
-              cookCutoff: null,
             },
           ],
         });
@@ -934,7 +933,6 @@ void test("menu context exposes the meal ID and required flag with the configure
       sortOrder: optionalMeal.sortOrder,
       servingStart: "07:15",
       servingEnd: null,
-      cookCutoff: null,
       isRequired: false,
     },
   ]);
