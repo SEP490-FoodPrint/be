@@ -8,6 +8,13 @@ import {
 import { getPrisma } from "../../utils/database";
 import { vietnamToday } from "../../utils/date-time";
 import { HttpError } from "../../utils/http-error";
+import {
+  batchTimes,
+  compareMealServingOrder,
+  earlyCookPointMessage,
+  missingServingTimes,
+  timelineViolations,
+} from "../../utils/meal-timeline";
 import { withReadTransaction } from "../../utils/read-transaction";
 import { RequestValidationError } from "../../utils/request-validation";
 import {
@@ -19,6 +26,7 @@ import {
   isLegacyMealCode,
   parseMealTime,
 } from "../../utils/school-meal-code";
+import { schoolTimeWindowRepository } from "../school-time-window/school-time-window.repository";
 import {
   schoolMealRepository,
   type SchoolMealFields,
@@ -35,7 +43,6 @@ import type {
   SchoolMealResponseDTO,
 } from "./school-meal.response.dto";
 import { mealStepStatuses } from "./meal-step-status";
-import { MAX_SCHOOL_MEAL_SORT_ORDER } from "./school-meal.validation";
 
 export const SCHOOL_MEAL_MANAGE_PERMISSION = "school_meal.manage";
 
@@ -68,11 +75,9 @@ function toResponse(row: SchoolMealRow, inUse: boolean): SchoolMealResponseDTO {
   };
 }
 
-function validateTimes({
-  servingStart,
-  servingEnd,
-  cookCutoff,
-}: SchoolMealFields) {
+type MealSettings = Omit<SchoolMealFields, "sortOrder">;
+
+function validateTimes({ servingStart, servingEnd, cookCutoff }: MealSettings) {
   const fields = [];
   if (servingStart && servingEnd && servingStart >= servingEnd) {
     fields.push({
@@ -91,7 +96,7 @@ function validateTimes({
 }
 
 function validateWindowOverlap(
-  meal: SchoolMealFields,
+  meal: MealSettings,
   others: readonly SchoolMealRow[],
 ) {
   const { isActive, servingStart, servingEnd } = meal;
@@ -112,13 +117,46 @@ function validateWindowOverlap(
 }
 
 function validateAgainstOtherMeals(
-  meal: SchoolMealFields,
+  meal: MealSettings,
   others: readonly SchoolMealRow[],
 ) {
   const name = meal.name.trim().toLowerCase();
   if (others.some((other) => other.name.trim().toLowerCase() === name))
     throw new HttpError(409, "Tên bữa ăn đã tồn tại trong trường.");
   validateWindowOverlap(meal, others);
+}
+
+async function validateTimeline(
+  tx: Prisma.TransactionClient,
+  schoolId: string,
+  others: readonly SchoolMealRow[],
+  currentMeal?: MealSettings,
+) {
+  const fields = currentMeal ? missingServingTimes(currentMeal) : [];
+  const windows = await schoolTimeWindowRepository.listWindows(tx, schoolId);
+  const times = batchTimes(
+    windows.map(({ process, timeOfDay }) => ({
+      process,
+      time: formatMealTime(timeOfDay),
+    })),
+  );
+  const meals = currentMeal ? [...others, currentMeal] : others;
+  for (const violation of timelineViolations(meals, times)) {
+    if (violation.process === "DELIVERY_RECEIPT_BATCH_2") {
+      fields.push({ field: "timeline", message: violation.message });
+    } else if (violation.meal === currentMeal) {
+      fields.push({
+        field: currentMeal.cookCutoff ? "cookCutoff" : "servingStart",
+        message: earlyCookPointMessage(violation, "currentMeal"),
+      });
+    } else {
+      fields.push({
+        field: "timeline",
+        message: earlyCookPointMessage(violation, "otherMeal"),
+      });
+    }
+  }
+  if (fields.length) throw new RequestValidationError(fields);
 }
 
 export function createSchoolMealService(
@@ -160,6 +198,22 @@ export function createSchoolMealService(
         "Bữa đang được thực đơn sử dụng, không sửa/xóa được.",
       );
     return meal;
+  }
+
+  async function renumberMeals(
+    tx: Prisma.TransactionClient,
+    schoolId: string,
+    meals: SchoolMealRow[],
+  ) {
+    if (meals.length > 32767)
+      throw new HttpError(409, "Số bữa ăn của trường vượt quá giới hạn 32767.");
+    meals.sort(compareMealServingOrder);
+    for (const [index, meal] of meals.entries()) {
+      const sortOrder = index + 1;
+      if (meal.sortOrder === sortOrder) continue;
+      await repository.updateSortOrder(tx, schoolId, meal.id, sortOrder);
+      meal.sortOrder = sortOrder;
+    }
   }
 
   return {
@@ -228,32 +282,28 @@ export function createSchoolMealService(
         let suffix = 3;
         while (codes.has(`MEAL_${suffix}`)) suffix++;
 
-        const maxSortOrder = meals.reduce(
-          (max, meal) => Math.max(max, meal.sortOrder),
-          0,
-        );
-        const fields: SchoolMealFields = {
+        const fields: MealSettings = {
           name: input.name,
           servingStart: parseMealTime(input.servingStart ?? null),
           servingEnd: parseMealTime(input.servingEnd ?? null),
           cookCutoff: parseMealTime(input.cookCutoff ?? null),
-          sortOrder: input.sortOrder ?? maxSortOrder + 1,
           isActive: true,
         };
         validateTimes(fields);
-        if (fields.sortOrder > MAX_SCHOOL_MEAL_SORT_ORDER)
-          throw new RequestValidationError([
-            { field: "sortOrder", message: "Hãy chọn thứ tự từ 1 đến 32767." },
-          ]);
-
-        validateAgainstOtherMeals(
-          fields,
-          meals.filter((meal) => meal.deletedAt === null),
+        const remaining = meals.filter((meal) => meal.deletedAt === null);
+        validateAgainstOtherMeals(fields, remaining);
+        await validateTimeline(tx, schoolId, remaining, fields);
+        const created = await repository.create(
+          tx,
+          schoolId,
+          `MEAL_${suffix}`,
+          {
+            ...fields,
+            sortOrder: 1,
+          },
         );
-        return toResponse(
-          await repository.create(tx, schoolId, `MEAL_${suffix}`, fields),
-          false,
-        );
+        await renumberMeals(tx, schoolId, [...remaining, created]);
+        return toResponse(created, false);
       });
     },
 
@@ -267,7 +317,7 @@ export function createSchoolMealService(
         if (input.isActive === false && isLegacyMealCode(meal.code))
           throw new HttpError(409, "Không thể ẩn bữa ăn mặc định.");
 
-        const fields: SchoolMealFields = {
+        const fields: MealSettings = {
           name: input.name ?? meal.name,
           servingStart:
             input.servingStart === undefined
@@ -281,16 +331,15 @@ export function createSchoolMealService(
             input.cookCutoff === undefined
               ? meal.cookCutoff
               : parseMealTime(input.cookCutoff),
-          sortOrder: input.sortOrder ?? meal.sortOrder,
           isActive: input.isActive ?? meal.isActive,
         };
         validateTimes(fields);
         const meals = await repository.listForValidation(tx, schoolId);
-        validateAgainstOtherMeals(
-          fields,
-          meals.filter((other) => other.id !== id),
-        );
+        const others = meals.filter((other) => other.id !== id);
+        validateAgainstOtherMeals(fields, others);
+        await validateTimeline(tx, schoolId, others, fields);
         const updated = await repository.update(tx, schoolId, id, fields);
+        await renumberMeals(tx, schoolId, [...others, updated]);
         return toResponse(updated, false);
       });
     },
@@ -300,7 +349,11 @@ export function createSchoolMealService(
         const meal = await findEditableMeal(tx, schoolId, id);
         if (isLegacyMealCode(meal.code))
           throw new HttpError(409, "Không thể xóa bữa ăn mặc định.");
+        const meals = await repository.listForValidation(tx, schoolId);
+        const remaining = meals.filter((other) => other.id !== id);
+        await validateTimeline(tx, schoolId, remaining);
         await repository.softDelete(tx, schoolId, id, new Date());
+        await renumberMeals(tx, schoolId, remaining);
       });
     },
   };

@@ -16,6 +16,13 @@ import {
 import { createApiRouter } from "../src/routes";
 import type { AuthPrincipal } from "../src/types/auth";
 import { HttpError } from "../src/utils/http-error";
+import {
+  MISSING_SERVING_END,
+  MISSING_SERVING_START,
+  earlyCookPointMessage,
+  missingSecondBatchMealMessage,
+} from "../src/utils/meal-timeline";
+import { RequestValidationError } from "../src/utils/request-validation";
 
 const schoolId = "10000000-0000-4000-8000-000000000001";
 const otherSchoolId = "10000000-0000-4000-8000-000000000002";
@@ -84,6 +91,12 @@ const lunch = meal(1, "LUNCH", "Bữa trưa", {
 });
 const afternoon = meal(2, "AFTERNOON", "Bữa xế");
 const breakfast = meal(3, "MEAL_3", "Bữa sáng");
+const standardWindows = {
+  SUPPLY_REQUEST_BATCH_1: "05:30",
+  DELIVERY_RECEIPT_BATCH_1: "07:00",
+  SUPPLY_REQUEST_BATCH_2: "09:00",
+  DELIVERY_RECEIPT_BATCH_2: "10:30",
+};
 
 type MealRead = {
   where: { schoolId: string; id?: string; deletedAt?: null };
@@ -105,12 +118,14 @@ function fakeDatabase(
   options: {
     status?: "ACTIVE" | "INACTIVE";
     actor?: AuthPrincipal;
+    windows?: Record<string, string>;
     usage?: { schoolMealId: string; schoolId: string; weekStartDate: Date }[];
   } = {},
 ) {
   const rows = initial.map((row) => ({ ...row }));
   const transactions: unknown[] = [];
   const schoolWrites: unknown[] = [];
+  const mealWrites: { id: string; data: Partial<StoredMeal> }[] = [];
   let lockedSchoolId: string | undefined;
   const actor = options.actor ?? board;
 
@@ -128,7 +143,7 @@ function fakeDatabase(
       );
     }
     const usage = args.select.menuDayDishs;
-    if (!usage) return matching;
+    if (!usage) return matching.map((row) => ({ ...row }));
     assert.equal(usage.take, 1);
     const filter = usage.where.MenuDay.WeeklyMenu;
     return matching.map((row) => ({
@@ -178,6 +193,17 @@ function fakeDatabase(
         return Promise.resolve({ id: where.id });
       },
     },
+    schoolProcessWindow: {
+      findMany: ({ where }: { where: { schoolId: string } }) => {
+        assert.equal(where.schoolId, lockedSchoolId);
+        return Promise.resolve(
+          Object.entries(options.windows ?? {}).map(([process, clock]) => ({
+            process,
+            timeOfDay: time(clock),
+          })),
+        );
+      },
+    },
     schoolMeal: {
       findMany: (args: MealRead) => Promise.resolve(read(args)),
       findFirst: (args: MealRead) => {
@@ -187,9 +213,11 @@ function fakeDatabase(
       create: ({ data }: { data: Omit<StoredMeal, "id" | "deletedAt"> }) => {
         assert.equal(data.schoolId, lockedSchoolId);
         const { code, name, ...fields } = data;
+        assert(fields.sortOrder >= 1 && fields.sortOrder <= 32767);
         const row = meal(99, code, name, fields);
+        mealWrites.push({ id: row.id, data });
         rows.push(row);
-        return Promise.resolve(row);
+        return Promise.resolve({ ...row });
       },
       update: ({
         where,
@@ -207,8 +235,11 @@ function fakeDatabase(
             item.deletedAt === null,
         );
         assert.ok(row);
+        if (data.sortOrder !== undefined)
+          assert(data.sortOrder >= 1 && data.sortOrder <= 32767);
+        mealWrites.push({ id: row.id, data });
         Object.assign(row, data);
-        return Promise.resolve(row);
+        return Promise.resolve({ ...row });
       },
     },
   };
@@ -226,11 +257,12 @@ function fakeDatabase(
     rows,
     transactions,
     schoolWrites,
+    mealWrites,
     service: createSchoolMealService(undefined, () => Promise.resolve(db)),
   };
 }
 
-void test("TC19-3: create trims the name, allocates code and defaults sort order under a school lock", async () => {
+void test("TC19-3: create trims the name, allocates code and ranks by serving time under a school lock", async () => {
   const { service, rows, transactions } = fakeDatabase();
   const result = await service.create(
     validateSchoolMealCreate({
@@ -248,7 +280,7 @@ void test("TC19-3: create trims the name, allocates code and defaults sort order
     servingStart: "07:00",
     servingEnd: "08:00",
     cookCutoff: "07:00",
-    sortOrder: 3,
+    sortOrder: 1,
     isActive: true,
     isDefault: false,
     inUse: false,
@@ -279,7 +311,7 @@ void test("code allocation skips deleted meals and fills the first available cod
     board,
   );
   assert.equal(result.code, "MEAL_4");
-  assert.equal(result.sortOrder, 21);
+  assert.equal(result.sortOrder, 1);
 });
 
 void test("TC19-3: rejects duplicate names, overlapping active windows and invalid times", async () => {
@@ -346,8 +378,11 @@ void test("TC19-4: locks used and default meals, isolates tenants and soft-delet
   await assert.rejects(service.remove(breakfast.id, board), isHttp(404));
 });
 
-void test("sort order stays within smallint limits, including when the next default would overflow", async () => {
-  const { service } = fakeDatabase([lunch, { ...afternoon, sortOrder: 32767 }]);
+void test("sort order stays within smallint limits with legacy rank 32767 and accepts but ignores client rank", async () => {
+  const { service, rows } = fakeDatabase([
+    lunch,
+    { ...afternoon, sortOrder: 32767 },
+  ]);
   const create = (body: unknown) =>
     service.create(validateSchoolMealCreate(body), board);
   for (const sortOrder of [0, 1.5, 32768]) {
@@ -356,8 +391,14 @@ void test("sort order stays within smallint limits, including when the next defa
   for (const name of ["   ", "a".repeat(101)]) {
     assert.throws(() => create({ name }), isHttp(400));
   }
-  await assert.rejects(create({ name: "Bữa mới" }), isHttp(400));
-  assert.equal((await create({ name: "Bữa mới", sortOrder: 1 })).sortOrder, 1);
+  const result = await create({
+    name: "Bữa mới",
+    servingStart: "12:00",
+    servingEnd: "13:00",
+    sortOrder: 1,
+  });
+  assert.equal(result.sortOrder, 2);
+  assert.equal(rows[1].sortOrder, 3);
 });
 
 void test("PATCH merges existing times, clears nullable times and checks overlap on activation", async () => {
@@ -371,23 +412,27 @@ void test("PATCH merges existing times, clears nullable times and checks overlap
     service.update(inactive.id, validateSchoolMealUpdate(body), board);
   await assert.rejects(patch({ servingEnd: "11:00" }), isHttp(400));
   await assert.rejects(patch({ isActive: true }), isHttp(400, /Bữa trưa/));
-  const result = await patch({ servingEnd: null, isActive: true });
+  const result = await patch({ servingEnd: null });
   assert.equal(result.servingStart, "11:30");
   assert.equal(result.servingEnd, null);
-  assert.equal(result.isActive, true);
+  assert.equal(result.isActive, false);
+  await assert.rejects(patch({ isActive: true }), {
+    fields: [{ field: "servingEnd", message: MISSING_SERVING_END }],
+  });
 });
 
-void test("TC19-26: editing or clearing the default meal start writes only the meal", async () => {
+void test("TC19-26: editing the default meal start writes only the meal and clearing it is rejected", async () => {
   const { service, rows, transactions, schoolWrites } = fakeDatabase();
-  for (const servingStart of ["11:15", null]) {
-    const updated = await service.update(
-      lunch.id,
-      validateSchoolMealUpdate({ servingStart }),
-      board,
-    );
-    assert.equal(updated.servingStart, servingStart);
-  }
-  assert.equal(rows.find((row) => row.id === lunch.id)?.servingStart, null);
+  const patchStart = (servingStart: string | null) =>
+    service.update(lunch.id, validateSchoolMealUpdate({ servingStart }), board);
+  assert.equal((await patchStart("11:15")).servingStart, "11:15");
+  await assert.rejects(patchStart(null), {
+    fields: [{ field: "servingStart", message: MISSING_SERVING_START }],
+  });
+  assert.deepEqual(
+    rows.find((row) => row.id === lunch.id)?.servingStart,
+    time("11:15"),
+  );
   assert.deepEqual(transactions, ["Serializable", "Serializable"]);
   assert.deepEqual(schoolWrites, []);
 });
@@ -397,7 +442,7 @@ void test("GET sorts and projects school meals, with inUse through Friday in Vi�
     apis: ["Date"],
     now: new Date("2026-12-04T16:59:59Z"),
   });
-  const { service } = fakeDatabase(
+  const { service, mealWrites } = fakeDatabase(
     [
       { ...lunch, sortOrder: 2 },
       breakfast,
@@ -436,6 +481,7 @@ void test("GET sorts and projects school meals, with inUse through Friday in Vi�
   context.mock.timers.tick(1000);
   const saturday = await service.list(teacher);
   assert.equal(saturday[1].inUse, false);
+  assert.deepEqual(mealWrites, []);
 });
 
 void test("TC19-5: router requires management permission for writes and school scope for reads", async (context) => {
@@ -513,10 +559,32 @@ void test("TC19-5: router requires management permission for writes and school s
       .status,
     400,
   );
-  const created = await fetch(path, json("POST", { name: "Bữa tối" }));
+  const missingEnd = await fetch(
+    path,
+    json("POST", { name: "Bữa tối", servingStart: "17:00" }),
+  );
+  assert.equal(missingEnd.status, 400);
+  const missingEndBody = (await missingEnd.json()) as {
+    error: { fields: unknown[] };
+  };
+  assert.deepEqual(missingEndBody.error.fields, [
+    { field: "servingEnd", message: MISSING_SERVING_END },
+  ]);
+  const created = await fetch(
+    path,
+    json("POST", {
+      name: "Bữa tối",
+      servingStart: "17:00",
+      servingEnd: "18:00",
+      sortOrder: 32767,
+    }),
+  );
   assert.equal(created.status, 201);
-  const body = (await created.json()) as { data: { id: string; code: string } };
+  const body = (await created.json()) as {
+    data: { id: string; code: string; sortOrder: number };
+  };
   assert.equal(body.data.code, "MEAL_3");
+  assert.equal(body.data.sortOrder, 2);
   assert.equal(
     (await fetch(`${path}/${body.data.id}`, json("PATCH", { name: "Bữa đêm" })))
       .status,
@@ -526,4 +594,200 @@ void test("TC19-5: router requires management permission for writes and school s
     (await fetch(`${path}/${body.data.id}`, { method: "DELETE" })).status,
     200,
   );
+});
+
+void test("D2: current meal errors point to the cook cutoff or serving start", async () => {
+  const { service, mealWrites } = fakeDatabase(undefined, {
+    windows: standardWindows,
+  });
+  for (const [field, clock] of [
+    ["cookCutoff", "06:59"],
+    ["servingStart", "06:45"],
+  ] as const) {
+    const name = "Bữa sáng";
+    await assert.rejects(
+      service.create(
+        validateSchoolMealCreate({
+          name,
+          servingStart: "07:30",
+          servingEnd: "08:00",
+          [field]: clock,
+        }),
+        board,
+      ),
+      {
+        statusCode: 400,
+        fields: [
+          {
+            field,
+            message: earlyCookPointMessage(
+              {
+                meal: { name },
+                cookPoint: clock,
+                receiptTime: "07:00",
+              },
+              "currentMeal",
+            ),
+          },
+        ],
+      },
+    );
+  }
+  assert.deepEqual(mealWrites, []);
+});
+
+void test("D6/D15: configuring one default meal succeeds while the other has no serving times", async () => {
+  const hidden = { ...breakfast, isActive: false };
+  const { service } = fakeDatabase(
+    [{ ...lunch, servingStart: null, servingEnd: null }, afternoon, hidden],
+    { windows: standardWindows },
+  );
+  const updated = await service.update(
+    lunch.id,
+    {
+      servingStart: "11:00",
+      servingEnd: "12:00",
+    },
+    board,
+  );
+  assert.equal(updated.servingStart, "11:00");
+  assert.equal(
+    (await service.update(hidden.id, { name: "Bữa ẩn" }, board)).name,
+    "Bữa ẩn",
+  );
+  await assert.rejects(service.update(hidden.id, { isActive: true }, board), {
+    fields: [
+      { field: "servingStart", message: MISSING_SERVING_START },
+      { field: "servingEnd", message: MISSING_SERVING_END },
+    ],
+  });
+});
+
+void test("D3/D7: editing, hiding or removing the last qualifying meal is rejected", async () => {
+  const late = {
+    ...breakfast,
+    servingStart: time("10:30"),
+    servingEnd: time("11:00"),
+  };
+  const deleted = meal(4, "MEAL_4", "Bữa đã xóa", {
+    servingStart: time("13:00"),
+    deletedAt: date("2026-12-01"),
+  });
+  const { service, mealWrites } = fakeDatabase([late, afternoon, deleted], {
+    windows: standardWindows,
+  });
+  const error = {
+    statusCode: 400,
+    fields: [
+      { field: "timeline", message: missingSecondBatchMealMessage("10:30") },
+    ],
+  };
+  await assert.rejects(
+    service.update(late.id, { servingStart: "10:00" }, board),
+    error,
+  );
+  await assert.rejects(
+    service.update(late.id, { isActive: false }, board),
+    error,
+  );
+  await assert.rejects(service.remove(late.id, board), error);
+  assert.deepEqual(mealWrites, []);
+
+  const withLunch = fakeDatabase([late, lunch, afternoon, deleted], {
+    windows: standardWindows,
+  }).service;
+  assert.equal(
+    (await withLunch.update(late.id, { isActive: false }, board)).isActive,
+    false,
+  );
+  await withLunch.remove(late.id, board);
+});
+
+void test("D13/D14: unrelated or partial edits preserve all old violations in the error response", async () => {
+  const early = {
+    ...breakfast,
+    servingStart: time("06:20"),
+    servingEnd: time("06:30"),
+  };
+  const other = meal(4, "MEAL_4", "Bữa sớm", {
+    servingStart: time("06:40"),
+    servingEnd: time("06:55"),
+  });
+  const expected = (row: StoredMeal, cookPoint: string) => ({
+    field: "timeline",
+    message: earlyCookPointMessage(
+      { meal: row, cookPoint, receiptTime: "07:00" },
+      "otherMeal",
+    ),
+  });
+  const { service, mealWrites } = fakeDatabase([early, other, lunch], {
+    windows: standardWindows,
+  });
+  await assert.rejects(
+    service.update(lunch.id, { name: "Bữa chính" }, board),
+    (error) => {
+      assert(error instanceof RequestValidationError);
+      assert.deepEqual(error.fields, [
+        expected(early, "06:20"),
+        expected(other, "06:40"),
+      ]);
+      return true;
+    },
+  );
+  const fix = { servingStart: "07:00", servingEnd: "07:30" };
+  await assert.rejects(service.update(early.id, fix, board), {
+    fields: [expected(other, "06:40")],
+  });
+  assert.deepEqual(mealWrites, []);
+
+  const oneViolation = fakeDatabase([early, lunch], {
+    windows: standardWindows,
+  }).service;
+  assert.equal(
+    (await oneViolation.update(early.id, fix, board)).servingStart,
+    "07:00",
+  );
+});
+
+void test("D9: insert, reschedule and remove rank all non-deleted meals by serving time", async () => {
+  const early = {
+    ...breakfast,
+    servingStart: time("07:30"),
+    servingEnd: time("08:00"),
+    sortOrder: 1,
+  };
+  const untimed = meal(5, "MEAL_5", "Bữa ẩn", {
+    isActive: false,
+    sortOrder: 2,
+  });
+  const deleted = meal(4, "MEAL_4", "Bữa cũ", {
+    deletedAt: date("2026-12-01"),
+    sortOrder: 99,
+  });
+  const { service, rows, mealWrites } = fakeDatabase(
+    [early, { ...lunch, sortOrder: 2 }, untimed, deleted],
+    { windows: standardWindows },
+  );
+  const ranks = () => rows.map((row) => row.sortOrder);
+  const middle = await service.create(
+    {
+      name: "Bữa giữa",
+      servingStart: "09:30",
+      servingEnd: "10:00",
+      sortOrder: 20,
+    },
+    board,
+  );
+  assert.equal(middle.sortOrder, 2);
+  assert.deepEqual(ranks(), [1, 3, 4, 99, 2]);
+  assert(mealWrites.every(({ id }) => id !== early.id && id !== deleted.id));
+  const moved = await service.update(
+    middle.id,
+    { servingStart: "07:00", servingEnd: "07:30", sortOrder: 5 },
+    board,
+  );
+  assert.equal(moved.sortOrder, 1);
+  assert.deepEqual(ranks(), [2, 3, 4, 99, 1]);
+  await service.remove(middle.id, board);
+  assert.deepEqual(ranks(), [1, 2, 3, 99, 1]);
 });
