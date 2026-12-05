@@ -35,7 +35,7 @@ export interface SupplyWeekSupplierTotalDTO {
 export interface SupplyWeekDemandResponseDTO {
   weekStart: string;
   weekEnd: string;
-  /** Giờ giao mặc định (HH:mm): mốc "Nhận đơn hàng đợt 1" của trường, chưa cấu hình thì 06:30. */
+  /** Giờ giao gợi ý (HH:mm) cho mọi ngày: 06:30; BQL NL đổi từng ngày trên form. */
   defaultDeliveryTime: string;
   /** Tuần đã có yêu cầu Đợt 1. */
   created: boolean;
@@ -81,6 +81,9 @@ export interface SupplyWeekResponseDTO {
   weekEnd: string;
   note: string | null;
   vehiclePlate: string | null;
+  /** Tài xế NCC nhập khi tiếp nhận tuần; null khi chưa tiếp nhận hoặc tiếp nhận trước khi có thông tin này. */
+  driverName: string | null;
+  driverPhone: string | null;
   acceptedAt: string | null;
   acceptedByName: string | null;
   status: SupplyWeekStatus;

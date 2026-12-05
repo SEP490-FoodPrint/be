@@ -24,6 +24,7 @@ import type {
   ProcessReminderRoleRow,
   ProcessReminderRuleRow,
   ProcessReminderSchoolRow,
+  WeeklyDeliveryOrderRow,
 } from "../src/modules/school-time-window/process-reminder.repository";
 import {
   runProcessReminders,
@@ -94,6 +95,8 @@ interface FakeState {
   hideExistingDispatches?: boolean;
   claimError?: Error;
   queueError?: Error;
+  weeklyOrders?: WeeklyDeliveryOrderRow[];
+  weeklyRequestMissing?: boolean;
 }
 
 /** Repository giả + transaction giả có rollback, ghi lại lời gọi để kiểm tra. */
@@ -109,6 +112,7 @@ function fakeJob(state: FakeState) {
       batchNo: number;
     }[],
     claims: 0,
+    weeklyRequestMissing: [] as { schoolId: string; weekStart: Date }[],
   };
   const repository: ProcessReminderRepository = {
     activeRules: () => Promise.resolve(state.rules),
@@ -134,6 +138,11 @@ function fakeJob(state: FakeState) {
         return Promise.resolve(false);
       dispatches.push(claim);
       return Promise.resolve(true);
+    },
+    weeklyDeliveryOrders: () => Promise.resolve(state.weeklyOrders ?? []),
+    weeklyRequestMissing: (_db, schoolId, weekStart) => {
+      calls.weeklyRequestMissing.push({ schoolId, weekStart });
+      return Promise.resolve(state.weeklyRequestMissing ?? false);
     },
     queueEmails: (_tx, rows) => {
       if (state.queueError) return Promise.reject(state.queueError);
@@ -678,4 +687,100 @@ void test("runtime: tick mỗi phút, không chạy chồng, lỗi chỉ ghi log
   assert.equal(cancelled, true);
   tick();
   assert.equal(runs, 2);
+});
+
+void test("specs/batch1-order-mode FR-008: đơn Đợt 1 theo tuần nhắc nhà cung cấp trước giờ giao riêng của đơn, không gửi trùng", async () => {
+  const supplier = { email: "ncc@anphat.vn", fullName: "NCC An Phát" };
+  const order: WeeklyDeliveryOrderRow = {
+    id: "20000000-0000-4000-8000-000000000001",
+    schoolId: SCHOOL_ID,
+    requestedDeliveryDate: day(MONDAY),
+    requestedDeliveryTime: time("05:00"),
+    School: { name: SCHOOL_NAME },
+    Supplier: { users: [supplier] },
+  };
+  const job = fakeJob({
+    rules: [{ process: "DELIVERY_RECEIPT_BATCH_1", minutesBefore: 30 }],
+    supplierUsers: () => [],
+    weeklyOrders: [order],
+  });
+  // Mốc chung của trường là 06:00, nhưng đơn tuần giao 05:00: nhắc lúc 04:30.
+  assert.deepEqual(await job.run(vn(MONDAY, "04:30")), {
+    dispatched: 1,
+    emails: 1,
+  });
+  assert.equal(job.outbox[0].recipientEmail, "ncc@anphat.vn");
+  assert.match(job.outbox[0].subject, /05:00/);
+  assert.match(
+    job.outbox[0].menuEventKey,
+    new RegExp(`^process-reminder/order/${order.id}/30/`),
+  );
+  // Lượt sau trong cửa sổ 10 phút không gửi lại.
+  assert.deepEqual(await job.run(vn(MONDAY, "04:35")), {
+    dispatched: 0,
+    emails: 0,
+  });
+  // Chưa tới giờ nhắc của đơn thì không gửi.
+  const early = fakeJob({
+    rules: [{ process: "DELIVERY_RECEIPT_BATCH_1", minutesBefore: 30 }],
+    weeklyOrders: [order],
+  });
+  assert.deepEqual(await early.run(vn(MONDAY, "04:00")), {
+    dispatched: 0,
+    emails: 0,
+  });
+});
+
+void test("specs/batch1-order-mode FR-009: trường tự động theo tuần chỉ nhắc tạo yêu cầu khi tuần sau đã duyệt thực đơn mà chưa có yêu cầu", async () => {
+  const ingredientStaff = { email: "bqlnl@hoasen.edu.vn", fullName: "BQL NL" };
+  const withWindow = school({
+    processWindows: [
+      {
+        process: "SUPPLY_REQUEST_BATCH_1",
+        dayOfWeek: null,
+        timeOfDay: time("08:00"),
+      },
+    ],
+  });
+  const missing = fakeJob({
+    rules: [{ process: "SUPPLY_REQUEST_BATCH_1", minutesBefore: 30 }],
+    schools: [withWindow],
+    schoolUsers: [ingredientStaff],
+    weeklyRequestMissing: true,
+  });
+  assert.deepEqual(await missing.run(vn(MONDAY, "07:30")), {
+    dispatched: 1,
+    emails: 1,
+  });
+  assert.deepEqual(missing.calls.weeklyRequestMissing, [
+    { schoolId: SCHOOL_ID, weekStart: day("2026-12-14") },
+  ]);
+  assert.match(
+    missing.outbox[0].subject,
+    /Nhắc tạo yêu cầu nhập hàng Đợt 1 tuần 14\/12\/2026 – 18\/12\/2026/,
+  );
+
+  const created = fakeJob({
+    rules: [{ process: "SUPPLY_REQUEST_BATCH_1", minutesBefore: 30 }],
+    schools: [withWindow],
+    schoolUsers: [ingredientStaff],
+    weeklyRequestMissing: false,
+  });
+  assert.deepEqual(await created.run(vn(MONDAY, "07:30")), {
+    dispatched: 0,
+    emails: 0,
+  });
+
+  // Trường xác nhận từng ngày: nhắc tạo đơn mỗi ngày, không cần kiểm tra yêu cầu tuần.
+  const daily = fakeJob({
+    rules: [{ process: "SUPPLY_REQUEST_BATCH_1", minutesBefore: 30 }],
+    schools: [{ ...withWindow, batch1OrderMode: "DAILY_MANUAL" }],
+    schoolUsers: [ingredientStaff],
+  });
+  assert.deepEqual(await daily.run(vn(MONDAY, "07:30")), {
+    dispatched: 1,
+    emails: 1,
+  });
+  assert.equal(daily.calls.weeklyRequestMissing.length, 0);
+  assert.match(daily.outbox[0].subject, /Tạo yêu cầu nhập hàng đợt 1/);
 });

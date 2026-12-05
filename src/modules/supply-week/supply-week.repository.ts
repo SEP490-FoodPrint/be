@@ -14,6 +14,8 @@ export const supplyWeekSelect = {
   weekStartDate: true,
   note: true,
   vehiclePlate: true,
+  driverName: true,
+  driverPhone: true,
   acceptedAt: true,
   createdAt: true,
   school: { select: { id: true, name: true } },
@@ -132,16 +134,6 @@ export const supplyWeekRepository = {
           : [],
       ),
     );
-  },
-
-  async defaultDeliveryTime(tx: Tx, schoolId: string) {
-    const row = await tx.schoolProcessWindow.findUnique({
-      where: {
-        schoolId_process: { schoolId, process: "DELIVERY_RECEIPT_BATCH_1" },
-      },
-      select: { timeOfDay: true },
-    });
-    return row?.timeOfDay ?? null;
   },
 
   countSchoolWeeks(tx: Tx, schoolId: string, weekStart: Date) {
@@ -373,7 +365,13 @@ export const supplyWeekRepository = {
   markWeekAccepted(
     tx: Tx,
     id: string,
-    data: { vehiclePlate: string; acceptedByUserId: string; acceptedAt: Date },
+    data: {
+      vehiclePlate: string;
+      driverName: string;
+      driverPhone: string;
+      acceptedByUserId: string;
+      acceptedAt: Date;
+    },
   ) {
     return tx.supplyRequestWeek.update({
       where: { id },

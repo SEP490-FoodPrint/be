@@ -82,12 +82,47 @@ export const supplyWeekDayUpdateBodySchema = z
     "Không có thông tin cần sửa",
   );
 
+/** Tên người: chữ cái (có dấu), khoảng trắng, dấu chấm, gạch nối, nháy đơn; bắt đầu bằng chữ cái. */
+export const DRIVER_NAME_PATTERN = /^\p{L}[\p{L}\p{M} .'-]*$/u;
+/** Di động Việt Nam sau khi chuẩn hóa: 0 + đầu số 3/5/7/8/9 + 8 số. */
+export const DRIVER_PHONE_PATTERN = /^0[35789]\d{8}$/;
+/** Bỏ khoảng trắng, dấu chấm, gạch nối, ngoặc; đầu +84 / 84 đổi thành 0. */
+export function normalizeDriverPhone(value: string) {
+  const digits = value.replace(/[\s.()-]/g, "");
+  if (digits.startsWith("+84")) return `0${digits.slice(3)}`;
+  if (/^84\d{9}$/.test(digits)) return `0${digits.slice(2)}`;
+  return digits;
+}
+
 export const supplyWeekAcceptBodySchema = z.strictObject({
   vehiclePlate: z
     .string({ error: "Biển số xe là bắt buộc" })
     .trim()
     .min(1, { error: "Biển số xe không được để trống" })
     .max(40, { error: "Biển số xe chỉ nhận tối đa 40 ký tự" }),
+  driverName: z
+    .string({ error: "Tên tài xế là bắt buộc" })
+    .trim()
+    .transform((value) => value.replace(/\s+/g, " "))
+    .pipe(
+      z
+        .string()
+        .min(2, { error: "Tên tài xế phải có ít nhất 2 ký tự" })
+        .max(100, { error: "Tên tài xế chỉ nhận tối đa 100 ký tự" })
+        .regex(DRIVER_NAME_PATTERN, {
+          error: "Tên tài xế chỉ gồm chữ cái và khoảng trắng",
+        }),
+    ),
+  driverPhone: z
+    .string({ error: "Số điện thoại tài xế là bắt buộc" })
+    .trim()
+    .transform(normalizeDriverPhone)
+    .pipe(
+      z.string().regex(DRIVER_PHONE_PATTERN, {
+        error:
+          "Số điện thoại tài xế không hợp lệ (di động Việt Nam 10 số, ví dụ 0912345678)",
+      }),
+    ),
   sources: z
     .array(
       z.strictObject({
