@@ -52,6 +52,12 @@ export const cookingModeBodySchema = z.strictObject({
   }),
 });
 
+export const batch1OrderModeBodySchema = z.strictObject({
+  batch1OrderMode: z.enum(["WEEKLY_AUTO", "DAILY_MANUAL"], {
+    error: "Cách nhập hàng Đợt 1 không hợp lệ",
+  }),
+});
+
 const TIME_REGEX = /^(?:[01]\d|2[0-3]):[0-5]\d$/;
 
 export const mealTimesBodySchema = z
@@ -294,6 +300,14 @@ export function validateOrganizationListQuery(value: unknown) {
 
 export function validateCookingMode(value: unknown) {
   const result = cookingModeBodySchema.safeParse(value);
+  if (!result.success) {
+    throw new OrganizationValidationError(mapZodIssues(result.error.issues));
+  }
+  return result.data;
+}
+
+export function validateBatch1OrderMode(value: unknown) {
+  const result = batch1OrderModeBodySchema.safeParse(value);
   if (!result.success) {
     throw new OrganizationValidationError(mapZodIssues(result.error.issues));
   }

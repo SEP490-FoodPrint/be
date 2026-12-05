@@ -1,8 +1,15 @@
 import type { WardLocationDTO } from "../../utils/ward-location";
-import type { CookingMode } from "../../generated/prisma/client";
+import type {
+  Batch1OrderMode,
+  CookingMode,
+} from "../../generated/prisma/client";
 
 export interface CookingModeResponseDTO {
   cookingMode: CookingMode | null;
+}
+
+export interface Batch1OrderModeResponseDTO {
+  batch1OrderMode: Batch1OrderMode;
 }
 
 export interface MealTimesResponseDTO {

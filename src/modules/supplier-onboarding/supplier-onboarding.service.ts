@@ -1161,12 +1161,19 @@ export function createOrderIntakeService(
             400,
             `${mismatched.Ingredient.name} không phải ${body.orderType === "DRY_STOCK" ? "Đồ lưu kho" : "Đồ tươi"}.`,
           );
-        // Đợt 1 đồ tươi chỉ tạo theo tuần (specs/weekly-batch1-order FR-009).
-        if (body.orderType === "DIRECT_USE" && body.batchNo === 1)
-          throw new HttpError(
-            409,
-            'Đợt 1 đồ tươi tạo theo tuần: dùng "Tạo yêu cầu Đợt 1 theo tuần" ở màn Đồ tươi.',
-          );
+        // Trường chọn "Tự động theo tuần": Đợt 1 đồ tươi chỉ tạo theo tuần (specs/weekly-batch1-order FR-009).
+        // Trường chọn "Xác nhận từng ngày": BQL NL tạo đơn Đợt 1 theo ngày như trước.
+        if (body.orderType === "DIRECT_USE" && body.batchNo === 1) {
+          const school = await tx.school.findUnique({
+            where: { id: schoolId },
+            select: { batch1OrderMode: true },
+          });
+          if ((school?.batch1OrderMode ?? "WEEKLY_AUTO") === "WEEKLY_AUTO")
+            throw new HttpError(
+              409,
+              'Đợt 1 đồ tươi tạo theo tuần: dùng "Tạo yêu cầu Đợt 1 theo tuần" ở màn Đồ tươi.',
+            );
+        }
         if (body.orderType === "DIRECT_USE" && body.batchNo === 2) {
           // Mỗi lớp chốt đủ các bữa có thực đơn cho khối (UC 22).
           const notFinalized = (

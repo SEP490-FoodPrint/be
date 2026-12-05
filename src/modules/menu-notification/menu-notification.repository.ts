@@ -14,7 +14,7 @@ const menuSelect = {
   status: true,
   isSchoolWide: true,
   createdByUserId: true,
-  School: { select: { name: true } },
+  School: { select: { name: true, batch1OrderMode: true } },
   User: { select: { fullName: true } },
   grades: { select: { gradeId: true, grade: { select: { name: true } } } },
   menuReviewRecords: { select: { id: true }, take: 1 },

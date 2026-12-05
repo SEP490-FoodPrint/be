@@ -42,6 +42,7 @@ import {
   generateAcademicWeeks,
 } from "../../utils/date-time";
 import type {
+  Batch1OrderModeRequestDTO,
   CookingModeRequestDTO,
   MealTimesRequestDTO,
   SamplePolicyRequestDTO,
@@ -66,6 +67,7 @@ import type {
   PublicWeeklyMenuDTO,
   AvailableWeekSummaryDTO,
   CookingModeResponseDTO,
+  Batch1OrderModeResponseDTO,
   MealTimesResponseDTO,
   SamplePolicyResponseDTO,
   DeliveryInspectionRolesResponseDTO,
@@ -168,6 +170,23 @@ function assertCookingModeManager(
     !principal.schoolId
   )
     throw new HttpError(403, "Chỉ Ban Giám hiệu được cấu hình chế độ nấu");
+}
+
+const BATCH1_ORDER_MODE_PERMISSION = "school_batch1_order_mode.manage";
+
+function assertBatch1OrderModeManager(
+  principal: AuthPrincipal,
+): asserts principal is AuthPrincipal & { schoolId: string } {
+  assertPermission(principal, BATCH1_ORDER_MODE_PERMISSION);
+  if (
+    principal.role !== ROLES.SCHOOL_MANAGEMENT_BOARD ||
+    principal.orgType !== "SCHOOL" ||
+    !principal.schoolId
+  )
+    throw new HttpError(
+      403,
+      "Chỉ Ban Giám hiệu được cấu hình cách nhập hàng Đợt 1",
+    );
 }
 
 const MEAL_TIMES_PERMISSION = "school_meal_times.manage";
@@ -352,6 +371,43 @@ export function createOrganizationService(
           if (current.cookingMode === input.cookingMode) return current;
           await assertSchoolMealSettingsUnlocked(tx, schoolId, "chế độ nấu");
           return data.updateCookingMode(tx, schoolId, input.cookingMode);
+        },
+      );
+    },
+
+    // BGH cấu hình; BQL NL (người tạo yêu cầu nhập hàng) chỉ đọc để biết luồng tạo Đợt 1.
+    async getBatch1OrderMode(
+      principal: AuthPrincipal,
+    ): Promise<Batch1OrderModeResponseDTO> {
+      assertPermission(
+        principal,
+        BATCH1_ORDER_MODE_PERMISSION,
+        "supply_request.create",
+      );
+      if (principal.orgType !== "SCHOOL" || !principal.schoolId)
+        throw new HttpError(403, "Bạn không có quyền thực hiện thao tác này");
+      return data.findBatch1OrderMode(principal.schoolId);
+    },
+
+    // Chỉ áp dụng cho ngày chưa có đơn Đợt 1; yêu cầu tuần đã tạo vẫn chạy đến hết tuần.
+    async updateBatch1OrderMode(
+      input: Batch1OrderModeRequestDTO,
+      principal: AuthPrincipal,
+    ): Promise<Batch1OrderModeResponseDTO> {
+      assertBatch1OrderModeManager(principal);
+      return withSchoolTransaction(
+        await getClient(),
+        principal,
+        BATCH1_ORDER_MODE_PERMISSION,
+        async (tx, actor, schoolId) => {
+          assertBatch1OrderModeManager(actor);
+          const current = await data.findBatch1OrderMode(schoolId, tx);
+          if (current.batch1OrderMode === input.batch1OrderMode) return current;
+          return data.updateBatch1OrderMode(
+            tx,
+            schoolId,
+            input.batch1OrderMode,
+          );
         },
       );
     },
