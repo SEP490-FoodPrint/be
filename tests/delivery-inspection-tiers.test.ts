@@ -313,6 +313,7 @@ function createInspectionFixture(options?: {
   }>;
   status?: string;
   approvals?: Array<{ roleCode: string; decision: "APPROVE" | "REJECT" }>;
+  supplyRequest?: Record<string, unknown>;
 }) {
   const deliveryId = uid(100);
   const now = new Date("2026-11-19T06:00:00Z");
@@ -450,6 +451,7 @@ function createInspectionFixture(options?: {
               deliveries: approvals.filter((a) => a.decision === "REJECT")
                 .length,
             },
+            ...options?.supplyRequest,
           },
           inspectionRoles: snapshotTiers.map((s) => ({
             tier: s.tier,
@@ -1049,4 +1051,36 @@ void test("Ảnh kiểm nhận: duyệt chính và Không đạt bắt buộc �
     kitchenPrincipal,
   );
   assert.equal(kitchen.status, "PENDING_APPROVAL");
+});
+
+// ==========================================
+// Hạn giao đơn Đợt 1 theo tuần (specs/batch1-weekly-shared-time FR-006)
+// ==========================================
+void test("đơn Đợt 1 theo tuần: quá hạn giao thì không xác nhận xe đến; đúng hoặc sớm hơn thì nhận", async () => {
+  // Giờ test: 2026-11-19T06:00Z = 13:00 giờ Việt Nam.
+  const weekly = (time: string) => ({
+    weekId: uid(700),
+    requestedDeliveryDate: new Date("2026-11-19T00:00:00.000Z"),
+    requestedDeliveryTime: new Date(`1970-01-01T${time}:00.000Z`),
+  });
+  const late = createInspectionFixture({ supplyRequest: weekly("06:15") });
+  await assert.rejects(
+    late.service.arrive(late.deliveryId, {}, {}, kitchenPrincipal),
+    (err: unknown) => {
+      assert(err instanceof HttpError);
+      assert.equal(err.statusCode, 409);
+      assert.match(err.message, /quá hạn giao 06:15 ngày 19\/11\/2026/);
+      return true;
+    },
+  );
+  assert.equal(late.getStatus(), "IN_TRANSIT");
+
+  const onTime = createInspectionFixture({ supplyRequest: weekly("13:00") });
+  const result = await onTime.service.arrive(
+    onTime.deliveryId,
+    {},
+    {},
+    kitchenPrincipal,
+  );
+  assert.equal(result.status, "ARRIVED");
 });

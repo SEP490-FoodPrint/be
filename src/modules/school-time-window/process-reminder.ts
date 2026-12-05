@@ -464,7 +464,7 @@ export function buildProcessReminderEmail(
         preheader: `Thực đơn tuần ${week} đã duyệt nhưng chưa có yêu cầu nhập hàng Đợt 1.`,
         greeting,
         intro: [
-          `Thực đơn tuần ${week} của ${reminder.schoolName} đã được duyệt nhưng chưa có yêu cầu nhập hàng Đợt 1. Vui lòng tạo yêu cầu cho cả tuần và đặt giờ giao từng ngày.`,
+          `Thực đơn tuần ${week} của ${reminder.schoolName} đã được duyệt nhưng chưa có yêu cầu nhập hàng Đợt 1. Vui lòng tạo yêu cầu cho cả tuần; hạn giao mọi ngày là mốc "Nhận đơn hàng đợt 1" của trường.`,
           `Đây là lời nhắc trước mốc ${time} ${day} ${lead}.`,
         ],
         fields: [
@@ -512,13 +512,15 @@ export function buildProcessReminderEmail(
     };
   }
 
-  const startsAt = `bắt đầu lúc ${time}`;
+  // Nhận hàng: mốc của trường là hạn giao — NCC giao đúng hoặc sớm hơn, quá hạn trường không nhận.
+  const receipt = isDeliveryReceiptProcess(reminder.process);
+  const startsAt = receipt ? `hạn giao ${time}` : `bắt đầu lúc ${time}`;
   const subject = truncateSubject(
     `[FoodPrint] Nhắc lịch: ${label} ${startsAt} ngày ${date}`,
   );
   const intro = isDeliveryReceiptProcess(reminder.process)
     ? [
-        `${reminder.schoolName} nhận đơn hàng đồ tươi đợt ${DELIVERY_RECEIPT_BATCH_NO[reminder.process]} ${startsAt} ${day}. Vui lòng sắp xếp giao hàng đúng giờ.`,
+        `Hạn giao đơn hàng đồ tươi đợt ${DELIVERY_RECEIPT_BATCH_NO[reminder.process]} cho ${reminder.schoolName} là ${time} ${day}. Vui lòng giao đúng hoặc sớm hơn giờ này; quá hạn trường không nhận hàng.`,
         `Đây là lời nhắc trước mốc ${lead}.`,
       ]
     : [
@@ -534,7 +536,12 @@ export function buildProcessReminderEmail(
       fields: [
         { label: "Quy trình", value: label },
         { label: "Trường", value: reminder.schoolName },
-        { label: "Thời gian", value: `Bắt đầu lúc ${time}, ${day}` },
+        {
+          label: "Thời gian",
+          value: receipt
+            ? `Hạn giao ${time}, ${day}`
+            : `Bắt đầu lúc ${time}, ${day}`,
+        },
       ],
       outro: [AUTO_NOTE],
     },

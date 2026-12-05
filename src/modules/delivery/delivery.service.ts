@@ -846,6 +846,42 @@ async function receiptIssue(
   }
 }
 
+/**
+ * Hạn giao của đơn Đợt 1 theo tuần = ngày giao + mốc "Nhận đơn hàng đợt 1" của trường lúc tạo (giờ Việt Nam).
+ * Nhà cung cấp giao đúng hoặc sớm hơn hạn; quá hạn trường không nhận (specs/batch1-weekly-shared-time FR-006).
+ * Trả thông báo lỗi khi đã quá hạn, `null` khi còn hạn hoặc đơn không có hạn giao.
+ */
+export function deliveryDeadlineMissed(
+  request: {
+    weekId?: string | null;
+    requestedDeliveryDate?: Date | null;
+    requestedDeliveryTime?: Date | null;
+  } | null,
+  at: Date,
+): string | null {
+  if (
+    !request?.weekId ||
+    !request.requestedDeliveryDate ||
+    !request.requestedDeliveryTime
+  )
+    return null;
+  const date = request.requestedDeliveryDate;
+  const time = request.requestedDeliveryTime;
+  const deadline = new Date(
+    Date.UTC(
+      date.getUTCFullYear(),
+      date.getUTCMonth(),
+      date.getUTCDate(),
+      time.getUTCHours() - 7,
+      time.getUTCMinutes(),
+    ),
+  );
+  if (at.getTime() <= deadline.getTime()) return null;
+  const hhmm = time.toISOString().slice(11, 16);
+  const dmy = date.toISOString().slice(0, 10).split("-").reverse().join("/");
+  return `Đã quá hạn giao ${hhmm} ngày ${dmy}: trường không nhận đợt giao này.`;
+}
+
 export function createDeliveryInspectionService(
   connect: () => Promise<PrismaClient> = getPrisma,
   now = () => new Date(),
@@ -907,6 +943,8 @@ export function createDeliveryInspectionService(
           if (row.status !== "IN_TRANSIT" || row.arrivedAt !== null) {
             throw new HttpError(409, "Đợt giao này không thể xác nhận xe đến.");
           }
+          const lateBy = deliveryDeadlineMissed(row.SupplyRequest, now());
+          if (lateBy) throw new HttpError(409, lateBy);
           const isDryOnly = isDryDelivery(row);
           const schoolTiersRows = await inspections.findSchoolInspectionTiers(
             tx,
