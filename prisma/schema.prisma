@@ -1643,6 +1643,9 @@ model School {
   websiteUrl                  String?                        @map("website_url") @db.Text
   /// Configured by authorized school actor; SEPARATE_BY_LOT or COMBINE_LOTS. NULL until configured; kitchen cannot override in CookingBatch.
   cookingMode                 CookingMode?                   @map("cooking_mode")
+  /// Cách nhập hàng Đợt 1 đồ tươi do BGH cấu hình: WEEKLY_AUTO (yêu cầu tuần, tự giao theo giờ đã đặt)
+  /// hoặc DAILY_MANUAL (BQL NL tạo và xác nhận đơn Đợt 1 từng ngày).
+  batch1OrderMode             Batch1OrderMode                @default(WEEKLY_AUTO) @map("batch1_order_mode")
   /// specs/school-time-windows: hạn dùng tối thiểu (ngày) khi tiếp nhận đồ lưu kho; NULL = mặc định 7. CHECK 1–365 trong migration SQL.
   dryStockMinShelfDays        Int?                           @map("dry_stock_min_shelf_days") @db.SmallInt
   status                      EntityStatus                   @default(ACTIVE)
@@ -2372,6 +2375,14 @@ enum CookingMode {
   COMBINE_LOTS
 
   @@map("cooking_mode")
+  @@schema("foodprint")
+}
+
+enum Batch1OrderMode {
+  WEEKLY_AUTO
+  DAILY_MANUAL
+
+  @@map("batch1_order_mode")
   @@schema("foodprint")
 }
 

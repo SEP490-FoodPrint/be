@@ -67,6 +67,21 @@ export function createOrganizationRouter(
     controller.updateCookingMode,
   );
   router.get(
+    "/me/batch1-order-mode",
+    authHandler,
+    requirePermission(
+      "school_batch1_order_mode.manage",
+      "supply_request.create",
+    ),
+    controller.getBatch1OrderMode,
+  );
+  router.patch(
+    "/me/batch1-order-mode",
+    authHandler,
+    requirePermission("school_batch1_order_mode.manage"),
+    controller.updateBatch1OrderMode,
+  );
+  router.get(
     "/me/sample-policy",
     authHandler,
     requirePermission("school_sample_policy.manage"),

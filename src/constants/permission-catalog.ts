@@ -105,6 +105,14 @@ export const INITIAL_PERMISSIONS = [
     description: "Xem và cấu hình chế độ nấu của trường trong phiên.",
   },
   {
+    code: "school_batch1_order_mode.manage",
+    name: "Cấu hình nhập hàng Đợt 1",
+    module: "school",
+    action: "manage_batch1_order_mode",
+    description:
+      "Chọn nhập hàng Đợt 1 tự động theo tuần hoặc xác nhận từng ngày.",
+  },
+  {
     code: "school_meal_times.manage",
     name: "Cấu hình giờ phục vụ bữa ăn",
     module: "school",
@@ -820,6 +828,7 @@ export const INITIAL_ROLE_PERMISSIONS = [
   ["SCHOOL_MANAGEMENT_BOARD", "class_assignment.manage"],
   ["SCHOOL_MANAGEMENT_BOARD", "class.manage"],
   ["SCHOOL_MANAGEMENT_BOARD", "school_cooking_mode.manage"],
+  ["SCHOOL_MANAGEMENT_BOARD", "school_batch1_order_mode.manage"],
   ["SCHOOL_MANAGEMENT_BOARD", "school_meal_times.manage"],
   ["SCHOOL_MANAGEMENT_BOARD", "school_sample_policy.manage"],
   ["SCHOOL_MANAGEMENT_BOARD", "cooking_plan.view"],

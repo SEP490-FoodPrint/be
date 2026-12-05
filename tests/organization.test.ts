@@ -137,6 +137,7 @@ void test("organization service maps school rows correctly and respects paginati
     logoUrl: null,
     coverImageUrl: null,
     cookingMode: "SEPARATE_BY_LOT",
+    batch1OrderMode: "WEEKLY_AUTO",
     dryStockMinShelfDays: null,
     boardingScale: "1000",
     status: "ACTIVE",
@@ -172,6 +173,10 @@ void test("organization service maps school rows correctly and respects paginati
     findCookingMode: () => Promise.resolve({ cookingMode: "SEPARATE_BY_LOT" }),
     updateCookingMode: (_tx, _schoolId, cookingMode) =>
       Promise.resolve({ cookingMode }),
+    findBatch1OrderMode: () =>
+      Promise.resolve({ batch1OrderMode: "WEEKLY_AUTO" }),
+    updateBatch1OrderMode: (_tx, _schoolId, batch1OrderMode) =>
+      Promise.resolve({ batch1OrderMode }),
     findSamplePolicy: () => Promise.resolve(null),
     saveSamplePolicy: () =>
       Promise.reject(new Error("Unexpected sample policy write")),
