@@ -21,13 +21,6 @@ const weekStartSchema = isoDateSchema.refine(
   "Ngày đầu tuần phải là Thứ Hai",
 );
 
-/** Giờ giao HH:mm (giờ Việt Nam). */
-const deliveryTimeSchema = z
-  .string({ error: "Giờ giao không hợp lệ" })
-  .regex(/^([01]\d|2[0-3]):[0-5]\d$/, {
-    error: "Giờ giao phải có dạng HH:mm",
-  });
-
 const noteSchema = z
   .string({ error: "Ghi chú không hợp lệ" })
   .trim()
@@ -49,9 +42,9 @@ export const supplyWeekCreateBodySchema = z.strictObject({
   note: noteSchema,
   days: z
     .array(
+      // Giờ giao không nhận từ form: mọi ngày dùng mốc "Nhận đơn hàng đợt 1" của BGH.
       z.strictObject({
         date: isoDateSchema,
-        deliveryTime: deliveryTimeSchema,
       }),
       { error: "Danh sách ngày giao phải là mảng" },
     )
@@ -74,13 +67,9 @@ export const supplyWeekDayParamsSchema = z.strictObject({
 
 export const supplyWeekDayUpdateBodySchema = z
   .strictObject({
-    deliveryTime: deliveryTimeSchema.optional(),
     note: noteSchema,
   })
-  .refine(
-    (value) => value.deliveryTime !== undefined || value.note !== undefined,
-    "Không có thông tin cần sửa",
-  );
+  .refine((value) => value.note !== undefined, "Không có thông tin cần sửa");
 
 /** Tên người: chữ cái (có dấu), khoảng trắng, dấu chấm, gạch nối, nháy đơn; bắt đầu bằng chữ cái. */
 export const DRIVER_NAME_PATTERN = /^\p{L}[\p{L}\p{M} .'-]*$/u;

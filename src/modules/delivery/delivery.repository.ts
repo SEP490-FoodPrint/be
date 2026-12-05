@@ -153,6 +153,9 @@ const summarySelect = {
       orderType: true,
       batchNo: true,
       requestedDeliveryDate: true,
+      /** Hạn giao (giờ Việt Nam) của đơn Đợt 1 theo tuần; null với đơn theo ngày. */
+      requestedDeliveryTime: true,
+      weekId: true,
       _count: {
         select: {
           deliveries: {

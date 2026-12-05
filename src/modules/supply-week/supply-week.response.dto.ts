@@ -35,8 +35,8 @@ export interface SupplyWeekSupplierTotalDTO {
 export interface SupplyWeekDemandResponseDTO {
   weekStart: string;
   weekEnd: string;
-  /** Giờ giao gợi ý (HH:mm) cho mọi ngày: 06:30; BQL NL đổi từng ngày trên form. */
-  defaultDeliveryTime: string;
+  /** Giờ giao chung (HH:mm) cho mọi ngày: mốc "Nhận đơn hàng đợt 1" của BGH; null nếu BGH chưa cấu hình (không tạo được). */
+  deliveryTime: string | null;
   /** Tuần đã có yêu cầu Đợt 1. */
   created: boolean;
   /** Ngày có thực đơn nhưng không tạo được: đã qua/hôm nay hoặc đã có đơn Đợt 1 cũ. */

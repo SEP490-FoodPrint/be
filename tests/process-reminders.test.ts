@@ -349,7 +349,11 @@ void test("email tiếng Việt: tên quy trình, giờ bắt đầu, tên trư�
   );
   const receiptText = renderLetterEmail(receipt.letter, { logoUrl: null }).text;
   assert.ok(receiptText.includes("Nhận đơn hàng đợt 2"));
-  assert.ok(receiptText.includes("đợt 2 bắt đầu lúc 09:30"));
+  assert.ok(receiptText.includes("đợt 2 cho"));
+  assert.ok(receiptText.includes("là 09:30"));
+  assert.ok(receiptText.includes("quá hạn trường không nhận hàng"));
+  assert.match(receipt.subject, /Nhận đơn hàng đợt 2 hạn giao 09:30/);
+  assert.ok(receiptText.includes("Hạn giao 09:30"));
 });
 
 // ---------------------------------------------------------------------------

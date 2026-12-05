@@ -268,6 +268,8 @@ export function createProcessReminderRepository(): ProcessReminderRepository {
                 requestedDeliveryDate: order.deliveryDate,
                 status: { in: [...DELIVERY_RECEIPT_ORDER_STATUSES] },
                 weekId: null,
+                // Hàng đã đến (giao sớm) thì không nhắc nữa.
+                deliveries: { none: { arrivedAt: { not: null } } },
               },
             },
           },
@@ -312,6 +314,8 @@ export function createProcessReminderRepository(): ProcessReminderRepository {
           status: { in: [...DELIVERY_RECEIPT_ORDER_STATUSES] },
           requestedDeliveryDate: { gte: filter.from, lte: filter.to },
           requestedDeliveryTime: { not: null },
+          // Hàng đã đến (giao sớm) thì không nhắc nữa.
+          deliveries: { none: { arrivedAt: { not: null } } },
           School: { status: "ACTIVE" },
         },
         select: {

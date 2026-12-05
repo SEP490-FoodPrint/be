@@ -162,6 +162,8 @@ function fakeStore(
   ],
 ) {
   const state = {
+    /** Mốc "Nhận đơn hàng đợt 1" của BGH; null = chưa cấu hình. */
+    receiptTime: timeValue("06:15") as Date | null,
     weeks: [] as {
       id: string;
       code: string;
@@ -235,6 +237,7 @@ function fakeStore(
         })),
       ),
     batch1Dates: () => Promise.resolve(new Set<string>()),
+    deliveryReceiptTime: () => Promise.resolve(state.receiptTime),
     countSchoolWeeks: () => Promise.resolve(state.weeks.length),
     activeContracts: () => Promise.resolve([contract]),
     allocateCode: () => Promise.resolve("FP-WR-00001"),
@@ -290,10 +293,9 @@ function fakeStore(
     updateDayRequest: (
       _tx: unknown,
       id: string,
-      data: { deliveryTime?: Date; note?: string | null; reopen: boolean },
+      data: { note?: string | null; reopen: boolean },
     ) => {
       const r = state.requests.find((request) => request.id === id)!;
-      if (data.deliveryTime) r.requestedDeliveryTime = data.deliveryTime;
       if (data.note !== undefined) r.note = data.note;
       if (data.reopen) r.status = "SENT";
       return Promise.resolve({ id });
@@ -423,9 +425,9 @@ const createBody = {
   weekStart: "2026-12-07",
   note: null,
   days: [
-    { date: "2026-12-07", deliveryTime: "06:15" },
-    { date: "2026-12-08", deliveryTime: "06:45" },
-    { date: "2026-12-09", deliveryTime: "06:15" },
+    { date: "2026-12-07" },
+    { date: "2026-12-08" },
+    { date: "2026-12-09" },
   ],
 };
 
@@ -459,7 +461,7 @@ void test("chọn hợp đồng còn hiệu lực mọi ngày giao và phủ đ�
   assert.equal(expired.contract, null);
 });
 
-void test("validation: tuần bắt đầu Thứ Hai, giờ HH:mm, ngày không trùng", () => {
+void test("validation: tuần bắt đầu Thứ Hai, không nhận giờ giao từ form, ngày không trùng", () => {
   assert.throws(
     () =>
       validateSupplyWeekCreateBody({ ...createBody, weekStart: "2026-12-08" }),
@@ -469,7 +471,7 @@ void test("validation: tuần bắt đầu Thứ Hai, giờ HH:mm, ngày không 
     () =>
       validateSupplyWeekCreateBody({
         ...createBody,
-        days: [{ date: "2026-12-07", deliveryTime: "6h" }],
+        days: [{ date: "2026-12-07", deliveryTime: "07:00" }],
       }),
     { statusCode: 400 },
   );
@@ -481,11 +483,14 @@ void test("validation: tuần bắt đầu Thứ Hai, giờ HH:mm, ngày không 
       }),
     { statusCode: 400 },
   );
-  // Không gửi ghi chú thì không đổi ghi chú; gửi chuỗi rỗng là xóa.
-  assert.equal(
-    validateSupplyWeekDayUpdateBody({ deliveryTime: "07:00" }).note,
-    undefined,
+  // Sửa ngày chỉ đổi ghi chú (giờ giao theo mốc của BGH); gửi chuỗi rỗng là xóa.
+  assert.throws(
+    () => validateSupplyWeekDayUpdateBody({ deliveryTime: "07:00" }),
+    {
+      statusCode: 400,
+    },
   );
+  assert.throws(() => validateSupplyWeekDayUpdateBody({}), { statusCode: 400 });
   assert.equal(validateSupplyWeekDayUpdateBody({ note: "" }).note, null);
 });
 
@@ -507,14 +512,20 @@ void test("nhu cầu tuần: chặn khi còn thực đơn chưa duyệt", async 
   assert.equal(store.state.requests.length, 0);
 });
 
-void test("nhu cầu tuần: bỏ ngày đã qua, tổng theo NCC, giờ giao gợi ý 06:30", async () => {
+void test("nhu cầu tuần: bỏ ngày đã qua, tổng theo NCC, giờ giao là mốc của BGH", async () => {
   const store = fakeStore([
     { status: "APPROVED", dates: ["2026-12-02", "2026-12-07", "2026-12-08"] },
   ]);
   const result = await service(store).demand(staff, {
     weekStart: "2026-12-07",
   });
-  assert.equal(result.defaultDeliveryTime, "06:30");
+  assert.equal(result.deliveryTime, "06:15");
+  store.state.receiptTime = null;
+  assert.equal(
+    (await service(store).demand(staff, { weekStart: "2026-12-07" }))
+      .deliveryTime,
+    null,
+  );
   assert.deepEqual(
     result.days.map((day) => day.date),
     ["2026-12-07", "2026-12-08"],
@@ -541,7 +552,7 @@ void test("tạo tuần: lưu mốc Đợt 1 từng ngày, mỗi ngày một đ�
     week.days.map((day) => [day.date, day.deliveryTime, day.items[0].quantity]),
     [
       ["2026-12-07", "06:15", "5"],
-      ["2026-12-08", "06:45", "3"],
+      ["2026-12-08", "06:15", "3"],
       ["2026-12-09", "06:15", "5"],
     ],
   );
@@ -552,21 +563,31 @@ void test("tạo tuần: lưu mốc Đợt 1 từng ngày, mỗi ngày một đ�
   });
 });
 
-void test("tạo tuần: thiếu hoặc thừa giờ giao của ngày thì 400", async () => {
+void test("tạo tuần: thiếu hoặc thừa ngày giao thì 400", async () => {
   await assert.rejects(
     service(fakeStore()).create(staff, {
       ...createBody,
       days: createBody.days.slice(0, 2),
     }),
-    { statusCode: 400, message: /Thiếu giờ giao/ },
+    { statusCode: 400, message: /Thiếu ngày giao/ },
   );
   await assert.rejects(
     service(fakeStore()).create(staff, {
       ...createBody,
-      days: [...createBody.days, { date: "2026-12-10", deliveryTime: "06:00" }],
+      days: [...createBody.days, { date: "2026-12-10" }],
     }),
     { statusCode: 400, message: /không cần tạo đơn/ },
   );
+});
+
+void test("tạo tuần: BGH chưa cấu hình mốc Nhận đơn hàng đợt 1 thì không tạo được", async () => {
+  const store = fakeStore();
+  store.state.receiptTime = null;
+  await assert.rejects(service(store).create(staff, createBody), {
+    statusCode: 409,
+    message: /chưa cấu hình mốc "Nhận đơn hàng đợt 1"/,
+  });
+  assert.equal(store.state.requests.length, 0);
 });
 
 void test("NCC tiếp nhận cả tuần: phiếu giao từng ngày đúng lượng đặt, hạn dùng là ngày giao", async () => {
@@ -669,18 +690,19 @@ void test("sửa ngày đã tiếp nhận: hủy phiếu giao chưa xuất, ngà
   const week = await service(store).updateDay(
     staff,
     { id: WEEK_ID, date: "2026-12-08" },
-    { deliveryTime: "07:30", note: undefined },
+    { note: "Giao cổng sau" },
   );
   assert.deepEqual(store.state.cancelled, ["d-r2"]);
   const day = week.days.find((d) => d.date === "2026-12-08")!;
   assert.equal(day.status, "SENT");
-  assert.equal(day.deliveryTime, "07:30");
+  assert.equal(day.note, "Giao cổng sau");
+  assert.equal(day.deliveryTime, "06:15");
   assert.equal(week.status, "WAITING_SUPPLIER");
-  // Giữ nguyên giờ: không hủy gì thêm.
+  // Ghi chú giữ nguyên: không hủy gì thêm.
   await service(store).updateDay(
     staff,
     { id: WEEK_ID, date: "2026-12-09" },
-    { deliveryTime: "06:15", note: undefined },
+    { note: null },
   );
   assert.deepEqual(store.state.cancelled, ["d-r2"]);
   // NCC tiếp nhận lại chỉ tạo phiếu giao cho ngày bị sửa.
@@ -707,7 +729,7 @@ void test("không sửa được ngày giao là hôm nay hoặc đã qua", async
     late.updateDay(
       staff,
       { id: WEEK_ID, date: "2026-12-08" },
-      { deliveryTime: "07:00", note: undefined },
+      { note: "Giao sớm" },
     ),
     { statusCode: 409, message: /chưa tới/ },
   );
