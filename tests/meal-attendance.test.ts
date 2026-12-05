@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import type { Prisma, PrismaClient } from "../src/generated/prisma/client";
 import { createMealAttendanceService } from "../src/modules/meal-attendance/meal-attendance.service";
 import {
   validateDailyMealPortion,
@@ -178,4 +179,255 @@ void test("TC19-25: điểm danh xếp bữa theo thứ tự của trường và
     assert.equal(summary.actualByMeal.get("MEAL_3")?.get(G1), 20);
     assert.equal(summary.actualByMeal.get("LUNCH")?.get(G1), 28);
   }
+});
+
+void test("T21-5: điểm danh chỉ đòi a, b, c cho khối 1 và a, b, d cho khối 2", () => {
+  const catalog = [
+    ...schoolMeals,
+    { code: "MEAL_3", sortOrder: 3 },
+    { code: "MEAL_4", sortOrder: 4 },
+  ];
+  const g2 = "grade-2";
+  const required = ["LUNCH", "AFTERNOON"];
+  const menu = (gradeId: string | null, extra: string) => ({
+    isSchoolWide: gradeId === null,
+    grades: gradeId ? [{ gradeId }] : [],
+    menuDays: [
+      {
+        menuDayDishes: [...required, extra].map((code) => ({
+          schoolMeal: { code },
+        })),
+      },
+    ],
+  });
+  const classes = [
+    [G1, "MEAL_3"],
+    [g2, "MEAL_4"],
+  ].map(([gradeId, extra]) => ({
+    gradeId,
+    name: gradeId,
+    dailyMealPortions: [...required, extra].map((code) => ({
+      schoolMeal: { code },
+      totalPortions: 20,
+    })),
+  }));
+  const split = summarizeAttendance(
+    classes,
+    [menu(G1, "MEAL_3"), menu(g2, "MEAL_4")],
+    catalog,
+  );
+  assert.deepEqual(split.pending, []);
+  assert.deepEqual([...split.mealsFor(G1)], [...required, "MEAL_3"]);
+  assert.deepEqual([...split.mealsFor(g2)], [...required, "MEAL_4"]);
+  assert.deepEqual([...split.actualByMeal.get("MEAL_3")!], [[G1, 20]]);
+  assert.deepEqual([...split.actualByMeal.get("MEAL_4")!], [[g2, 20]]);
+
+  const wholeSchool = summarizeAttendance(
+    classes,
+    [menu(null, "MEAL_3")],
+    catalog,
+  );
+  assert.deepEqual(wholeSchool.pending, [g2]);
+  assert.deepEqual([...wholeSchool.mealsFor(g2)], [...required, "MEAL_3"]);
+  assert.equal(wholeSchool.actualByMeal.has("MEAL_4"), false);
+});
+
+void test("T21-5: tổng hợp điểm danh chỉ trả lớp có bữa và giới hạn lớp của GVCN", async () => {
+  const schoolId = teacher.schoolId!;
+  const classes = [
+    { id: "1A", name: "1A", gradeId: G1, owner: "other-teacher" },
+    { id: "2A", name: "2A", gradeId: "grade-2", owner: teacher.id },
+  ].map((row) => ({
+    ...row,
+    grade: null,
+    registeredMealPortions: 20,
+    homeroomAssignments: [],
+  }));
+  const menuDay = (extra: string) => ["LUNCH", "AFTERNOON", extra];
+  const coverage = new Map([
+    [G1, menuDay("MEAL_3")],
+    ["grade-2", menuDay("MEAL_4")],
+  ]);
+  let schoolWide = false;
+  let selected: typeof classes = [];
+  let expectedClassWhere: Prisma.ClassWhereInput;
+  const tx = {
+    class: {
+      findMany: ({ where }: Prisma.ClassFindManyArgs) => {
+        assert.deepEqual(where, expectedClassWhere);
+        return Promise.resolve(selected);
+      },
+    },
+    dailyMealPortion: {
+      aggregate: ({ where }: Prisma.DailyMealPortionAggregateArgs) => {
+        assert.deepEqual(where?.Class, expectedClassWhere);
+        return Promise.resolve({ _sum: { totalPortions: 0 }, _count: 0 });
+      },
+      count: ({ where }: Prisma.DailyMealPortionCountArgs) => {
+        assert.deepEqual(where?.Class, expectedClassWhere);
+        return Promise.resolve(0);
+      },
+      findMany: ({ where }: Prisma.DailyMealPortionFindManyArgs) => {
+        assert.deepEqual(where?.Class, expectedClassWhere);
+        return Promise.resolve([]);
+      },
+    },
+  };
+  const db = {
+    $transaction: (run: (client: typeof tx) => Promise<unknown>) => run(tx),
+  } as unknown as PrismaClient;
+  const service = createMealAttendanceService(undefined, () =>
+    Promise.resolve(db),
+  );
+  const staff = { ...teacher, role: "SCHOOL_KITCHEN_STAFF" } as const;
+  const summary = async (mealType: string, actor: typeof teacher = staff) => {
+    const menu = {
+      schoolId,
+      menuDays: {
+        some: {
+          menuDate: DATE,
+          approvalStatus: "APPROVED",
+          menuDayDishes: { some: { schoolMeal: { code: mealType } } },
+        },
+      },
+    } satisfies Prisma.WeeklyMenuWhereInput;
+    expectedClassWhere = {
+      schoolId,
+      status: "ACTIVE",
+      OR: [
+        { School: { weeklyMenus: { some: { ...menu, isSchoolWide: true } } } },
+        { grade: { weeklyMenus: { some: { weeklyMenu: menu } } } },
+      ],
+      ...(actor === teacher && {
+        homeroomAssignments: {
+          some: { teacherUserId: actor.id, endedAt: null },
+        },
+      }),
+    };
+    selected = classes.filter(
+      (row) =>
+        (schoolWide ? menuDay("MEAL_3") : coverage.get(row.gradeId))?.includes(
+          mealType,
+        ) &&
+        (actor !== teacher || row.owner === actor.id),
+    );
+    const result = await service.summary({ date: DATE, mealType }, actor);
+    return result.classes.map(({ classId, status }) => [classId, status]);
+  };
+  assert.deepEqual(await summary("MEAL_3"), [["1A", "NOT_REPORTED"]]);
+  assert.deepEqual(await summary("MEAL_4"), [["2A", "NOT_REPORTED"]]);
+  assert.deepEqual(await summary("MEAL_3", teacher), []);
+  schoolWide = true;
+  assert.deepEqual(await summary("MEAL_3"), [
+    ["1A", "NOT_REPORTED"],
+    ["2A", "NOT_REPORTED"],
+  ]);
+  assert.deepEqual(await summary("MEAL_4"), []);
+});
+
+void test("T21-5 Bổ sung 1: lớp chỉ có hasMenu khi bữa có món trong ngày thực đơn đã duyệt", async () => {
+  const schoolId = teacher.schoolId!;
+  const class1 = { id: "1A", gradeId: G1, teacher };
+  const class2 = {
+    id: "2A",
+    gradeId: "grade-2",
+    teacher: { ...teacher, id: "teacher-2" },
+  };
+  const menu = (
+    gradeId: string | null,
+    extra: string,
+    approvalStatus = "APPROVED",
+  ) => ({
+    gradeId,
+    approvalStatus,
+    meals: ["LUNCH", "AFTERNOON", extra],
+  });
+  let menus = [menu(class1.gradeId, "MEAL_3"), menu(class2.gradeId, "MEAL_4")];
+  let expectedClassWhere: Prisma.ClassWhereInput;
+  let requestedMealType: string;
+  const db = {
+    classHomeroomAssignment: {
+      findFirst: ({ where }: Prisma.ClassHomeroomAssignmentFindFirstArgs) => {
+        const assigned = [class1, class2].find(
+          (row) => row.teacher.id === where?.teacherUserId,
+        );
+        assert.ok(assigned);
+        return Promise.resolve({
+          Class: {
+            id: assigned.id,
+            name: assigned.id,
+            academicYear: "2026-2027",
+            registeredMealPortions: 20,
+            classAllergies: [],
+          },
+        });
+      },
+    },
+    class: {
+      findFirst: ({ where }: Prisma.ClassFindFirstArgs) => {
+        assert.deepEqual(where, expectedClassWhere);
+        const assigned = [class1, class2].find((row) => row.id === where?.id);
+        assert.ok(assigned);
+        const matches = menus.some(
+          (row) =>
+            (row.gradeId === null || row.gradeId === assigned.gradeId) &&
+            row.approvalStatus === "APPROVED" &&
+            row.meals.includes(requestedMealType),
+        );
+        return Promise.resolve(matches ? { id: assigned.id } : null);
+      },
+    },
+    dailyMealPortion: { findFirst: () => Promise.resolve(null) },
+  } as unknown as PrismaClient;
+  const service = createMealAttendanceService(undefined, () =>
+    Promise.resolve(db),
+  );
+  const read = async (assigned: typeof class1, mealType: string) => {
+    requestedMealType = mealType;
+    const menuFilter = {
+      schoolId,
+      menuDays: {
+        some: {
+          menuDate: DATE,
+          approvalStatus: "APPROVED",
+          menuDayDishes: { some: { schoolMeal: { code: mealType } } },
+        },
+      },
+    } satisfies Prisma.WeeklyMenuWhereInput;
+    expectedClassWhere = {
+      id: assigned.id,
+      schoolId,
+      status: "ACTIVE",
+      OR: [
+        {
+          School: {
+            weeklyMenus: { some: { ...menuFilter, isSchoolWide: true } },
+          },
+        },
+        { grade: { weeklyMenus: { some: { weeklyMenu: menuFilter } } } },
+      ],
+    };
+    const result = await service.getMyClass(
+      { date: DATE, mealType },
+      assigned.teacher,
+    );
+    assert.equal(result.class.id, assigned.id);
+    assert.equal(result.submission, null);
+    return result.hasMenu;
+  };
+
+  assert.equal(await read(class1, "MEAL_3"), true);
+  assert.equal(await read(class2, "MEAL_3"), false);
+  assert.equal(await read(class1, "MEAL_4"), false);
+  assert.equal(await read(class2, "MEAL_4"), true);
+
+  menus = [menu(null, "MEAL_3")];
+  assert.equal(await read(class1, "MEAL_3"), true);
+  assert.equal(await read(class2, "MEAL_3"), true);
+
+  menus = [
+    menu(class1.gradeId, "MEAL_3", "PENDING_APPROVAL"),
+    menu(class2.gradeId, "MEAL_4"),
+  ];
+  assert.equal(await read(class1, "MEAL_3"), false);
 });

@@ -5595,6 +5595,211 @@ void test("versioned migrations on a fresh disposable local PostgreSQL database"
   );
 
   await context.test(
+    "school_meal_is_required preserves existing meals as required and defaults new meals to required",
+    async () => {
+      const migration = "20261226000100_school_meal_is_required";
+      assert(migrationNames.includes(migration));
+      const name = `foodprint_migration_test_required_meals_${randomUUID().replaceAll("-", "").slice(0, 16)}`;
+      await db.query(`CREATE DATABASE "${name}"`);
+      recordLocalTestDatabase(name);
+      const isolated = new URL(url);
+      isolated.pathname = `/${name}`;
+      const client = new Client({ connectionString: isolated.toString() });
+      try {
+        await client.connect();
+        await client.query(
+          "CREATE SCHEMA IF NOT EXISTS foodprint; SET search_path = foodprint, public;",
+        );
+        for (const previous of migrationNames.filter(
+          (value) => value < migration,
+        ))
+          await client.query(
+            await readFile(
+              path.join(root, "prisma/migrations", previous, "migration.sql"),
+              "utf8",
+            ),
+          );
+        const {
+          rows: [school],
+        } = await client.query<{ id: string }>(
+          "INSERT INTO foodprint.schools(name) VALUES ('Required meals school') RETURNING id",
+        );
+        const insertMeal =
+          "INSERT INTO foodprint.school_meals(school_id, code, name, sort_order) VALUES ($1, $2, $3, $4)";
+        await client.query(insertMeal, [school.id, "MEAL_3", "Bữa cũ", 3]);
+
+        await client.query(
+          await readFile(
+            path.join(root, "prisma/migrations", migration, "migration.sql"),
+            "utf8",
+          ),
+        );
+        await client.query(insertMeal, [school.id, "MEAL_4", "Bữa mới", 4]);
+        const meals = await client.query<{
+          code: string;
+          is_required: boolean;
+        }>(
+          "SELECT code, is_required FROM foodprint.school_meals WHERE school_id = $1 ORDER BY code",
+          [school.id],
+        );
+        assert.deepEqual(meals.rows, [
+          { code: "AFTERNOON", is_required: true },
+          { code: "LUNCH", is_required: true },
+          { code: "MEAL_3", is_required: true },
+          { code: "MEAL_4", is_required: true },
+        ]);
+        const column = await client.query(
+          "SELECT data_type, is_nullable, column_default FROM information_schema.columns WHERE table_schema = 'foodprint' AND table_name = 'school_meals' AND column_name = 'is_required'",
+        );
+        assert.deepEqual(column.rows, [
+          { data_type: "boolean", is_nullable: "NO", column_default: "true" },
+        ]);
+      } finally {
+        await client.end();
+        await db.query(`DROP DATABASE "${name}"`);
+      }
+    },
+  );
+
+  await context.test(
+    "weekly menu optional meals enforce the composite key and school scope",
+    async () => {
+      const migration = "20261226000200_weekly_menu_optional_meals";
+      assert(migrationNames.includes(migration));
+      const name = `foodprint_migration_test_optional_${randomUUID().replaceAll("-", "").slice(0, 16)}`;
+      await db.query(`CREATE DATABASE "${name}"`);
+      recordLocalTestDatabase(name);
+      const isolated = new URL(url);
+      isolated.pathname = `/${name}`;
+      const client = new Client({ connectionString: isolated.toString() });
+      try {
+        await client.connect();
+        await client.query(
+          "CREATE SCHEMA IF NOT EXISTS foodprint; SET search_path = foodprint, public;",
+        );
+        for (const version of migrationNames.filter(
+          (value) => value <= migration,
+        ))
+          await client.query(
+            await readFile(
+              path.join(root, "prisma/migrations", version, "migration.sql"),
+              "utf8",
+            ),
+          );
+
+        const {
+          rows: [fixture],
+        } = await client.query<{
+          school_id: string;
+          foreign_school_id: string;
+          menu_id: string;
+          meal_id: string;
+          foreign_meal_id: string;
+        }>(`
+          WITH school AS (INSERT INTO foodprint.schools(name) VALUES ('School menu') RETURNING id),
+          foreign_school AS (INSERT INTO foodprint.schools(name) VALUES ('Another school') RETURNING id),
+          role AS (INSERT INTO foodprint.roles(code, name, type) VALUES ('OPTIONAL_MEAL_FIXTURE', 'Fixture', 'SCHOOL') RETURNING id, code),
+          actor AS (
+            INSERT INTO foodprint.users(role_id, role_code, school_id, username, email, password_hash, full_name)
+            SELECT role.id, role.code, school.id, 'optional-meal', 'optional-meal@example.test', 'test-only', 'Fixture'
+            FROM role, school RETURNING id
+          ), menu AS (
+            INSERT INTO foodprint.weekly_menus(school_id, created_by_user_id, week_start_date)
+            SELECT school.id, actor.id, '2030-01-07' FROM school, actor RETURNING id
+          ), own_meal AS (
+            INSERT INTO foodprint.school_meals(school_id, code, name, sort_order, is_required)
+            SELECT school.id, 'BREAKFAST', 'Bữa sáng', 3, false FROM school RETURNING id
+          ), foreign_meal AS (
+            INSERT INTO foodprint.school_meals(school_id, code, name, sort_order, is_required)
+            SELECT foreign_school.id, 'BREAKFAST', 'Bữa sáng', 3, false FROM foreign_school RETURNING id
+          )
+          SELECT school.id AS school_id, foreign_school.id AS foreign_school_id, menu.id AS menu_id,
+                 own_meal.id AS meal_id, foreign_meal.id AS foreign_meal_id
+          FROM school, foreign_school, menu, own_meal, foreign_meal
+        `);
+        const insert = `INSERT INTO foodprint.weekly_menu_optional_meals
+          (weekly_menu_id, school_meal_id, school_id, week_start_date) VALUES ($1, $2, $3, $4)
+          RETURNING created_at`;
+        const args = [
+          fixture.menu_id,
+          fixture.meal_id,
+          fixture.school_id,
+          "2030-01-07",
+        ];
+        await assert.rejects(
+          client.query(insert, [
+            fixture.menu_id,
+            fixture.meal_id,
+            fixture.school_id,
+            "2030-01-14",
+          ]),
+          (error) =>
+            sqlState(error, "23503", "fk_weekly_menu_optional_meals_menu"),
+        );
+        const inserted = await client.query<{ created_at: Date }>(insert, args);
+        assert(inserted.rows[0].created_at instanceof Date);
+        await assert.rejects(client.query(insert, args), (error) =>
+          sqlState(error, "23505", "weekly_menu_optional_meals_pkey"),
+        );
+        await assert.rejects(
+          client.query(insert, [
+            fixture.menu_id,
+            fixture.foreign_meal_id,
+            fixture.school_id,
+            "2030-01-07",
+          ]),
+          (error) =>
+            sqlState(error, "23503", "fk_weekly_menu_optional_meals_meal"),
+        );
+        await assert.rejects(
+          client.query(insert, [
+            fixture.menu_id,
+            fixture.foreign_meal_id,
+            fixture.foreign_school_id,
+            "2030-01-07",
+          ]),
+          (error) =>
+            sqlState(error, "23503", "fk_weekly_menu_optional_meals_menu"),
+        );
+        await assert.rejects(
+          client.query("DELETE FROM foodprint.school_meals WHERE id = $1", [
+            fixture.meal_id,
+          ]),
+          (error) =>
+            sqlState(error, "23001", "fk_weekly_menu_optional_meals_meal"),
+        );
+        await client.query("DELETE FROM foodprint.weekly_menus WHERE id = $1", [
+          fixture.menu_id,
+        ]);
+        assert.equal(
+          (
+            await client.query(
+              "SELECT * FROM foodprint.weekly_menu_optional_meals",
+            )
+          ).rowCount,
+          0,
+        );
+        assert.equal(
+          (
+            await client.query(
+              "DELETE FROM foodprint.school_meals WHERE id = $1",
+              [fixture.meal_id],
+            )
+          ).rowCount,
+          1,
+        );
+        const index = await client.query<{ indexdef: string }>(
+          "SELECT indexdef FROM pg_indexes WHERE schemaname = 'foodprint' AND indexname = 'idx_weekly_menu_optional_meals_school_meal'",
+        );
+        assert.match(index.rows[0].indexdef, /\(school_meal_id\)$/);
+      } finally {
+        await client.end();
+        await db.query(`DROP DATABASE "${name}"`);
+      }
+    },
+  );
+
+  await context.test(
     "supplier staff username migration upgrades without changing identity, grants or history, rolls back failed DDL and deploy replay is safe",
     async () => {
       const migration = "20261120000200_supplier_staff_username_scope";

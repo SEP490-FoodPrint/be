@@ -70,6 +70,7 @@ function toResponse(row: SchoolMealRow, inUse: boolean): SchoolMealResponseDTO {
     cookCutoff: formatMealTime(row.cookCutoff),
     sortOrder: row.sortOrder,
     isActive: row.isActive,
+    isRequired: row.isRequired,
     isDefault: isLegacyMealCode(row.code),
     inUse,
   };
@@ -192,7 +193,7 @@ export function createSchoolMealService(
       earliestUnfinishedWeekStart(),
     );
     if (!meal) throw new HttpError(404, "Không tìm thấy bữa ăn.");
-    if (meal.menuDayDishs.length)
+    if (meal.menuDayDishs.length || meal.weeklyMenuOptionalMeals.length)
       throw new HttpError(
         409,
         "Bữa đang được thực đơn sử dụng, không sửa/xóa được.",
@@ -267,7 +268,11 @@ export function createSchoolMealService(
           earliestUnfinishedWeekStart(),
         );
         return rows.map((meal) =>
-          toResponse(meal, meal.menuDayDishs.length > 0),
+          toResponse(
+            meal,
+            meal.menuDayDishs.length > 0 ||
+              meal.weeklyMenuOptionalMeals.length > 0,
+          ),
         );
       }, connect);
     },
@@ -288,6 +293,7 @@ export function createSchoolMealService(
           servingEnd: parseMealTime(input.servingEnd ?? null),
           cookCutoff: parseMealTime(input.cookCutoff ?? null),
           isActive: true,
+          isRequired: input.isRequired ?? true,
         };
         validateTimes(fields);
         const remaining = meals.filter((meal) => meal.deletedAt === null);
@@ -314,6 +320,12 @@ export function createSchoolMealService(
     ): Promise<SchoolMealResponseDTO> {
       return writeForSchool(principal, async (tx, schoolId) => {
         const meal = await findEditableMeal(tx, schoolId, id);
+        if (input.isRequired === false && isLegacyMealCode(meal.code))
+          throw new HttpError(
+            422,
+            "Bữa mặc định luôn là bữa bắt buộc.",
+            "DEFAULT_MEAL_REQUIRED",
+          );
         if (input.isActive === false && isLegacyMealCode(meal.code))
           throw new HttpError(409, "Không thể ẩn bữa ăn mặc định.");
 
@@ -332,6 +344,7 @@ export function createSchoolMealService(
               ? meal.cookCutoff
               : parseMealTime(input.cookCutoff),
           isActive: input.isActive ?? meal.isActive,
+          isRequired: input.isRequired ?? meal.isRequired,
         };
         validateTimes(fields);
         const meals = await repository.listForValidation(tx, schoolId);

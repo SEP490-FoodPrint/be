@@ -1,4 +1,5 @@
 import type { Prisma } from "../../generated/prisma/client";
+import { classesWithApprovedMeal } from "../../utils/menu-meals";
 import {
   mealCodeSelect,
   mealCodeWhere,
@@ -36,6 +37,66 @@ export const assignedClassSelect = {
 
 export function createMealAttendanceRepository() {
   return {
+    async readMealSummary(
+      tx: Prisma.TransactionClient,
+      key: {
+        schoolId: string;
+        date: Date;
+        mealType: string;
+        teacherUserId?: string;
+      },
+    ) {
+      const meal = mealCodeWhere(key.mealType);
+      const classWhere: Prisma.ClassWhereInput = {
+        ...classesWithApprovedMeal(key.schoolId, key.date, meal),
+        ...(key.teacherUserId && {
+          homeroomAssignments: {
+            some: { teacherUserId: key.teacherUserId, endedAt: null },
+          },
+        }),
+      };
+      const where: Prisma.DailyMealPortionWhereInput = {
+        mealDate: key.date,
+        ...meal,
+        Class: classWhere,
+      };
+      const demand = await tx.dailyMealPortion.aggregate({
+        where: { ...where, status: "FINALIZED" },
+        _sum: { totalPortions: true },
+        _count: true,
+      });
+      const pending = await tx.dailyMealPortion.count({
+        where: { ...where, status: "DRAFT" },
+      });
+      const schoolClasses = await tx.class.findMany({
+        where: classWhere,
+        select: {
+          id: true,
+          name: true,
+          gradeId: true,
+          grade: { select: { id: true, name: true } },
+          registeredMealPortions: true,
+          homeroomAssignments: {
+            where: { endedAt: null },
+            select: { Teacher: { select: { fullName: true } } },
+          },
+        },
+        orderBy: { name: "asc" },
+      });
+      const portions = await tx.dailyMealPortion.findMany({
+        where,
+        select: {
+          id: true,
+          classId: true,
+          totalPortions: true,
+          status: true,
+          finalizedAt: true,
+          allergyNotes: true,
+          User: { select: { fullName: true } },
+        },
+      });
+      return { demand, pending, schoolClasses, portions };
+    },
     findAssignedClass(
       tx: Prisma.TransactionClient,
       teacherUserId: string,
@@ -91,6 +152,23 @@ export function createMealAttendanceRepository() {
         },
         select: { id: true },
       });
+    },
+    async hasApprovedClassMeal(
+      tx: Prisma.TransactionClient,
+      key: { schoolId: string; classId: string; date: Date; mealType: string },
+    ): Promise<boolean> {
+      const matchingClass = await tx.class.findFirst({
+        where: {
+          id: key.classId,
+          ...classesWithApprovedMeal(
+            key.schoolId,
+            key.date,
+            mealCodeWhere(key.mealType),
+          ),
+        },
+        select: { id: true },
+      });
+      return matchingClass !== null;
     },
     findSchoolMeal(
       tx: Prisma.TransactionClient,

@@ -47,6 +47,7 @@ import {
   mealAttendanceRepository,
   type MealAttendanceRepository,
 } from "./meal-attendance.repository";
+import type { MyClassMealResponseDTO } from "./meal-attendance.response.dto";
 
 const select = {
   id: true,
@@ -388,17 +389,29 @@ export function createMealAttendanceService(
       );
     },
 
-    async getMyClass(query: MealSummaryQuery, principal: AuthPrincipal) {
+    async getMyClass(
+      query: MealSummaryQuery,
+      principal: AuthPrincipal,
+    ): Promise<MyClassMealResponseDTO> {
       assertPermission(principal, "daily_meal_portion.view");
       const db = await connect();
       const assigned = await assignedClass(db, principal, query.date);
-      const submission = await repository.findSubmission(db, {
-        classId: assigned.id,
-        mealDate: query.date,
-        mealType: query.mealType,
-      });
+      const [submission, hasMenu] = await Promise.all([
+        repository.findSubmission(db, {
+          classId: assigned.id,
+          mealDate: query.date,
+          mealType: query.mealType,
+        }),
+        repository.hasApprovedClassMeal(db, {
+          schoolId: principal.schoolId!,
+          classId: assigned.id,
+          date: query.date,
+          mealType: query.mealType,
+        }),
+      ]);
       return {
         class: assigned,
+        hasMenu,
         submission: submission && toMealResponse(submission),
       };
     },
@@ -832,65 +845,16 @@ export function createMealAttendanceService(
       const db = await connect();
       return db.$transaction(
         async (tx) => {
-          const where: Prisma.DailyMealPortionWhereInput = {
-            mealDate: query.date,
-            ...mealCodeWhere(query.mealType),
-            Class: {
+          const { demand, pending, schoolClasses, portions } =
+            await repository.readMealSummary(tx, {
               schoolId: principal.schoolId!,
-              ...(principal.role === "HOMEROOM_TEACHER" && {
-                homeroomAssignments: {
-                  some: { teacherUserId: principal.id, endedAt: null },
-                },
-              }),
-            },
-          };
-          const demand = await tx.dailyMealPortion.aggregate({
-            where: { ...where, status: "FINALIZED" },
-            _sum: { totalPortions: true },
-            _count: true,
-          });
-          const pending = await tx.dailyMealPortion.count({
-            where: { ...where, status: "DRAFT" },
-          });
-
-          const schoolClasses = await tx.class.findMany({
-            where: {
-              schoolId: principal.schoolId!,
-              status: "ACTIVE",
-              ...(principal.role === "HOMEROOM_TEACHER" && {
-                homeroomAssignments: {
-                  some: { teacherUserId: principal.id, endedAt: null },
-                },
-              }),
-            },
-            select: {
-              id: true,
-              name: true,
-              gradeId: true,
-              grade: { select: { id: true, name: true } },
-              registeredMealPortions: true,
-              homeroomAssignments: {
-                where: { endedAt: null },
-                select: {
-                  Teacher: { select: { fullName: true } },
-                },
-              },
-            },
-            orderBy: { name: "asc" },
-          });
-
-          const portions = await tx.dailyMealPortion.findMany({
-            where,
-            select: {
-              id: true,
-              classId: true,
-              totalPortions: true,
-              status: true,
-              finalizedAt: true,
-              allergyNotes: true,
-              User: { select: { fullName: true } },
-            },
-          });
+              date: query.date,
+              mealType: query.mealType,
+              teacherUserId:
+                principal.role === "HOMEROOM_TEACHER"
+                  ? principal.id
+                  : undefined,
+            });
 
           const portionMap = new Map(portions.map((p) => [p.classId, p]));
 

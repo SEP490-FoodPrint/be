@@ -12,6 +12,7 @@ export interface AssignedClassResponseDTO {
 
 export interface MyClassMealResponseDTO {
   class: AssignedClassResponseDTO;
+  hasMenu: boolean;
   submission: unknown;
 }
 

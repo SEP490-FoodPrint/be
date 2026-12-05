@@ -9,6 +9,7 @@ export interface SchoolMealResponseDTO {
   cookCutoff: string | null;
   sortOrder: number;
   isActive: boolean;
+  isRequired: boolean;
   isDefault: boolean;
   inUse: boolean;
 }

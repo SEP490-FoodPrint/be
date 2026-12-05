@@ -120,6 +120,79 @@ void test("hai thực đơn cùng bữa tính suất theo khối và chỉ cho p
   );
 });
 
+void test("T21-5: phân bổ suất chỉ cần các cặp khối và bữa có món", () => {
+  const source = gradeFixture();
+  const codes = ["LUNCH", "AFTERNOON", "MEAL_3", "MEAL_4"];
+  const build = (schoolWide: boolean): AllocationDay => {
+    const menus = schoolWide ? source.menus.slice(0, 1) : source.menus;
+    const pairs = source.demands.flatMap((demand, index) => {
+      const menu = menus[schoolWide ? 0 : index];
+      return [codes[0], codes[1], codes[schoolWide ? 2 : index + 2]].map(
+        (code) => ({
+          demand: {
+            ...demand,
+            id: `${demand.id}-${code}`,
+            schoolMeal: { code },
+          },
+          menu,
+          code,
+        }),
+      );
+    });
+    return {
+      schoolMeals: codes.map((code, sortOrder) => ({
+        code,
+        name: code,
+        sortOrder,
+      })),
+      menus: menus.map((menu) => ({
+        ...menu,
+        WeeklyMenu: schoolWide
+          ? { isSchoolWide: true, grades: [] }
+          : menu.WeeklyMenu,
+        menuDayDishes: [
+          ...new Set(
+            pairs.filter((row) => row.menu === menu).map((row) => row.code),
+          ),
+        ].map((code) => ({ ...menu.menuDayDishes[0], schoolMeal: { code } })),
+      })),
+      demands: pairs.map(({ demand }) => demand),
+      batches: pairs.map(({ demand, menu, code }) => ({
+        ...source.batches[0],
+        id: `batch-${demand.id}`,
+        menuDayId: menu.id,
+        schoolMeal: { code },
+        dishes: [
+          {
+            ...source.batches[0].dishes[0],
+            dishId: menu.menuDayDishes[0].dishId,
+          },
+        ],
+      })),
+    };
+  };
+  const split = build(false);
+  for (const [code, demandId] of [
+    ["MEAL_3", "d0-MEAL_3"],
+    ["MEAL_4", "d1-MEAL_4"],
+  ]) {
+    const allocation = projectAllocationDay(split, date, code);
+    assert.equal(allocation.status, "READY");
+    assert.equal(allocation.totals.finalized, 50);
+    assert.deepEqual(
+      allocation.batches.map((batch) => batch.eligibleDemandIds),
+      [[demandId]],
+    );
+  }
+  const wholeSchool = projectAllocationDay(build(true), date, "MEAL_3");
+  assert.equal(wholeSchool.status, "READY");
+  assert.equal(wholeSchool.totals.finalized, 100);
+  assert.deepEqual(wholeSchool.batches[0].eligibleDemandIds, [
+    "d0-MEAL_3",
+    "d1-MEAL_3",
+  ]);
+});
+
 void test("lớp chưa gán khối và lịch sử phân bổ sai khối phải đối soát", () => {
   const data = gradeFixture();
   data.demands[0].Class.gradeId = null;

@@ -423,6 +423,7 @@ const lunch = {
   cookCutoff: time("10:30"),
   sortOrder: 1,
   isActive: true,
+  isRequired: true,
   menuDayDishs: [{ schoolMealId: "lunch-id" }],
 };
 const afternoon = {
@@ -478,10 +479,13 @@ function fakeDatabase(
     schoolMeal: {
       findMany: ({
         where,
+        select,
       }: {
         where: { schoolId: string; isActive: boolean; deletedAt: null };
+        select: { isRequired: boolean };
       }) => {
         assert.deepEqual(where, { schoolId, isActive: true, deletedAt: null });
+        assert.equal(select.isRequired, true);
         return Promise.resolve(
           meals.filter((meal) => meal.isActive && !meal.deletedAt),
         );
@@ -950,6 +954,69 @@ const json = (method: string, body: unknown): RequestInit => ({
   method,
   headers: { "Content-Type": "application/json" },
   body: JSON.stringify(body),
+});
+
+void test("D3: PUT requires a required meal at or after the new DR2 cutoff", async (context) => {
+  const late = {
+    ...lunch,
+    id: "late-id",
+    code: "MEAL_3",
+    name: "Bữa muộn",
+    cookCutoff: time("12:00"),
+    servingStart: time("12:30"),
+    servingEnd: time("13:00"),
+    isRequired: false,
+  };
+  const { db, meals } = fakeDatabase({ [board.id]: board }, [lunch, late]);
+  const writes: string[] = [];
+  const repository = {
+    ...schoolTimeWindowRepository,
+    replaceWindows: () => {
+      writes.push("windows");
+      return Promise.resolve();
+    },
+    updateSchoolSettings: () => {
+      writes.push("settings");
+      return Promise.resolve({ dryStockMinShelfDays: 30 });
+    },
+    listWindows: () => Promise.resolve([]),
+  } as unknown as SchoolTimeWindowRepository;
+  const service = createSchoolTimeWindowService(repository, () =>
+    Promise.resolve(db),
+  );
+  const app = express();
+  app.use(express.json());
+  app.use(
+    "/school-time-windows",
+    createSchoolTimeWindowRouter(service, (req, _res, next) => {
+      req.auth = board;
+      next();
+    }),
+  );
+  app.use(globalErrorHandler);
+  const url = `${await listen(context, app)}/school-time-windows/me`;
+  const body = {
+    windows: withWindow(5, { time: "12:00" }),
+    dryStockMinShelfDays: 30,
+  };
+  const rejected = await fetch(url, json("PUT", body));
+  assert.equal(rejected.status, 400);
+  const rejectedBody = (await rejected.json()) as {
+    error: { fields: unknown[] };
+  };
+  assert.deepEqual(rejectedBody.error.fields, [
+    {
+      field: "windows.5.time",
+      message:
+        "Cần ít nhất một bữa bắt buộc đang hoạt động có mốc nấu từ 12:00 (giờ nhận hàng đợt 2) trở đi.",
+    },
+  ]);
+  assert.deepEqual(writes, []);
+
+  meals[1].isRequired = true;
+  const accepted = await fetch(url, json("PUT", body));
+  assert.equal(accepted.status, 200);
+  assert.deepEqual(writes, ["windows", "settings"]);
 });
 
 void test("HTTP routes enforce permissions and validate before the service", async (context) => {

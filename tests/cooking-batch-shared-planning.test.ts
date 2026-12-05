@@ -29,6 +29,7 @@ type Menu = {
   gradeId: string;
   perPortion: number;
   seasonings?: string[];
+  isSchoolWide?: boolean;
 };
 
 /** Fake giao dịch đủ cho đường lập lô Đợt 1 của một món đồ tươi (bánh mì), không gia vị, không đồ kho. */
@@ -94,7 +95,10 @@ function planningFixture(input: {
     Dish: dish,
   }));
   const planMenu = (menu: Menu) => ({
-    WeeklyMenu: { isSchoolWide: false, grades: [{ gradeId: menu.gradeId }] },
+    WeeklyMenu: {
+      isSchoolWide: menu.isSchoolWide ?? false,
+      grades: menu.isSchoolWide ? [] : [{ gradeId: menu.gradeId }],
+    },
     menuDate: deliveryDate,
     approvalStatus: "APPROVED",
     mealSeasonings: (menu.seasonings ?? []).map((id) => ({
@@ -432,6 +436,41 @@ void test("a count-based round plan stores the standard unit and cuts a fraction
   assert.deepEqual(snapshot.sampleRatio, D("0.5"));
   assert.deepEqual(snapshot.sampleQuantity, D(1));
   assert.equal(batch.lots[0].sampleQuantity.toString(), "0.5");
+});
+
+void test("T21-5: mẻ và mẫu của bữa c/d chỉ tính suất của thực đơn có món", async () => {
+  const k1 = { id: "menu-1", gradeId: "g1", perPortion: 1 };
+  const k2 = { id: "menu-2", gradeId: "g2", perPortion: 1 };
+  const plan = async (
+    code: string,
+    menus: Menu[],
+    expected: [string, number][],
+  ) => {
+    const fixture = planningFixture({
+      menus,
+      gradePortions: { g1: 30, g2: 20 },
+      lots: [{ id: "lot", quantity: 80, facility: "facility" }],
+      mode: "COMBINE_LOTS",
+      configuredMeal: { code, servingStart: new Date("1970-01-01T11:00:00Z") },
+    });
+    await fixture.plan();
+    assert.deepEqual(
+      fixture.links.map((row) => [row.menuDayId, Number(row.plannedPortions)]),
+      expected,
+    );
+  };
+  for (const code of ["LUNCH", "AFTERNOON"])
+    await plan(
+      code,
+      [k1, k2],
+      [
+        [k1.id, 30],
+        [k2.id, 20],
+      ],
+    );
+  await plan("MEAL_3", [k1], [[k1.id, 30]]);
+  await plan("MEAL_4", [k2], [[k2.id, 20]]);
+  await plan("MEAL_3", [{ ...k1, isSchoolWide: true }], [[k1.id, 50]]);
 });
 
 void test("TC1/TC2: hai thực đơn khối cùng món, 2 lô → 2 lô nấu chung, mỗi lô lấy mẫu 9 cái", async () => {

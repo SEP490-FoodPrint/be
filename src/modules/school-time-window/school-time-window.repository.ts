@@ -73,6 +73,7 @@ export function createSchoolTimeWindowRepository() {
         select: {
           name: true,
           isActive: true,
+          isRequired: true,
           servingStart: true,
           cookCutoff: true,
         },

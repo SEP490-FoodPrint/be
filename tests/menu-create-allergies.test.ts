@@ -15,6 +15,7 @@ import {
   type MenuDetailRow,
 } from "../src/modules/menu/menu.repository";
 import {
+  validateMenuFilters,
   validateMenuMeal,
   validateMenuPortionGroups,
   validateMenuStandards,
@@ -36,9 +37,24 @@ import {
 const id = (n: number) =>
   `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
 
-const lunch = { id: id(201), code: "LUNCH", name: "Bữa trưa" };
-const afternoonMeal = { id: id(202), code: "AFTERNOON", name: "Bữa xế" };
-const extraMeal = { id: id(203), code: "MEAL_3", name: "Bữa sáng" };
+const meal = (
+  number: number,
+  code: string,
+  name: string,
+  sortOrder: number,
+) => ({
+  id: id(number),
+  code,
+  name,
+  sortOrder,
+  isActive: true,
+  isRequired: true,
+  deletedAt: null as Date | null,
+});
+const lunch = meal(201, "LUNCH", "Bữa trưa", 2);
+const afternoonMeal = meal(202, "AFTERNOON", "Bữa xế", 3);
+const extraMeal = meal(203, "MEAL_3", "Bữa sáng", 1);
+const optionalMeal = { ...extraMeal, isRequired: false };
 const defaultSchoolMeals = [lunch, afternoonMeal];
 const createMealDishes = repository.createMealDishes.bind(repository);
 const insertDayIngredients = repository.insertDayIngredients.bind(repository);
@@ -295,6 +311,9 @@ function fixture(
     weekStartDate: new Date("2026-11-09"),
     title: "Week",
     submittedAt: null,
+    isSchoolWide: false,
+    grades: [],
+    optionalMeals: [],
     menuDays: [day],
   } as unknown as MenuDetailRow;
   const allergyRows = [
@@ -334,6 +353,47 @@ function fixture(
     school: { findUnique: () => Promise.resolve({ status: "ACTIVE" }) },
     schoolMeal: { findMany: () => Promise.resolve(defaultSchoolMeals) },
     $queryRaw: () => Promise.resolve([]),
+    $executeRaw: (
+      _sql: TemplateStringsArray,
+      _schoolId: string,
+      _week: string,
+    ) => Promise.resolve(1),
+    weeklyMenuOptionalMeal: {
+      createMany: ({
+        data,
+      }: {
+        data: {
+          weeklyMenuId: string;
+          schoolId: string;
+          weekStartDate: Date;
+          schoolMealId: string;
+        }[];
+      }) => {
+        for (const link of data) {
+          assert.equal(link.weeklyMenuId, menu.id);
+          assert.equal(link.schoolId, menu.schoolId);
+          assert.deepEqual(link.weekStartDate, menu.weekStartDate);
+        }
+        menu.optionalMeals = data.map(({ schoolMealId }) => ({ schoolMealId }));
+        return Promise.resolve({ count: data.length });
+      },
+      deleteMany: ({
+        where,
+      }: {
+        where: {
+          weeklyMenuId: string;
+          schoolId: string;
+          schoolMealId: { in: string[] };
+        };
+      }) => {
+        assert.equal(where.weeklyMenuId, menu.id);
+        assert.equal(where.schoolId, menu.schoolId);
+        menu.optionalMeals = menu.optionalMeals.filter(
+          (link) => !where.schoolMealId.in.includes(link.schoolMealId),
+        );
+        return Promise.resolve({ count: where.schoolMealId.in.length });
+      },
+    },
     menuMealPortionGroup: { findMany: () => Promise.resolve([]) },
     classAllergy: {
       findMany: (args: {
@@ -393,9 +453,13 @@ function fixture(
       : [],
   );
   stub("menuForWeek", existing ? menu : null);
-  const createWeeklyMenuStub = stub("createWeeklyMenu", { id: id(4) });
+  stub("gradesWithMenusForWeek", []);
+  stub("countSchoolGrades", 3);
+  const createWeeklyMenuStub = stub("createWeeklyMenu", menu);
   stub("ownedMenu", menu);
   stub("menuEditHeader", { status: "DRAFT", submittedAt: null });
+  stub("dayBatchCount", 0);
+  stub("daySeasoningLotCount", 0);
   stub("menuDayHeaders", []);
   stub("createDay", { id: id(5) });
   stub("deleteDayIngredients", {});
@@ -808,13 +872,70 @@ void test("TC19-40 | lịch tuần yêu cầu tất cả bữa đang hoạt đ�
   });
   assert.equal((await schedule()).days[0].isComplete, true);
   day.menuDayDishes.pop();
+  active = [...defaultSchoolMeals, optionalMeal];
+  assert.equal((await schedule()).days[0].isComplete, true);
+  f.menu.optionalMeals = [{ schoolMealId: optionalMeal.id }];
+  const selected = await schedule();
+  assert.equal(selected.days[0].isComplete, false);
+  assert.deepEqual(selected.optionalMealIds, [optionalMeal.id]);
+  assert.deepEqual(selected.availableMenus[0].optionalMealIds, [
+    optionalMeal.id,
+  ]);
+  f.menu.optionalMeals = [];
   active = defaultSchoolMeals;
   assert.equal((await schedule()).days[0].isComplete, true);
   assert.deepEqual(lookup.mock.calls[0].arguments, [
     {
       where: { schoolId: id(3), isActive: true, deletedAt: null },
       orderBy: [{ sortOrder: "asc" }, { code: "asc" }],
-      select: { code: true, name: true },
+      select: {
+        id: true,
+        code: true,
+        name: true,
+        sortOrder: true,
+        isActive: true,
+        isRequired: true,
+        deletedAt: true,
+      },
+    },
+  ]);
+});
+
+void test("menu context exposes the meal ID and required flag with the configured times", async (t) => {
+  const f = fixture(t);
+  Object.assign(f.db, {
+    school: {
+      findFirst: ({ where }: { where: { id: string; status: string } }) => {
+        assert.deepEqual(where, { id: f.menu.schoolId, status: "ACTIVE" });
+        return Promise.resolve({
+          id: f.menu.schoolId,
+          name: "Trường A",
+          cookingMode: "COMBINE_LOTS",
+          grades: [],
+          academicYears: [],
+          schoolMeals: [
+            {
+              ...optionalMeal,
+              servingStart: new Date("1970-01-01T07:15:00Z"),
+              servingEnd: null,
+              cookCutoff: null,
+            },
+          ],
+        });
+      },
+    },
+  });
+  const context = await f.service.getContext(f.principal);
+  assert.deepEqual(context.meals, [
+    {
+      id: optionalMeal.id,
+      code: optionalMeal.code,
+      name: optionalMeal.name,
+      sortOrder: optionalMeal.sortOrder,
+      servingStart: "07:15",
+      servingEnd: null,
+      cookCutoff: null,
+      isRequired: false,
     },
   ]);
 });
@@ -1654,7 +1775,7 @@ function gradeFixture(
         },
       ] as never;
       f.menu.menuDays[0].id = activeGrade === id(90) ? id(50) : id(51);
-      return Promise.resolve({ id: f.menu.id } as never);
+      return Promise.resolve(f.menu);
     },
   );
   t.mock.method(repository, "menuEditHeader", () =>
@@ -2454,6 +2575,14 @@ void test("saveGradeBatch updates and submits an existing school-wide menu when 
   f.menu.isSchoolWide = true;
   f.menu.status = "REVISION_REQUIRED";
   f.menu.grades = [];
+  t.mock.method(f.tx.schoolMeal, "findMany", () =>
+    Promise.resolve([...defaultSchoolMeals, optionalMeal]),
+  );
+  for (const day of f.menu.menuDays)
+    day.menuDayDishes.push({
+      ...day.menuDayDishes[0],
+      schoolMeal: { code: optionalMeal.code },
+    });
   t.mock.method(repository, "menuForWeek", () => Promise.resolve(f.menu));
   t.mock.method(repository, "countSchoolGrades", () => Promise.resolve(2));
   t.mock.method(repository, "updateDayNote", () =>
@@ -2468,19 +2597,505 @@ void test("saveGradeBatch updates and submits an existing school-wide menu when 
     f.service.saveGradeBatch({ ...f.batch, gradeIds: [id(91)] }, f.principal),
     {
       statusCode: 409,
-      message:
-        "Tuần này đã có thực đơn Toàn trường, vui lòng chọn Toàn trường để chỉnh sửa.",
+      message: "Tuần này đã có thực đơn Toàn trường.",
     },
   );
 
   // Chọn đủ toàn trường: cập nhật và gửi duyệt lại thực đơn Toàn trường thành công
   const result = await f.service.saveGradeBatch(
-    { ...f.batch, gradeIds: [id(90), id(91)], submit: true },
+    {
+      ...f.batch,
+      gradeIds: [id(90), id(91)],
+      optionalMealIds: [optionalMeal.id],
+      submit: true,
+    },
     f.principal,
   );
   assert.equal(result.submitted, true);
   assert.equal(result.menus.length, 1);
   assert.deepEqual(result.menus[0].gradeIds, []);
   assert.deepEqual(result.menus[0].gradeNames, ["Toàn trường"]);
+  assert.deepEqual(result.menus[0].optionalMealIds, [optionalMeal.id]);
   assert.equal(result.menus[0].status, "PENDING_APPROVAL");
+});
+
+void test("optional selection is validated, persisted for a grade, and returned by the write and read DTOs", async (t) => {
+  const f = fixture(t);
+  const hidden = { ...optionalMeal, id: id(204), isActive: false };
+  const deleted = {
+    ...optionalMeal,
+    id: id(205),
+    deletedAt: new Date("2026-10-01"),
+  };
+  t.mock.method(f.tx.schoolMeal, "findMany", () =>
+    Promise.resolve([...defaultSchoolMeals, optionalMeal, hidden, deleted]),
+  );
+  t.mock.method(repository, "schoolGrades", () =>
+    Promise.resolve([{ id: id(90), name: "Khối 1" }]),
+  );
+  const input = { ...f.input, gradeIds: [id(90)] };
+  for (const invalid of [lunch.id, hidden.id, deleted.id, id(206)]) {
+    await assert.rejects(
+      f.service.create({ ...input, optionalMealIds: [invalid] }, f.principal),
+      {
+        statusCode: 422,
+        message: /^Bữa tùy chọn không hợp lệ: /,
+      },
+    );
+  }
+  const body = {
+    weekStartDate: "2026-11-09",
+    gradeIds: input.gradeIds,
+    days: [
+      {
+        menuDate: "2026-11-09",
+        meals: [lunch, afternoonMeal, optionalMeal].map(({ code }) => ({
+          mealType: code,
+          dishes: [{ dishId: id(6) }],
+        })),
+      },
+    ],
+    optionalMealIds: [optionalMeal.id],
+  };
+  assert.equal(validateMenuWrite(body).days[0].meals.length, 3);
+  for (const validate of [validateMenuWrite, validateMenuGradeBatch])
+    assert.throws(
+      () =>
+        validate({
+          ...body,
+          optionalMealIds: [optionalMeal.id, optionalMeal.id],
+        }),
+      {
+        statusCode: 400,
+        fields: [
+          { field: "optionalMealIds", message: "Bữa tùy chọn bị trùng" },
+        ],
+      },
+    );
+
+  const created = await f.service.create(
+    { ...input, optionalMealIds: [optionalMeal.id] },
+    f.principal,
+  );
+  assert.deepEqual(
+    f.createWeeklyMenuStub.mock.calls[0].arguments.at(-1),
+    input.gradeIds,
+  );
+  assert.deepEqual(created.optionalMealIds, [optionalMeal.id]);
+  assert.equal("optionalMeals" in created, false);
+  t.mock.method(repository, "scopedMenu", () => Promise.resolve(f.menu));
+  t.mock.method(repository, "listMenus", () => Promise.resolve([f.menu]));
+  t.mock.method(repository, "countMenus", () => Promise.resolve(1));
+  assert.deepEqual(
+    (await f.service.getOne(f.menu.id, f.principal)).optionalMealIds,
+    [optionalMeal.id],
+  );
+  assert.deepEqual(
+    (await f.service.list(validateMenuFilters({}), f.principal)).items[0]
+      .optionalMealIds,
+    [optionalMeal.id],
+  );
+});
+
+void test("draft and revision preserve omitted selections and clear explicitly removed meals on edited days", async (t) => {
+  const f = fixture(t, true);
+  t.mock.method(f.tx.schoolMeal, "findMany", () =>
+    Promise.resolve([...defaultSchoolMeals, optionalMeal]),
+  );
+  f.menu.optionalMeals = [{ schoolMealId: optionalMeal.id }];
+  const day = f.menu.menuDays[0];
+  day.menuDayDishes.push({
+    ...day.menuDayDishes[0],
+    schoolMeal: { code: optionalMeal.code },
+  });
+  const createMany = t.mock.method(f.tx.weeklyMenuOptionalMeal, "createMany");
+  const deleteMany = t.mock.method(f.tx.weeklyMenuOptionalMeal, "deleteMany");
+  assert.deepEqual(
+    (await f.service.create(f.input, f.principal)).optionalMealIds,
+    [optionalMeal.id],
+  );
+  assert.deepEqual(
+    (await f.service.update(f.menu.id, f.input, f.principal)).optionalMealIds,
+    [optionalMeal.id],
+  );
+  assert.equal(createMany.mock.callCount(), 0);
+  assert.equal(deleteMany.mock.callCount(), 0);
+  const saved = await f.service.create(
+    { ...f.input, optionalMealIds: [] },
+    f.principal,
+  );
+  assert.deepEqual(saved.optionalMealIds, []);
+  assert.equal(deleteMany.mock.callCount(), 1);
+  assert.deepEqual(f.menu.optionalMeals, []);
+});
+
+void test("deselecting an optional meal with dishes on a past or approved day is rejected", async (t) => {
+  const f = fixture(t, true);
+  t.mock.method(f.tx.schoolMeal, "findMany", () =>
+    Promise.resolve([...defaultSchoolMeals, optionalMeal]),
+  );
+  t.mock.method(repository, "revisionRequestCount", () => Promise.resolve(1));
+  f.menu.optionalMeals = [{ schoolMealId: optionalMeal.id }];
+  const day = f.menu.menuDays[0];
+  day.menuDayDishes.push({
+    ...day.menuDayDishes[0],
+    schoolMeal: { code: optionalMeal.code },
+  });
+  const pastService = createMenuService(
+    undefined,
+    () => Promise.resolve(f.db),
+    () => "2026-11-10",
+  );
+  const input = {
+    ...f.input,
+    optionalMealIds: [],
+    days: [{ ...f.input.days[0], menuDate: new Date("2026-11-11") }],
+  };
+  const error = {
+    statusCode: 422,
+    message: "Không bỏ được bữa Bữa sáng: ngày đã qua còn món ở bữa này.",
+  };
+  await assert.rejects(pastService.create(input, f.principal), error);
+  await assert.rejects(
+    pastService.update(f.menu.id, input, f.principal),
+    error,
+  );
+  f.menu.menuDays[0].approvalStatus = "APPROVED";
+  await assert.rejects(f.service.update(f.menu.id, input, f.principal), error);
+  assert.deepEqual(f.menu.optionalMeals, [{ schoolMealId: optionalMeal.id }]);
+});
+
+void test("unselected optional dishes are rejected in sent days and in untouched stored days", async (t) => {
+  const f = fixture(t, true);
+  t.mock.method(f.tx.schoolMeal, "findMany", () =>
+    Promise.resolve([...defaultSchoolMeals, optionalMeal]),
+  );
+  const otherDay = { ...f.input.days[0], menuDate: new Date("2026-11-10") };
+  const error = {
+    statusCode: 422,
+    message: "Bữa Bữa sáng chưa được chọn cho thực đơn này.",
+  };
+  const withOptionalDish = {
+    ...otherDay,
+    meals: [{ ...otherDay.meals[0], mealType: optionalMeal.code }],
+  };
+  await assert.rejects(
+    f.service.create({ ...f.input, days: [withOptionalDish] }, f.principal),
+    error,
+  );
+  const day = f.menu.menuDays[0];
+  day.menuDayDishes.push({
+    ...day.menuDayDishes[0],
+    schoolMeal: { code: optionalMeal.code },
+  });
+  await assert.rejects(
+    f.service.create({ ...f.input, days: [otherDay] }, f.principal),
+    error,
+  );
+});
+
+for (const action of ["create", "update"] as const) {
+  void test(`${action} clears deselected optional dishes and seasonings on days omitted from the request`, async (t) => {
+    const f = fixture(t, true);
+    t.mock.method(f.tx.schoolMeal, "findMany", () =>
+      Promise.resolve([...defaultSchoolMeals, optionalMeal]),
+    );
+    f.menu.optionalMeals = [{ schoolMealId: optionalMeal.id }];
+    const monday = f.menu.menuDays[0];
+    monday.menuDayDishes[0].schoolMeal = { code: optionalMeal.code };
+    monday.mealSeasonings[0].schoolMeal = { code: optionalMeal.code };
+    monday.portionGroups.push({
+      schoolMeal: { code: optionalMeal.code },
+    } as (typeof monday.portionGroups)[number]);
+    const tuesday = {
+      ...structuredClone(monday),
+      id: id(51),
+      menuDate: new Date("2026-11-10"),
+      portionGroups: [],
+    };
+    f.menu.menuDays.push(tuesday);
+    const findDay = (dayId: string) =>
+      f.menu.menuDays.find((day) => day.id === dayId)!;
+    t.mock.method(repository, "menuDayHeaders", () =>
+      Promise.resolve(f.menu.menuDays),
+    );
+    const leaveDays = t.mock.method(repository, "deleteDay", () => {
+      assert.fail("Ngày bỏ bữa vẫn giữ bản ghi ngày");
+    });
+    t.mock.method(repository, "updateDayNote", (_tx: unknown, dayId: string) =>
+      Promise.resolve(findDay(dayId)),
+    );
+    t.mock.method(repository, "dailyGroupCount", () => Promise.resolve(0));
+    t.mock.method(
+      repository,
+      "removeObsoleteGroups",
+      (
+        _tx: unknown,
+        meal: { menuDayId: string; mealType: string },
+        groups: unknown[],
+      ) => {
+        assert.deepEqual(meal, {
+          menuDayId: monday.id,
+          mealType: optionalMeal.code,
+        });
+        assert.deepEqual(groups, []);
+        findDay(meal.menuDayId).portionGroups = [];
+        return Promise.resolve({ count: 1 });
+      },
+    );
+    t.mock.method(
+      repository,
+      "deleteDaySeasonings",
+      (_tx: unknown, dayId: string) => {
+        findDay(dayId).mealSeasonings = [];
+        return Promise.resolve({ count: 1 });
+      },
+    );
+    t.mock.method(
+      repository,
+      "removedMealDishes",
+      (_tx: unknown, dayId: string, desired: unknown[]) => {
+        assert.deepEqual(desired, []);
+        return Promise.resolve(findDay(dayId).menuDayDishes);
+      },
+    );
+    t.mock.method(
+      repository,
+      "referencedMealDishCount",
+      (_tx: unknown, dayId: string) =>
+        Promise.resolve(findDay(dayId).portionGroups.length),
+    );
+    t.mock.method(
+      repository,
+      "deleteRemovedMealDishes",
+      (_tx: unknown, dayId: string, desired: unknown[]) => {
+        assert.deepEqual(desired, []);
+        findDay(dayId).menuDayDishes = [];
+        return Promise.resolve({ count: 1 });
+      },
+    );
+    t.mock.method(repository, "createDay", () =>
+      Promise.resolve({ id: id(52) }),
+    );
+    const writtenDish = t.mock.method(repository, "createMealDishes");
+    const remainingMeal = f.input.days[0].meals[0];
+    const input = {
+      ...f.input,
+      optionalMealIds: [],
+      days: [
+        {
+          ...f.input.days[0],
+          menuDate: new Date("2026-11-11"),
+          meals: [
+            remainingMeal,
+            { ...remainingMeal, mealType: optionalMeal.code },
+          ],
+        },
+      ],
+    };
+    const result =
+      action === "create"
+        ? await f.service.create(input, f.principal)
+        : await f.service.update(f.menu.id, input, f.principal);
+    assert.deepEqual(result.optionalMealIds, []);
+    assert.deepEqual(f.menu.optionalMeals, []);
+    assert.equal(leaveDays.mock.callCount(), 0);
+    assert.deepEqual(
+      [monday, tuesday].map((day) => [
+        day.menuDayDishes.length,
+        day.mealSeasonings.length,
+        day.portionGroups.length,
+      ]),
+      [
+        [0, 0, 0],
+        [0, 0, 0],
+      ],
+    );
+    assert.equal(writtenDish.mock.callCount(), 1);
+    assert.equal(writtenDish.mock.calls[0].arguments[1].schoolMealId, lunch.id);
+  });
+}
+
+void test("school-wide submission requires selected meals and skips unrelated optional meals", async (t) => {
+  const f = pendingRevision(t);
+  f.menu.isSchoolWide = true;
+  f.menu.grades = [];
+  t.mock.method(f.tx.schoolMeal, "findMany", () =>
+    Promise.resolve([...defaultSchoolMeals, optionalMeal]),
+  );
+  const monday = f.menu.menuDays[0];
+  monday.menuDayDishes.push({
+    ...monday.menuDayDishes[0],
+    schoolMeal: { code: afternoonMeal.code },
+  });
+  f.menu.menuDays = Array.from({ length: 5 }, (_, index) => ({
+    ...structuredClone(monday),
+    id: id(60 + index),
+    menuDate: new Date(Date.UTC(2026, 10, 9 + index)),
+  }));
+  f.menu.optionalMeals = [{ schoolMealId: optionalMeal.id }];
+  await assert.rejects(f.service.submit(f.menu.id, f.principal), {
+    statusCode: 422,
+    message: /Thực đơn còn 5 ngày thiếu bữa: .*Bữa sáng/,
+  });
+  f.menu.optionalMeals = [];
+  const unselected = await f.service.submitGroup(
+    { menuIds: [f.menu.id] },
+    f.principal,
+  );
+  assert.deepEqual(unselected.menus[0].optionalMealIds, []);
+  f.menu.status = "REVISION_REQUIRED";
+  f.menu.optionalMeals = [{ schoolMealId: optionalMeal.id }];
+  for (const day of f.menu.menuDays)
+    day.menuDayDishes.push({
+      ...day.menuDayDishes[0],
+      schoolMeal: { code: optionalMeal.code },
+    });
+  assert.deepEqual(
+    (await f.service.submit(f.menu.id, f.principal)).optionalMealIds,
+    [optionalMeal.id],
+  );
+});
+
+void test("grade batch with all grades and no existing menus creates grade drafts, applies selection, and locks once", async (t) => {
+  const f = gradeFixture(t);
+  const createMenu = t.mock.method(repository, "createWeeklyMenu");
+  t.mock.method(repository, "countSchoolGrades", () =>
+    Promise.resolve(f.grades.length),
+  );
+  t.mock.method(f.tx.schoolMeal, "findMany", () =>
+    Promise.resolve([...defaultSchoolMeals, optionalMeal]),
+  );
+  const calls: string[] = [];
+  t.mock.method(
+    f.tx,
+    "$executeRaw",
+    (sql: TemplateStringsArray, schoolId: string, week: string) => {
+      assert.match(
+        sql.join("?"),
+        /pg_advisory_xact_lock.*hashtextextended.*\?::uuid.*\?::text/,
+      );
+      assert.equal(schoolId, f.menu.schoolId);
+      assert.equal(week, "2026-11-09");
+      calls.push("lock");
+      return Promise.resolve(1);
+    },
+  );
+  t.mock.method(repository, "menuForWeek", (tx: unknown) => {
+    assert.equal(tx, f.tx);
+    calls.push("read");
+    return Promise.resolve(null);
+  });
+  const saved = await f.service.saveGradeBatch(
+    { ...f.batch, optionalMealIds: [optionalMeal.id] },
+    f.principal,
+  );
+  assert.deepEqual(
+    saved.menus.map((menu) => menu.optionalMealIds),
+    [[optionalMeal.id], [optionalMeal.id]],
+  );
+  assert.deepEqual(
+    saved.menus.map((menu) => menu.gradeIds),
+    [[id(90)], [id(91)]],
+  );
+  assert.deepEqual(
+    createMenu.mock.calls.map(({ arguments: args }) => args[5]),
+    [[id(90)], [id(91)]],
+  );
+  assert.deepEqual(calls, ["lock", "read", "read", "read"]);
+});
+
+void test("grade batch with all grades updates separate existing grade menus", async (t) => {
+  const f = gradeFixture(t);
+  const menus = f.grades.map((grade, index) => ({
+    ...structuredClone(f.menu),
+    id: id(40 + index),
+    grades: [{ gradeId: grade.id, grade: { name: grade.name } }],
+  })) as (typeof f.menu)[];
+  t.mock.method(repository, "countSchoolGrades", () =>
+    Promise.resolve(f.grades.length),
+  );
+  t.mock.method(repository, "gradesWithMenusForWeek", () =>
+    Promise.resolve(menus.flatMap((menu) => menu.grades)),
+  );
+  t.mock.method(
+    repository,
+    "menuForWeek",
+    (_tx: unknown, _schoolId: string, _week: Date, gradeIds: string[]) =>
+      Promise.resolve(
+        menus.find((menu) => gradeIds.includes(menu.grades[0].gradeId)) ?? null,
+      ),
+  );
+  t.mock.method(repository, "ownedMenu", (_tx: unknown, menuId: string) =>
+    Promise.resolve(menus.find((menu) => menu.id === menuId) ?? null),
+  );
+  const save = t.mock.method(repository, "resetForEditing");
+  const create = t.mock.method(repository, "createWeeklyMenu");
+  const result = await f.service.saveGradeBatch(f.batch, f.principal);
+  assert.deepEqual(
+    result.menus.map((row) => row.id),
+    menus.map((menu) => menu.id),
+  );
+  assert.deepEqual(
+    result.menus.map((row) => row.gradeIds),
+    [[id(90)], [id(91)]],
+  );
+  assert.deepEqual(
+    save.mock.calls.map(({ arguments: args }) => args[1]),
+    menus.map((menu) => menu.id),
+  );
+  assert.equal(create.mock.callCount(), 0);
+});
+
+void test("week scope conflicts use exact messages for single and batch writes", async (t) => {
+  const f = fixture(t, true);
+  t.mock.method(
+    repository,
+    "schoolGrades",
+    (_tx: unknown, _schoolId: string, ids: string[]) =>
+      Promise.resolve(ids.map((gradeId) => ({ id: gradeId, name: "Khối 1" }))),
+  );
+  t.mock.method(repository, "countSchoolGrades", () => Promise.resolve(2));
+  f.menu.isSchoolWide = true;
+  const lock = t.mock.method(f.tx, "$executeRaw");
+  t.mock.method(repository, "menuForWeek", (tx: unknown) => {
+    assert.equal(tx, f.tx);
+    assert.equal(lock.mock.callCount(), 1);
+    return Promise.resolve(f.menu);
+  });
+  const grades = { ...f.input, gradeIds: [id(90)], submit: false };
+  const schoolWideConflict = {
+    statusCode: 409,
+    message: "Tuần này đã có thực đơn Toàn trường.",
+  };
+  await assert.rejects(
+    f.service.create(grades, f.principal),
+    schoolWideConflict,
+  );
+  lock.mock.resetCalls();
+  await assert.rejects(
+    f.service.saveGradeBatch(grades, f.principal),
+    schoolWideConflict,
+  );
+
+  f.menu.isSchoolWide = false;
+  t.mock.method(
+    repository,
+    "gradesWithMenusForWeek",
+    (tx: unknown, schoolId: string, week: Date) => {
+      assert.equal(tx, f.tx);
+      assert.equal(schoolId, f.menu.schoolId);
+      assert.deepEqual(week, f.menu.weekStartDate);
+      return Promise.resolve([
+        { grade: { name: "1" } },
+        { grade: { name: "2" } },
+      ]);
+    },
+  );
+  const gradeConflict = {
+    statusCode: 409,
+    message:
+      "Khối 1, 2 đã có thực đơn tuần này, không tạo được thực đơn Toàn trường.",
+  };
+  await assert.rejects(f.service.create(f.input, f.principal), gradeConflict);
 });

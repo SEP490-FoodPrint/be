@@ -2,6 +2,7 @@ import { shortList } from "./short-list";
 import type { Prisma } from "../generated/prisma/client";
 import { getSchoolWeekSchedule } from "./date-time";
 import { HttpError } from "./http-error";
+import { applicableMeals, type MenuSchoolMeal } from "./menu-meals";
 
 export interface MenuCalendarYear {
   startDate: Date;
@@ -182,13 +183,6 @@ export function assertMenuDaysEditable(
     );
 }
 
-type MenuSchoolMeal = {
-  code: string;
-  name: string;
-  isActive?: boolean;
-  deletedAt?: Date | null;
-};
-
 export function assertCompleteMenuWeek(
   menu: {
     weekStartDate: Date;
@@ -199,10 +193,9 @@ export function assertCompleteMenuWeek(
   },
   years: MenuCalendarYear[],
   schoolMeals: readonly MenuSchoolMeal[],
+  optionalMealIds: readonly string[],
 ): void {
-  const required = schoolMeals.filter(
-    (meal) => meal.isActive !== false && !meal.deletedAt,
-  );
+  const required = applicableMeals(schoolMeals, optionalMealIds);
   const week = getSchoolWeekSchedule(menu.weekStartDate);
   const holidays = new Set(
     years.flatMap((year) =>

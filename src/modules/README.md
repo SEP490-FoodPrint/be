@@ -251,8 +251,20 @@ GET /api/permissions/inactive yêu cầu SYSTEM_ADMIN/SYSTEM + permission.view, 
 
 `GET /api/process-reminders` (System Admin, `process_reminder.manage`) trả 7 quy trình, gồm `MEAL`, kèm `reminders`, `roleCodes`, `defaultRoleCodes` và `rolesConfigurable`. `PUT` nhận `{process, reminders: [{minutesBefore, isActive}], roleCodes}` và thay cấu hình của quy trình đó. Mỗi quy trình có tối đa 5 mốc khác nhau trong khoảng 1–10080 phút. Quy trình `MEAL` lấy mốc từ giờ phục vụ của từng bữa trong `school_meals`.
 
+Nhắc việc `MEAL` chỉ xét bữa có món trong ngày thực đơn đã duyệt. Giáo viên chủ nhiệm nhận nhắc việc cho bữa của lớp đang phụ trách. Vai trò cấp trường nhận theo cấu hình của quy trình.
+
+### meal-attendance
+
+Tổng hợp điểm danh theo ngày và bữa (`GET /api/v1/daily-meal-portions`) chỉ tính các lớp đang hoạt động có món của bữa trong thực đơn đã duyệt theo khối hoặc toàn trường.
+
+`GET /api/meal-portions/my-class?date=YYYY-MM-DD&mealType=<code>` trả `{class, hasMenu, submission}`. `hasMenu` là `true` khi ngày thực đơn đã duyệt có món của bữa được hỏi cho khối của lớp hoặc cho toàn trường. Các trường hợp còn lại trả `hasMenu: false`. Giá trị này độc lập với việc lớp đã khai suất hay chưa.
+
 ### Cấu hình bữa và món ăn
 
-BGH sửa giờ từng bữa qua `/api/school-meals`. Khi lưu bữa đang hoạt động, cần đủ giờ bắt đầu và kết thúc phát. Mỗi lần thêm, sửa, ẩn hoặc xóa bữa đều kiểm tra lại các mốc nấu của trường theo giờ nhận hàng. Mốc nấu lấy từ `cookCutoff ?? servingStart`. Máy chủ đánh lại `sortOrder` theo giờ bắt đầu phát khi lưu, với các bữa chưa có giờ xếp cuối. Hồ sơ trường qua `organization` bỏ hai mốc giờ trưa/xế và endpoint `/api/schools/me/meal-times` đã được gỡ. `GET /api/menus/context` và `GET /api/kitchen/context` cùng trả danh sách `meals` gồm `{code, name, sortOrder, servingStart, servingEnd, cookCutoff}`.
+BGH sửa giờ từng bữa qua `/api/school-meals`. Khi lưu bữa đang hoạt động, cần đủ giờ bắt đầu và kết thúc phát. Mỗi lần thêm, sửa, ẩn hoặc xóa bữa đều kiểm tra lại các mốc nấu của trường theo giờ nhận hàng. Mốc nấu lấy từ `cookCutoff ?? servingStart`. Máy chủ đánh lại `sortOrder` theo giờ bắt đầu phát khi lưu, với các bữa chưa có giờ xếp cuối. Hồ sơ trường qua `organization` bỏ hai mốc giờ trưa/xế và endpoint `/api/schools/me/meal-times` đã được gỡ. `GET /api/menus/context` và `GET /api/v1/kitchen/context` dùng chung `meals` gồm `{id, code, name, sortOrder, servingStart, servingEnd, cookCutoff, isRequired}`.
+
+`GET`, `POST` và `PATCH` của `/api/school-meals` trả `isRequired`. BGH có thể đặt loại bữa khi tạo hoặc sửa. Bữa mới mặc định là bắt buộc và hai bữa `LUNCH`, `AFTERNOON` luôn bắt buộc. Khi đã cấu hình giờ nhận hàng đợt 2, trường cần ít nhất một bữa bắt buộc đang hoạt động có mốc nấu từ giờ đó trở đi.
+
+`POST /api/menus`, `PUT /api/menus/:menuId`, `POST /api/menus/:menuId/revise-and-submit` và `POST /api/menus/grade-batch` nhận `optionalMealIds` cho cả tuần. Khi gửi trường này, API thay danh sách lựa chọn của từng thực đơn đích và xóa món, gia vị của bữa vừa bỏ trên các ngày còn sửa được. Khi bỏ qua, API giữ lựa chọn đã lưu hoặc dùng mảng rỗng cho thực đơn mới. Chi tiết, danh sách, lịch tuần và chi tiết duyệt trả lại các ID đã chọn. Bữa bắt buộc đang hoạt động và bữa tùy chọn đã chọn đều cần có món mỗi ngày học. Danh sách bữa đang dùng tính cả bữa được thực đơn chọn trong tuần chưa kết thúc, kể cả khi thực đơn chưa có món ở bữa đó. API khóa theo trường và tuần khi lưu để thực đơn toàn trường và thực đơn khối loại trừ nhau. Grade-batch chọn đủ các khối sẽ cập nhật thực đơn Toàn trường nếu đã có. Các tuần còn lại lưu theo từng khối hoặc phạm vi nhiều khối đã khớp.
 
 Body tạo/sửa công thức món nhận `mealCodes` chứa các mã bữa đang hoạt động của trường. Mảng rỗng xóa liên kết với bữa. Bỏ trường khi sửa giữ các liên kết đang có. Response món trả `schoolMeals` gồm `{code, name}`. Xem [hợp đồng PR8](../../specs/drop-meal-type/spec.md).

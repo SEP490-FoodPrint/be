@@ -702,7 +702,12 @@ export const kitchenRepository = {
         schoolMeals: {
           where: { deletedAt: null, isActive: true },
           orderBy: [{ sortOrder: "asc" }, { code: "asc" }],
-          select: { ...schoolMealSelect, servingEnd: true, cookCutoff: true },
+          select: {
+            ...schoolMealSelect,
+            isRequired: true,
+            servingEnd: true,
+            cookCutoff: true,
+          },
         },
         academicYears: {
           select: {
