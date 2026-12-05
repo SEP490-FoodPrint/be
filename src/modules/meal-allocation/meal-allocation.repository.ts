@@ -71,7 +71,11 @@ export async function readAllocationDay(
               },
             },
           },
-          orderBy: [{ mealType: "asc" }, { dishId: "asc" }],
+          orderBy: [
+            { schoolMeal: { sortOrder: "asc" } },
+            { schoolMeal: { code: "asc" } },
+            { dishId: "asc" },
+          ],
         },
         portionGroups: {
           where: mealWhere,

@@ -181,7 +181,6 @@ void test("cooking, stored and disposed payloads keep their reference hashes and
     batchGroupId: B,
     menuDayId: C,
     schoolMeal: { code: "LUNCH" },
-    mealType: "LUNCH",
     cookingModeApplied: "COMBINE_LOTS",
     plannedPortions: 120,
     completedAt: at,
@@ -311,7 +310,6 @@ function proofHarness(
     batchCode: "B-1",
     batchGroupId: A,
     menuDayId: C,
-    mealType: "LUNCH",
     schoolMeal: { code: "LUNCH" },
     cookingModeApplied: "COMBINE_LOTS",
     plannedPortions: 10,
@@ -337,7 +335,6 @@ function proofHarness(
       DailyMealPortion: {
         classId: A,
         schoolMeal: { code: "LUNCH" },
-        mealType: "LUNCH",
         totalPortions: 8,
       },
       mealAllocationBatches: [
@@ -1089,7 +1086,6 @@ function sampleTx(existing: boolean, disposed: boolean) {
     updatedAt: at,
     CookingBatch: {
       batchCode: "B-1",
-      mealType: "LUNCH",
       schoolMeal: { code: "LUNCH", name: "Bữa trưa" },
       BatchGroup: { id: A, batchCode: "G-1" },
     },
@@ -1373,7 +1369,6 @@ void test("TC19-7: a backfilled school meal preserves the cooking and distributi
     batchGroupId: A,
     menuDayId: C,
     schoolMeal: { code: "LUNCH" },
-    mealType: "LUNCH",
     cookingModeApplied: "COMBINE_LOTS",
     plannedPortions: 10,
     completedAt: at,
@@ -1395,7 +1390,6 @@ void test("TC19-7: a backfilled school meal preserves the cooking and distributi
   assert.equal(
     buildCookingCompletedPayload({
       ...batch,
-      mealType: null,
       schoolMeal: { code: "MEAL_3" },
     }).mealType,
     "MEAL_3",
@@ -1447,7 +1441,6 @@ void test("TCC-7: each confirmed meal seals a new version of the school-day dist
     DailyMealPortion: {
       classId: A,
       schoolMeal: { code: "AFTERNOON" },
-      mealType: "AFTERNOON",
       totalPortions: 5,
     },
     mealAllocationBatches: [
@@ -1482,7 +1475,6 @@ void test("TCC-7: each confirmed meal seals a new version of the school-day dist
     distributedByUserId: B,
     DailyMealPortion: {
       classId: A,
-      mealType: null,
       schoolMeal: { code: "MEAL_3" },
       totalPortions: 4,
     },
@@ -1535,7 +1527,6 @@ void test("TC19-8 / TC19-42: grade meals preserve codes and resolve display name
     ...base,
     DailyMealPortion: {
       ...portion,
-      mealType: null,
       schoolMeal: { code: "MEAL_3" },
     },
   };
@@ -1558,7 +1549,6 @@ void test("TC19-8 / TC19-42: grade meals preserve codes and resolve display name
                   ...base,
                   DailyMealPortion: {
                     ...portion,
-                    mealType: "LUNCH",
                     schoolMeal: { code: "LUNCH" },
                   },
                 },

@@ -2,7 +2,6 @@ import type { z } from "zod";
 import type {
   cookingModeBodySchema,
   batch1OrderModeBodySchema,
-  mealTimesBodySchema,
   samplePolicyBodySchema,
   deliveryInspectionRolesBodySchema,
   organizationSummaryQuerySchema,
@@ -18,7 +17,6 @@ export type CookingModeRequestDTO = z.infer<typeof cookingModeBodySchema>;
 export type Batch1OrderModeRequestDTO = z.infer<
   typeof batch1OrderModeBodySchema
 >;
-export type MealTimesRequestDTO = z.infer<typeof mealTimesBodySchema>;
 export type SamplePolicyRequestDTO = z.infer<typeof samplePolicyBodySchema>;
 export type DeliveryInspectionRolesRequestDTO = z.infer<
   typeof deliveryInspectionRolesBodySchema

@@ -16,6 +16,8 @@ import {
 } from "../src/modules/menu/menu.repository";
 import {
   validateMenuMeal,
+  validateMenuPortionGroups,
+  validateMenuStandards,
   validateMenuWrite,
 } from "../src/modules/menu/menu.validation";
 import { validateDishRecipe } from "../src/modules/dish/dish.validation";
@@ -67,7 +69,6 @@ void test("single/group submits notify changed versions only and resubmit uses t
   f.menu.grades = [];
   f.menu.menuDays[0].menuDayDishes.push({
     ...f.menu.menuDays[0].menuDayDishes[0],
-    mealType: "AFTERNOON",
     schoolMeal: { code: "AFTERNOON" },
   });
   for (let index = 1; index < 5; index++)
@@ -255,7 +256,6 @@ function fixture(
     menuDayDishes: [
       {
         dishId: id(6),
-        mealType: "LUNCH",
         schoolMeal: { code: "LUNCH" },
         Dish: { id: id(6), status: "ACTIVE", name: "Regular" },
         ingredients: [
@@ -276,7 +276,6 @@ function fixture(
     ],
     mealSeasonings: [
       {
-        mealType: "LUNCH",
         schoolMeal: { code: "LUNCH" },
         ingredientEntryId: id(8),
         quantityPerPortion: "2",
@@ -472,17 +471,180 @@ void test("new menu title comes from the school academic week, not the request",
   );
 });
 
+function editableMealFixture(t: TestContext) {
+  const f = fixture(t);
+  t.mock.method(f.tx.schoolMeal, "findMany", () =>
+    Promise.resolve([...defaultSchoolMeals, extraMeal]),
+  );
+  const meal = validateMenuMeal(id(5), extraMeal.code);
+  const [day] = f.menu.menuDays;
+  t.mock.method(repository, "mealDay", () =>
+    Promise.resolve({
+      ...day,
+      weeklyMenuId: f.menu.id,
+      WeeklyMenu: { status: f.menu.status },
+      menuDayDishes: [
+        { dishId: id(6), Dish: { schoolId: id(3), status: "ACTIVE" } },
+      ],
+    }),
+  );
+  t.mock.method(repository, "mealBatchCount", () => Promise.resolve(0));
+  t.mock.method(repository, "mealSeasoningLotCount", () => Promise.resolve(0));
+  return {
+    ...f,
+    meal,
+    writeKey: { menuDayId: day.id, schoolMealId: extraMeal.id },
+  };
+}
+
+void test("saving portion groups sends only persistence fields to Prisma create and update", async (t) => {
+  const f = editableMealFixture(t);
+  const existingId = id(204);
+  const newId = id(205);
+  const create = t.mock.fn((_args: { data: unknown }) =>
+    Promise.resolve({ id: newId }),
+  );
+  const update = t.mock.fn((_args: { where: unknown; data: unknown }) =>
+    Promise.resolve({ id: existingId }),
+  );
+  const createGroupDishes = t.mock.fn((_args: { data: unknown[] }) =>
+    Promise.resolve({ count: 1 }),
+  );
+  t.mock.method(repository, "portionGroupIds", () =>
+    Promise.resolve([{ id: existingId }]),
+  );
+  Object.assign(f.tx.menuMealPortionGroup, {
+    create,
+    update,
+    updateMany: () => Promise.resolve({ count: 1 }),
+    deleteMany: () => Promise.resolve({ count: 0 }),
+  });
+  Object.assign(f.tx, {
+    dailyMealPortionGroup: { count: () => Promise.resolve(0) },
+    ingredientEntry: { count: () => Promise.resolve(1) },
+    menuMealPortionGroupDish: {
+      createMany: createGroupDishes,
+      deleteMany: () => Promise.resolve({ count: 0 }),
+    },
+    menuMealPortionGroupAvoidance: {
+      createMany: () => Promise.resolve({ count: 1 }),
+      deleteMany: () => Promise.resolve({ count: 0 }),
+    },
+  });
+
+  const result = await f.service.savePortionGroups(
+    f.meal,
+    validateMenuPortionGroups({
+      groups: [
+        {
+          name: "Regular",
+          isDefault: true,
+          dishIds: [id(6)],
+          avoidedIngredientEntryIds: [],
+        },
+        {
+          id: existingId,
+          name: "Separate",
+          isDefault: false,
+          dishIds: [id(6)],
+          avoidedIngredientEntryIds: [id(10)],
+        },
+      ],
+    }),
+    f.principal,
+  );
+
+  assert.deepEqual(
+    create.mock.calls.map(({ arguments: args }) => args[0]),
+    [{ data: { ...f.writeKey, name: "Regular", isDefault: true } }],
+  );
+  assert.deepEqual(
+    update.mock.calls.map(({ arguments: args }) => args[0]),
+    [
+      {
+        where: { id: existingId },
+        data: { ...f.writeKey, name: "Separate", isDefault: false },
+      },
+    ],
+  );
+  assert.deepEqual(
+    createGroupDishes.mock.calls.map(({ arguments: [args] }) => args.data),
+    [newId, existingId].map((portionGroupId) => [
+      { ...f.writeKey, portionGroupId, dishId: id(6) },
+    ]),
+  );
+  assert.equal(result.mealType, extraMeal.code);
+});
+
+void test("saving meal standards sends only persistence fields to Prisma createMany", async (t) => {
+  const f = editableMealFixture(t);
+  const ingredient = t.mock.fn((_args: { data: unknown[] }) =>
+    Promise.resolve({ count: 1 }),
+  );
+  const seasoning = t.mock.fn((_args: { data: unknown[] }) =>
+    Promise.resolve({ count: 1 }),
+  );
+  const deleteMany = () => Promise.resolve({ count: 0 });
+  Object.assign(f.tx.menuDayDishIngredient, {
+    createMany: ingredient,
+    deleteMany,
+  });
+  Object.assign(f.tx.menuMealSeasoning, { createMany: seasoning, deleteMany });
+  t.mock.method(repository, "touchMenuDay", () =>
+    Promise.resolve({ updatedAt: new Date() }),
+  );
+  const { dishes, seasonings } = f.input.days[0].meals[0];
+  const result = await f.service.saveIngredients(
+    f.meal,
+    validateMenuStandards({
+      dishes: dishes.map(({ dishId, ingredients }) => ({
+        dishId,
+        ingredients,
+      })),
+      seasonings,
+    }),
+    f.principal,
+  );
+
+  assert.deepEqual(
+    ingredient.mock.calls.map(({ arguments: [args] }) => args.data),
+    [
+      [
+        {
+          ...f.writeKey,
+          dishId: id(6),
+          ingredientId: id(7),
+          quantityPerPortion: "80",
+          unit: "g",
+        },
+      ],
+    ],
+  );
+  assert.deepEqual(
+    seasoning.mock.calls.map(({ arguments: [args] }) => args.data),
+    [
+      [
+        {
+          ...f.writeKey,
+          ingredientEntryId: id(8),
+          quantityPerPortion: "2",
+          unit: "g",
+        },
+      ],
+    ],
+  );
+  assert.equal(result.mealType, extraMeal.code);
+});
+
 void test("TC19-15 | lưu thực đơn ghi cùng schoolMealId trên món, định mức và nhóm suất", async (t) => {
   const f = fixture(t);
-  const captured: { table: string; schoolMealId: string; mealType: string }[] =
-    [];
-  type MealWrite = { schoolMealId: string; mealType: string };
+  const captured: { table: string; schoolMealId: string }[] = [];
+  type MealWrite = { schoolMealId: string };
   const collect = (table: string, rows: MealWrite[]) => {
     captured.push(
-      ...rows.map(({ schoolMealId, mealType }) => ({
+      ...rows.map(({ schoolMealId }) => ({
         table,
         schoolMealId,
-        mealType,
       })),
     );
     return Promise.resolve({ count: rows.length });
@@ -535,7 +697,6 @@ void test("TC19-15 | lưu thực đơn ghi cùng schoolMealId trên món, địn
     ["dish", "ingredient", "seasoning", "group", "group dish"].map((name) => ({
       table: name,
       schoolMealId: lunch.id,
-      mealType: lunch.code,
     })),
   );
 });
@@ -575,7 +736,6 @@ void test("TC19-39 | thực đơn ngày ghi MEAL_3 theo ID cấu hình", async (
       menuDayId: id(5),
       dishId: id(6),
       schoolMealId: extraMeal.id,
-      mealType: null,
       displayOrder: 1,
     },
   ]);
@@ -629,7 +789,6 @@ void test("TC19-40 | lịch tuần yêu cầu tất cả bữa đang hoạt đ�
   const day = f.menu.menuDays[0];
   day.menuDayDishes.push({
     ...day.menuDayDishes[0],
-    mealType: "AFTERNOON",
     schoolMeal: { code: "AFTERNOON" },
   });
   t.mock.method(repository, "weekScheduleMenu", () =>
@@ -844,8 +1003,20 @@ void test("saving an unchanged grade menu preserves its recipe snapshot without 
 void test("dish category and meal classification persist through create/read/update without clearing omitted values", async (t) => {
   const f = fixture(t);
   let category: string | null = null;
-  let mealType: "LUNCH" | "AFTERNOON" | "BOTH" | null = null;
-  let availableMeals = defaultSchoolMeals;
+  const thirdMeal = { ...extraMeal, code: "MEAL_1" };
+  const availableMeals = [
+    { ...lunch, schoolId: id(3), isActive: true, deletedAt: null },
+    { ...thirdMeal, schoolId: id(3), isActive: true, deletedAt: null },
+    { ...afternoonMeal, schoolId: id(3), isActive: false, deletedAt: null },
+    {
+      ...extraMeal,
+      id: id(204),
+      code: "MEAL_2",
+      schoolId: id(4),
+      isActive: true,
+      deletedAt: null,
+    },
+  ];
   let schoolMealIds: string[] = [];
   let joinWrites = 0;
   const categories = [
@@ -878,8 +1049,7 @@ void test("dish category and meal classification persist through create/read/upd
     standardUnit: "g",
     description: null,
     categoryId: category,
-    mealType,
-    schoolMeals: [afternoonMeal, lunch]
+    schoolMeals: availableMeals
       .filter((meal) => schoolMealIds.includes(meal.id))
       .map((schoolMeal) => ({ schoolMeal })),
     schoolCategory: categories.find((item) => item.id === category) ?? null,
@@ -893,13 +1063,9 @@ void test("dish category and meal classification persist through create/read/upd
       },
     ],
   });
-  const save = ({
-    data,
-  }: {
-    data: { categoryId?: string | null; mealType?: typeof mealType };
-  }) => {
+  const save = ({ data }: { data: { categoryId?: string | null } }) => {
     if (data.categoryId !== undefined) category = data.categoryId;
-    if (data.mealType !== undefined) mealType = data.mealType;
+    assert.equal("mealType" in data, false);
     return Promise.resolve(row());
   };
   Object.assign(f.tx, {
@@ -907,11 +1073,22 @@ void test("dish category and meal classification persist through create/read/upd
       findMany: ({
         where,
       }: {
-        where: { schoolId: string; code: { in: string[] } };
+        where: {
+          schoolId: string;
+          code: { in: string[] };
+          isActive: boolean;
+          deletedAt: Date | null;
+        };
       }) => {
         assert.equal(where.schoolId, id(3));
         return Promise.resolve(
-          availableMeals.filter((meal) => where.code.in.includes(meal.code)),
+          availableMeals.filter(
+            (meal) =>
+              meal.schoolId === where.schoolId &&
+              meal.isActive === where.isActive &&
+              meal.deletedAt === where.deletedAt &&
+              where.code.in.includes(meal.code),
+          ),
         );
       },
     },
@@ -996,104 +1173,63 @@ void test("dish category and meal classification persist through create/read/upd
       },
     ],
   };
-  const created = await service.save(
-    undefined,
-    validateDishRecipe({
-      ...input,
-      category: "RICE_STARCH",
-      mealType: "LUNCH",
-    }),
-    f.principal,
-  );
+  const write = (body: Record<string, unknown>, dishId?: string) =>
+    service.save(
+      dishId,
+      validateDishRecipe({ ...input, ...body }),
+      f.principal,
+    );
+  const created = await write({
+    category: "RICE_STARCH",
+    mealCodes: ["MEAL_1"],
+  });
   assert.equal(created.category, id(90));
   assert.equal(created.categoryLabel, "Cơm / Tinh bột");
-  assert.equal(created.mealType, "LUNCH");
+  assert.equal("mealType" in created, false);
   assert.deepEqual(created.schoolMeals, [
-    { code: lunch.code, name: lunch.name },
+    { code: thirdMeal.code, name: thirdMeal.name },
   ]);
+  assert.deepEqual(schoolMealIds, [thirdMeal.id]);
+
   const initialJoinWrites = joinWrites;
-  const legacyUpdate = await service.save(
-    id(6),
-    validateDishRecipe(input),
-    f.principal,
-  );
-  assert.equal(legacyUpdate.category, id(90));
-  assert.equal(legacyUpdate.mealType, "LUNCH");
+  const omitted = await write({}, id(6));
+  assert.equal(omitted.category, id(90));
+  assert.deepEqual(omitted.schoolMeals, created.schoolMeals);
   assert.equal(joinWrites, initialJoinWrites);
-  const changed = await service.save(
+
+  const changed = await write(
+    { category: "SOUP", mealCodes: ["LUNCH", "MEAL_1"] },
     id(6),
-    validateDishRecipe({ ...input, category: "SOUP", mealType: "BOTH" }),
-    f.principal,
   );
   assert.equal(changed.category, id(91));
-  assert.equal(changed.mealType, "BOTH");
+  assert.deepEqual(changed.schoolMeals, [
+    { code: lunch.code, name: lunch.name },
+    { code: thirdMeal.code, name: thirdMeal.name },
+  ]);
   const catalog = await service.catalog({ page: 1, limit: 10 }, f.principal);
   assert.equal(catalog.items[0].categoryLabel, "Món canh");
   assert.equal(catalog.categories.length, 2);
-  assert.equal(catalog.items[0].mealType, "BOTH");
-  const afternoon = await service.save(
-    id(6),
-    validateDishRecipe({ ...input, mealType: "AFTERNOON" }),
-    f.principal,
-  );
-  assert.equal(afternoon.mealType, "AFTERNOON");
-  const cleared = await service.save(
-    id(6),
-    validateDishRecipe({ ...input, category: null, mealType: null }),
-    f.principal,
-  );
+  assert.deepEqual(catalog.items[0].schoolMeals, changed.schoolMeals);
+
+  const beforeRejectedWrites = joinWrites;
+  for (const mealCodes of [["MISSING"], ["MEAL_2"], ["AFTERNOON"]]) {
+    await assert.rejects(write({ mealCodes }, id(6)), {
+      statusCode: 400,
+      message: "Mã bữa ăn không thuộc trường hoặc bữa ăn không còn hoạt động.",
+    });
+  }
+  assert.throws(() => write({ mealCodes: ["MEAL_1", "MEAL_1"] }), {
+    statusCode: 400,
+  });
+  assert.equal(joinWrites, beforeRejectedWrites);
+
+  const cleared = await write({ category: null, mealCodes: [] }, id(6));
   assert.equal(cleared.category, null);
   assert.equal(cleared.categoryLabel, null);
-  assert.equal(cleared.mealType, null);
-  assert.throws(() =>
-    validateDishRecipe({ ...input, category: "AUTOMATIC_FROM_NAME" }),
-  );
-  assert.throws(() => validateDishRecipe({ ...input, mealType: "BREAKFAST" }));
-
-  // TC19-18: luôn ghi lại bữa khi phân loại thay đổi và giữ thứ tự từ truy vấn.
-  const both = await service.save(
-    undefined,
-    validateDishRecipe({ ...input, mealType: "BOTH" }),
-    f.principal,
-  );
-  assert.deepEqual(schoolMealIds, [lunch.id, afternoonMeal.id]);
-  assert.deepEqual(both.schoolMeals, [
-    { code: afternoonMeal.code, name: afternoonMeal.name },
-    { code: lunch.code, name: lunch.name },
-  ]);
-  await service.save(
-    id(6),
-    validateDishRecipe({ ...input, mealType: "LUNCH" }),
-    f.principal,
-  );
-  assert.deepEqual(schoolMealIds, [lunch.id]);
-  const lunchJoinWrites = joinWrites;
-  await service.save(
-    id(6),
-    validateDishRecipe({ ...input, mealType: "LUNCH" }),
-    f.principal,
-  );
-  assert.equal(joinWrites, lunchJoinWrites);
-  availableMeals = [lunch];
-  await assert.rejects(
-    service.save(
-      id(6),
-      validateDishRecipe({ ...input, mealType: "BOTH" }),
-      f.principal,
-    ),
-    {
-      statusCode: 409,
-      message: "Không tìm thấy bữa ăn của trường.",
-    },
-  );
-  assert.equal(joinWrites, lunchJoinWrites);
-  const noMeal = await service.save(
-    id(6),
-    validateDishRecipe({ ...input, mealType: null }),
-    f.principal,
-  );
+  assert.deepEqual(cleared.schoolMeals, []);
   assert.deepEqual(schoolMealIds, []);
-  assert.deepEqual(noMeal.schoolMeals, []);
+  assert.deepEqual((await write({ mealCodes: [] })).schoolMeals, []);
+  assert.throws(() => write({ category: "AUTOMATIC_FROM_NAME" }));
 });
 
 for (const references of [0, 1])
@@ -1182,7 +1318,6 @@ void test("POST keeps regular and substitute dishes and identifies an uncovered 
   f.menu.menuDays[0].portionGroups = [
     {
       id: id(20),
-      mealType: "LUNCH",
       schoolMeal: { code: "LUNCH" },
       isDefault: false,
       avoidances: [{ ingredientEntryId: id(10) }],
@@ -1303,12 +1438,10 @@ void test("save and resubmit preserves the menu identity, checks every weekday a
   const f = pendingRevision(t);
   f.menu.menuDays[0].menuDayDishes.push({
     ...f.menu.menuDays[0].menuDayDishes[0],
-    mealType: "AFTERNOON",
     schoolMeal: { code: "AFTERNOON" },
   });
   f.menu.menuDays[0].mealSeasonings.push({
     ...f.menu.menuDays[0].mealSeasonings[0],
-    mealType: "AFTERNOON",
     schoolMeal: { code: "AFTERNOON" },
   });
   const previous = f.menu.submittedAt!;
@@ -1594,12 +1727,10 @@ void test("group submission checks ownership first and rolls back a successful f
   const f = fixture(t);
   f.menu.menuDays[0].menuDayDishes.push({
     ...f.menu.menuDays[0].menuDayDishes[0],
-    mealType: "AFTERNOON",
     schoolMeal: { code: "AFTERNOON" },
   });
   f.menu.menuDays[0].mealSeasonings.push({
     ...f.menu.menuDays[0].mealSeasonings[0],
-    mealType: "AFTERNOON",
     schoolMeal: { code: "AFTERNOON" },
   });
   f.allergyRows.length = 0;
@@ -1679,12 +1810,10 @@ void test("reopening an unchanged per-grade draft keeps frozen norms rather than
 function completeGradeWeek(t: TestContext, f: ReturnType<typeof gradeFixture>) {
   f.menu.menuDays[0].menuDayDishes.push({
     ...f.menu.menuDays[0].menuDayDishes[0],
-    mealType: "AFTERNOON",
     schoolMeal: { code: "AFTERNOON" },
   });
   f.menu.menuDays[0].mealSeasonings.push({
     ...f.menu.menuDays[0].mealSeasonings[0],
-    mealType: "AFTERNOON",
     schoolMeal: { code: "AFTERNOON" },
   });
   const stored = new Map<string, typeof f.menu>();
@@ -1890,7 +2019,10 @@ function addSeparatePortionGroups(
     (_tx: unknown, data: Parameters<typeof repository.createGroup>[1]) => {
       const row = {
         ...data,
-        schoolMeal: { code: data.mealType },
+        schoolMeal: {
+          code: defaultSchoolMeals.find(({ id }) => id === data.schoolMealId)!
+            .code,
+        },
         id: id(100 + savedGroups.size),
         dishes: [],
         avoidances: [],
@@ -1910,10 +2042,13 @@ function addSeparatePortionGroups(
       dishIds: string[],
     ) => {
       const rows = dayById(key.menuDayId).menuDayDishes;
+      const code = defaultSchoolMeals.find(
+        ({ id }) => id === key.schoolMealId,
+      )!.code;
       savedGroups.get(groupId)!.dishes = dishIds.map((dishId) => ({
         dishId,
         menuDayDish: rows.find(
-          (dish) => dish.dishId === dishId && dish.mealType === key.mealType,
+          (dish) => dish.dishId === dishId && dish.schoolMeal.code === code,
         ),
       }));
       return Promise.resolve();
@@ -1944,7 +2079,7 @@ function addSeparatePortionGroups(
   t.mock.method(f.tx.menuMealPortionGroup, "findMany", ({ where }: MealKey) =>
     Promise.resolve(
       dayById(where.menuDayId).portionGroups.filter(
-        (row) => row.mealType === where.schoolMeal.code,
+        (row) => row.schoolMeal.code === where.schoolMeal.code,
       ),
     ),
   );
@@ -1953,7 +2088,7 @@ function addSeparatePortionGroups(
       findMany: ({ where }: MealKey) =>
         Promise.resolve(
           dayById(where.menuDayId).menuDayDishes.filter(
-            (row) => row.mealType === where.schoolMeal.code,
+            (row) => row.schoolMeal.code === where.schoolMeal.code,
           ),
         ),
     },
@@ -1961,7 +2096,9 @@ function addSeparatePortionGroups(
   t.mock.method(f.tx.menuMealSeasoning, "findMany", ({ where }: MealKey) =>
     Promise.resolve(
       dayById(where.menuDayId)
-        .mealSeasonings.filter((row) => row.mealType === where.schoolMeal.code)
+        .mealSeasonings.filter(
+          (row) => row.schoolMeal.code === where.schoolMeal.code,
+        )
         .map((row) => ({
           ingredientEntry: { ...row.ingredientEntry, schoolId: id(3) },
         })),

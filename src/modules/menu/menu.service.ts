@@ -244,7 +244,7 @@ async function schoolMealIds(tx: Tx, schoolId: string) {
 }
 
 function mealForWrite(code: string, ids: ReadonlyMap<string, string>) {
-  return schoolMealForWrite(code, ids.get(code));
+  return schoolMealForWrite(ids.get(code));
 }
 
 function menuIngredientValidationCache() {
@@ -422,7 +422,7 @@ function createIngredientOperations(
 
         async (tx, _actor, schoolId) => {
           const write = {
-            ...meal,
+            menuDayId: meal.menuDayId,
             ...mealForWrite(meal.mealType, await schoolMealIds(tx, schoolId)),
           };
           const day = await mealDay(tx, meal, schoolId);
@@ -696,7 +696,7 @@ function createIngredientOperations(
 
         async (tx, _actor, schoolId) => {
           const write = {
-            ...meal,
+            menuDayId: meal.menuDayId,
             ...mealForWrite(meal.mealType, await schoolMealIds(tx, schoolId)),
           };
           const day = await mealDay(tx, meal, schoolId);
@@ -1747,7 +1747,6 @@ function createMenuOperations(
               tx,
               saved.id,
               dish.id,
-              write.mealType,
               displayOrder + 1,
               write.schoolMealId,
             );
@@ -1787,7 +1786,6 @@ function createMenuOperations(
           await repository.insertDaySeasonings(
             tx,
             saved.id,
-            write.mealType,
             meal.seasonings,
             write.schoolMealId,
           );
@@ -2286,13 +2284,13 @@ function createMenuOperations(
 
         if (!oldDay) return incomingDay;
 
-        const incomingMealTypes = new Set(
+        const incomingMealCodes = new Set(
           incomingDay.meals.map((meal) => meal.mealType),
         );
 
         const retainedMeals = [...new Set(oldDay.menuDayDishes.map(mealCodeOf))]
 
-          .filter((mealType) => !incomingMealTypes.has(mealType))
+          .filter((mealType) => !incomingMealCodes.has(mealType))
 
           .map((mealType) => ({
             mealType,

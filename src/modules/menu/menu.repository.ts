@@ -1,6 +1,5 @@
 import { batchesServingMeal } from "../kitchen/batch-menu-scope";
 import type { Prisma } from "../../generated/prisma/client";
-import type { MealType } from "../../generated/prisma/enums";
 import { getPrisma } from "../../utils/database";
 import { listWindow } from "../../utils/list-query";
 import {
@@ -43,7 +42,6 @@ interface MealReference {
 }
 interface MealWriteReference {
   menuDayId: string;
-  mealType: MealType | null;
   schoolMealId: string;
 }
 interface Pagination {
@@ -99,7 +97,8 @@ const menuDetail = {
     include: {
       menuDayDishes: {
         orderBy: [
-          { mealType: "asc" },
+          { schoolMeal: { sortOrder: "asc" } },
+          { schoolMeal: { code: "asc" } },
 
           { displayOrder: "asc" },
 
@@ -160,7 +159,11 @@ const menuDetail = {
       },
 
       mealSeasonings: {
-        orderBy: [{ mealType: "asc" }, { ingredientEntryId: "asc" }],
+        orderBy: [
+          { schoolMeal: { sortOrder: "asc" } },
+          { schoolMeal: { code: "asc" } },
+          { ingredientEntryId: "asc" },
+        ],
 
         include: {
           schoolMeal: schoolMealCode,
@@ -186,7 +189,8 @@ const menuListInclude = {
     include: {
       menuDayDishes: {
         orderBy: [
-          { mealType: "asc" },
+          { schoolMeal: { sortOrder: "asc" } },
+          { schoolMeal: { code: "asc" } },
 
           { displayOrder: "asc" },
 
@@ -235,13 +239,16 @@ const menuListInclude = {
 
           isDefault: true,
 
-          mealType: true,
           schoolMeal: schoolMealCode,
         },
       },
 
       mealSeasonings: {
-        orderBy: [{ mealType: "asc" }, { ingredientEntryId: "asc" }],
+        orderBy: [
+          { schoolMeal: { sortOrder: "asc" } },
+          { schoolMeal: { code: "asc" } },
+          { ingredientEntryId: "asc" },
+        ],
 
         include: {
           schoolMeal: schoolMealCode,
@@ -980,7 +987,6 @@ export const menuRepository = {
     client: Tx,
     menuDayId: string,
     dishId: string,
-    mealType: MealType | null,
     displayOrder: number,
     schoolMealId: string,
   ) {
@@ -993,8 +999,6 @@ export const menuRepository = {
         menuDayId: menuDayId,
 
         dishId: dishId,
-
-        mealType: mealType,
 
         displayOrder: displayOrder,
         schoolMealId,
@@ -1018,13 +1022,12 @@ export const menuRepository = {
   insertDaySeasonings(
     client: Tx,
     menuDayId: string,
-    mealType: MealType | null,
     seasonings: SeasoningWrite[],
     schoolMealId: string,
   ) {
     return menuRepository.insertMealSeasonings(
       client,
-      { menuDayId, mealType, schoolMealId },
+      { menuDayId, schoolMealId },
       seasonings,
     );
   },
@@ -1032,7 +1035,7 @@ export const menuRepository = {
     return client.menuDayDish.findMany({
       where: removedDishWhere(menuDayId, desired),
 
-      select: { dishId: true, mealType: true, schoolMeal: schoolMealCode },
+      select: { dishId: true, schoolMeal: schoolMealCode },
     });
   },
   referencedMealDishCount(
@@ -1287,7 +1290,6 @@ export const menuRepository = {
             menuDayDishes: {
               select: {
                 dishId: true,
-                mealType: true,
                 schoolMeal: schoolMealCode,
               },
             },

@@ -122,7 +122,7 @@ export async function loadAllocationFixture(
         where: {
           menuDayId_dishId_schoolMealId: { menuDayId, dishId, schoolMealId },
         },
-        create: { menuDayId, dishId, mealType, schoolMealId },
+        create: { menuDayId, dishId, schoolMealId },
         update: {},
       });
     }
@@ -146,7 +146,6 @@ export async function loadAllocationFixture(
           classId,
           confirmedByUserId: teacherId,
           mealDate: date,
-          mealType,
           schoolMealId,
           totalPortions,
           status: "FINALIZED",
@@ -161,7 +160,6 @@ export async function loadAllocationFixture(
         id: batchGroupId,
         batchCode: `FIX-G-${batchGroupId}`,
         menuDayId,
-        mealType,
         schoolMealId,
         schoolId,
         serviceDate: date,
@@ -186,7 +184,6 @@ export async function loadAllocationFixture(
           batchCode: `FIX-${cookingBatchId}`,
           batchGroupId,
           menuDayId,
-          mealType,
           schoolMealId,
           schoolId,
           serviceDate: date,
@@ -204,11 +201,10 @@ export async function loadAllocationFixture(
             cookingBatchId,
             dishId,
             menuDayId,
-            mealType,
             schoolMealId,
             plannedPortions,
             menuDishes: {
-              create: { menuDayId, mealType, schoolMealId, plannedPortions },
+              create: { menuDayId, schoolMealId, plannedPortions },
             },
           },
           update: {},

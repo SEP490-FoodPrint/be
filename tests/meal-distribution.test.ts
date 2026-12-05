@@ -43,7 +43,6 @@ function setup(
   day.demands = day.demands.slice(0, schoolMeals.length);
   for (const [index, { code: mealType }] of schoolMeals.entries()) {
     const mealFields = {
-      mealType: mealType === "MEAL_3" ? "LUNCH" : mealType,
       schoolMeal: { code: mealType },
     };
     menu.menuDayDishes.push(
@@ -117,7 +116,7 @@ function setup(
     mealAllocation: {
       updateMany(args: Prisma.MealAllocationUpdateManyArgs) {
         writes.push(args);
-        type MealFilter = { mealType?: string; schoolMeal?: { code: string } };
+        type MealFilter = { schoolMeal?: { code: string } };
         const portionFilter = args.where?.DailyMealPortion as
           (MealFilter & { OR?: MealFilter[] }) | undefined;
         const idFilter = args.where?.id;
@@ -128,9 +127,7 @@ function setup(
           const schoolMealFilter =
             portionFilter?.schoolMeal ?? portionFilter?.OR?.[0]?.schoolMeal;
           if (
-            (demand.schoolMeal
-              ? demand.schoolMeal.code === schoolMealFilter?.code
-              : demand.mealType === portionFilter?.OR?.[1]?.mealType) &&
+            demand.schoolMeal.code === schoolMealFilter?.code &&
             allocation?.status === "ALLOCATED" &&
             Array.isArray(ids) &&
             ids.includes(allocation.id)
@@ -249,7 +246,7 @@ void test("lunch can be confirmed while afternoon cooking and allocation are pen
   const ctx = setup();
   ctx.day.demands[1].MealAllocation = null;
   for (const batch of ctx.day.batches.filter(
-    (row) => row.mealType === "AFTERNOON",
+    (row) => row.schoolMeal.code === "AFTERNOON",
   )) {
     batch.status = "CONFIRMED";
     batch.completedAt = null;

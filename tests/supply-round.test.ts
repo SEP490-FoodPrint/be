@@ -643,7 +643,6 @@ void test("TCB-5: the active order locks the rate used to plan the cooking batch
       {
         menuDayId: "menu",
         dishId: "dish",
-        mealType: "LUNCH",
         schoolMealId: "school-lunch",
         ingredientId: entry.ingredientId,
         ingredient: {
@@ -1326,7 +1325,7 @@ void test("TC19-20 | lô gia vị dùng ID bữa từ định mức", async () =
   const meal = { menuDayId: "menu", mealType: "LUNCH" };
   const schoolId = board.schoolId!;
   const schoolMealId = "school-lunch";
-  const writes: { schoolMealId: string; mealType: string }[] = [];
+  const writes: { schoolMealId: string }[] = [];
   let lookups = 0;
   const tx = {
     menuMealSeasoning: {
@@ -1374,10 +1373,7 @@ void test("TC19-20 | lô gia vị dùng ID bữa từ định mức", async () =
   await reserveMealSeasonings(tx, meal, schoolId, date, 10, "COMBINE_LOTS");
   assert.equal(lookups, 0);
   assert.deepEqual(
-    writes.map(({ mealType, schoolMealId }) => [mealType, schoolMealId]),
-    [
-      ["LUNCH", schoolMealId],
-      ["LUNCH", schoolMealId],
-    ],
+    writes.map((row) => row.schoolMealId),
+    [schoolMealId, schoolMealId],
   );
 });

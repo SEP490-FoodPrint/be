@@ -143,7 +143,6 @@ async function findMealName(db: Db, schoolId: string, code: string) {
 const day = (value: Date) => value.toISOString().slice(0, 10);
 const iso = (value: Date | null) => (value ? value.toISOString() : null);
 const mealCodeSelect = {
-  mealType: true,
   schoolMeal: mealNameSelect,
 } as const;
 

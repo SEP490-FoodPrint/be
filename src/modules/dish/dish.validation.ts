@@ -3,7 +3,7 @@ export { parseListQuery as validateDishListQuery } from "../../utils/list-query"
 
 import { z } from "zod";
 import { standardQuantityIssue } from "../../utils/dish-portion";
-import { DishCategory, DishMealType } from "../../generated/prisma/enums";
+import { DishCategory } from "../../generated/prisma/enums";
 import {
   parseRequest,
   requestUuidSchema,
@@ -51,11 +51,13 @@ export const dishRecipeWriteSchema = z
     ),
     standardUnit: requiredText(30).transform((v) => v.toLowerCase()),
     name: requiredText(255),
-    mealType: z
-      .enum(DishMealType, {
-        error: "Bữa ăn phải là bữa trưa, bữa xế hoặc cả hai bữa",
+    mealCodes: z
+      .array(
+        z.string().regex(/^[A-Z][A-Z0-9_]{1,39}$/, "Mã bữa ăn không hợp lệ"),
+      )
+      .refine((codes) => new Set(codes).size === codes.length, {
+        error: "Không khai báo trùng mã bữa ăn trong món",
       })
-      .nullable()
       .optional(),
     category: z
       .union([requestUuidSchema, z.enum(DishCategory)])

@@ -91,7 +91,6 @@ function decisionWeek(
           menuDate: new Date(Date.UTC(2026, 10, 2 + index)),
           approvalStatus: "PENDING_APPROVAL",
           menuDayDishes: ["LUNCH", "AFTERNOON"].map((mealType) => ({
-            mealType,
             schoolMeal: { code: mealType },
             Dish: { status: "ACTIVE" },
             ingredients: [{}],
@@ -314,7 +313,7 @@ void test("approval rejects one saved day and a full week missing afternoon meal
     else
       week.menuDays.forEach((day) => {
         day.menuDayDishes = day.menuDayDishes.filter(
-          (dish) => dish.mealType === "LUNCH",
+          (dish) => dish.schoolMeal.code === "LUNCH",
         );
       });
     const { service, writes } = decisionHarness({ week });
@@ -481,7 +480,6 @@ void test("approval uses selected grades for demand and suppliers from the saved
   menu.grades = [{ gradeId: "grade-one", grade: { name: "Khối 1" } }] as never;
   menu.menuDays[0].menuDayDishes = [
     {
-      mealType: "LUNCH",
       schoolMeal: { code: "LUNCH" },
       Dish: { name: "Thịt", description: null, dishIngredientEntries: [] },
       ingredients: [
@@ -493,7 +491,6 @@ void test("approval uses selected grades for demand and suppliers from the saved
       ],
     },
     {
-      mealType: "LUNCH",
       schoolMeal: { code: "MEAL_3" },
       Dish: { name: "Sữa", description: null, dishIngredientEntries: [] },
       ingredients: [],
