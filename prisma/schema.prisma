@@ -85,6 +85,7 @@ model SchoolGrade {
   weeklyMenus          WeeklyMenuGrade[]
   dishRecipes          DishGradeRecipe[]
   supplyBatch1Portions SupplyBatch1GradePortion[]
+  supplyBatch1MealPortions SupplyBatch1MealPortion[]
   id                   String                     @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
   schoolId             String                     @map("school_id") @db.Uuid
   name                 String                     @db.VarChar(120)
@@ -3025,6 +3026,22 @@ model SupplyBatch1GradePortion {
   @@schema("foodprint")
 }
 
+/// specs/batch1-mid-meal: suất Đợt 1 của bữa giữa Đợt 1 và Đợt 2 (đặt đủ ở Đợt 1, không có Đợt 2), chốt khi tạo Đợt 1.
+model SupplyBatch1MealPortion {
+  schoolId     String      @map("school_id") @db.Uuid
+  deliveryDate DateTime    @map("delivery_date") @db.Date
+  schoolMealId String      @map("school_meal_id") @db.Uuid
+  gradeId      String      @map("grade_id") @db.Uuid
+  portions     Int         @db.Integer
+  createdAt    DateTime    @default(now()) @map("created_at") @db.Timestamptz(6)
+  schoolMeal   SchoolMeal  @relation(fields: [schoolMealId, schoolId], references: [id, schoolId], onDelete: Restrict, onUpdate: NoAction, map: "supply_batch1_meal_portions_meal_fkey")
+  grade        SchoolGrade @relation(fields: [schoolId, gradeId], references: [schoolId, id], onDelete: Restrict, onUpdate: NoAction, map: "supply_batch1_meal_portions_grade_fkey")
+
+  @@id([schoolId, deliveryDate, schoolMealId, gradeId])
+  @@map("supply_batch1_meal_portions")
+  @@schema("foodprint")
+}
+
 /// Phần lẻ Đợt 1 theo nguyên liệu: Đợt 1 đặt phần nguyên (làm tròn xuống), phần lẻ chuyển sang Đợt 2 cùng ngày.
 model SupplyBatch1Carryover {
   schoolId          String          @map("school_id") @db.Uuid
@@ -3354,6 +3371,7 @@ model SchoolMeal {
   supplyRoundLeftovers      SupplyRoundLeftover[]
   dishSchoolMeals           DishSchoolMeal[]
   processReminderDispatches ProcessReminderDispatch[]
+  supplyBatch1MealPortions  SupplyBatch1MealPortion[]
 
   @@unique([schoolId, code], map: "uq_school_meals_school_code")
   @@unique([id, schoolId], map: "uq_school_meals_id_school")

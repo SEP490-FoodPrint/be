@@ -17,6 +17,12 @@ export interface SupplyWeekDemandDayDTO {
     plannedPortions: number;
     batch1Portions: number;
   }[];
+  /** Bữa giữa Đợt 1 và Đợt 2: đặt đủ 100% suất ở Đợt 1 (specs/batch1-mid-meal). */
+  midMeals: {
+    mealType: string;
+    mealName: string;
+    grades: { gradeId: string; gradeName: string; portions: number }[];
+  }[];
   items: SupplyWeekDemandItemDTO[];
 }
 
