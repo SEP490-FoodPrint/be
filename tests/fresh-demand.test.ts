@@ -346,12 +346,10 @@ void test("Điểm danh theo bữa: lớp phải chốt mọi bữa có thực �
         gradeId: G1,
         dailyMealPortions: [
           {
-            mealType: "LUNCH",
             schoolMeal: { code: "LUNCH" },
             totalPortions: 30,
           },
           {
-            mealType: "AFTERNOON",
             schoolMeal: { code: "AFTERNOON" },
             totalPortions: 31,
           },
@@ -362,7 +360,6 @@ void test("Điểm danh theo bữa: lớp phải chốt mọi bữa có thực �
         gradeId: G1,
         dailyMealPortions: [
           {
-            mealType: "LUNCH",
             schoolMeal: { code: "LUNCH" },
             totalPortions: 28,
           },
@@ -373,7 +370,6 @@ void test("Điểm danh theo bữa: lớp phải chốt mọi bữa có thực �
         gradeId: G2,
         dailyMealPortions: [
           {
-            mealType: "LUNCH",
             schoolMeal: { code: "LUNCH" },
             totalPortions: 25,
           },
@@ -387,8 +383,8 @@ void test("Điểm danh theo bữa: lớp phải chốt mọi bữa có thực �
         menuDays: [
           {
             menuDayDishes: [
-              { mealType: "LUNCH", schoolMeal: { code: "LUNCH" } },
-              { mealType: "AFTERNOON", schoolMeal: { code: "AFTERNOON" } },
+              { schoolMeal: { code: "LUNCH" } },
+              { schoolMeal: { code: "AFTERNOON" } },
             ],
           },
         ],
@@ -398,9 +394,7 @@ void test("Điểm danh theo bữa: lớp phải chốt mọi bữa có thực �
         grades: [{ gradeId: G2 }],
         menuDays: [
           {
-            menuDayDishes: [
-              { mealType: "LUNCH", schoolMeal: { code: "LUNCH" } },
-            ],
+            menuDayDishes: [{ schoolMeal: { code: "LUNCH" } }],
           },
         ],
       },

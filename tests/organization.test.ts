@@ -137,12 +137,6 @@ void test("organization service maps school rows correctly and respects paginati
     logoUrl: null,
     coverImageUrl: null,
     cookingMode: "SEPARATE_BY_LOT",
-    lunchTime: new Date("1970-01-01T10:45:00.000Z"),
-    afternoonMealTime: new Date("1970-01-01T14:30:00.000Z"),
-    schoolMeals: [
-      { code: "LUNCH", servingStart: new Date("1970-01-01T10:45:00.000Z") },
-      { code: "AFTERNOON", servingStart: new Date("1970-01-01T14:30:00.000Z") },
-    ],
     dryStockMinShelfDays: null,
     boardingScale: "1000",
     status: "ACTIVE",
@@ -178,9 +172,6 @@ void test("organization service maps school rows correctly and respects paginati
     findCookingMode: () => Promise.resolve({ cookingMode: "SEPARATE_BY_LOT" }),
     updateCookingMode: (_tx, _schoolId, cookingMode) =>
       Promise.resolve({ cookingMode }),
-    findMealTimes: () =>
-      Promise.resolve({ lunchTime: dummyDate, afternoonMealTime: dummyDate }),
-    updateMealTimes: (_tx, _schoolId, data) => Promise.resolve(data),
     findSamplePolicy: () => Promise.resolve(null),
     saveSamplePolicy: () =>
       Promise.reject(new Error("Unexpected sample policy write")),
@@ -433,8 +424,6 @@ void test("public daily menu resolves per-grade portions, ingredients and allerg
     findSchoolForMenu: () =>
       Promise.resolve({
         id: "school-1",
-        lunchTime: null,
-        afternoonMealTime: null,
         schoolMeals: [
           {
             code: "LUNCH",
@@ -615,8 +604,6 @@ void test("public school suppliers returns suppliers and their contracted and av
         code === "SCH-01"
           ? {
               id: "sch-1",
-              lunchTime: null,
-              afternoonMealTime: null,
               coverImageUrl: null,
             }
           : null,
@@ -645,134 +632,4 @@ void test("public school suppliers returns suppliers and their contracted and av
   assert.equal(sup.contractedIngredients[0].name, "Thịt lợn nạc");
   assert.equal(sup.contractedIngredients[0].category, "Thịt cá");
   assert.equal(sup.availableIngredients.length, 2);
-});
-
-void test("TC19-26: organization reads canonical meal times and can update or clear a used meal in one transaction", async () => {
-  const board: AuthPrincipal = {
-    id: "10000000-0000-4000-8000-000000000001",
-    username: "board",
-    fullName: "BGH",
-    roleId: "role",
-    role: "SCHOOL_MANAGEMENT_BOARD",
-    orgType: "SCHOOL",
-    schoolId: "10000000-0000-4000-8000-000000000002",
-    supplierId: null,
-    communeFoodSafetyUnitId: null,
-    permissions: ["school_meal_times.manage"],
-  };
-  const time = (value: string) => new Date(`1970-01-01T${value}:00.000Z`);
-  const meals = [
-    {
-      id: "lunch",
-      code: "LUNCH",
-      name: "Bữa trưa",
-      isActive: true,
-      servingStart: time("10:45") as Date | null,
-      servingEnd: time("12:00"),
-      cookCutoff: time("10:00"),
-      menuDayDishs: [{ schoolMealId: "lunch" }],
-    },
-    {
-      id: "afternoon",
-      code: "AFTERNOON",
-      name: "Bữa xế",
-      isActive: true,
-      servingStart: time("14:30"),
-      servingEnd: null,
-      cookCutoff: null,
-      menuDayDishs: [],
-    },
-  ];
-  let inTransaction = false;
-  let transactionCount = 0;
-  const schoolWrites: unknown[] = [];
-  const mealWrites: unknown[] = [];
-  const tx = {
-    $queryRaw: () => Promise.resolve([]),
-    user: {
-      findUnique: () =>
-        Promise.resolve({
-          ...board,
-          status: "ACTIVE",
-          Role: {
-            code: board.role,
-            type: board.orgType,
-            rolePermissions: board.permissions.map((code) => ({
-              permission: { code, isActive: true },
-            })),
-          },
-          permissionDenials: [],
-        }),
-    },
-    school: {
-      findUnique: () => Promise.resolve({ status: "ACTIVE" }),
-      update: ({ where, data }: { where: { id: string }; data: unknown }) => {
-        assert.ok(inTransaction);
-        assert.equal(where.id, board.schoolId);
-        schoolWrites.push(data);
-        return Promise.resolve({ schoolMeals: meals });
-      },
-    },
-    schoolMeal: {
-      findMany: () => {
-        assert.ok(inTransaction);
-        return Promise.resolve(meals);
-      },
-      update: ({
-        where,
-        data,
-      }: {
-        where: { schoolId: string; id: string };
-        data: { servingStart: Date | null };
-      }) => {
-        assert.ok(inTransaction);
-        assert.equal(where.schoolId, board.schoolId);
-        const meal = meals.find((row) => row.id === where.id);
-        assert.ok(meal);
-        meal.servingStart = data.servingStart;
-        mealWrites.push({ id: where.id, ...data });
-        return Promise.resolve({ id: where.id });
-      },
-    },
-  };
-  const db = {
-    school: {
-      findUniqueOrThrow: ({ where }: { where: { id: string } }) => {
-        assert.equal(where.id, board.schoolId);
-        return Promise.resolve({
-          schoolMeals: meals,
-          lunchTime: time("09:00"),
-          afternoonMealTime: null,
-        });
-      },
-    },
-    $transaction: async (
-      operation: (client: typeof tx) => Promise<unknown>,
-    ) => {
-      transactionCount++;
-      inTransaction = true;
-      try {
-        return await operation(tx);
-      } finally {
-        inTransaction = false;
-      }
-    },
-  } as unknown as PrismaClient;
-  const service = createOrganizationService(undefined, () =>
-    Promise.resolve(db),
-  );
-  assert.deepEqual(await service.getMealTimes(board), {
-    lunchTime: "10:45",
-    afternoonMealTime: "14:30",
-  });
-  const request = { lunchTime: "11:20", afternoonMealTime: null };
-  assert.deepEqual(await service.updateMealTimes(request, board), request);
-  assert.equal(transactionCount, 1);
-  assert.deepEqual(schoolWrites, [
-    { lunchTime: time("11:20"), afternoonMealTime: null },
-  ]);
-  assert.deepEqual(mealWrites, [
-    { id: "lunch", servingStart: time("11:20") },
-    { id: "afternoon", servingStart: null },
-  ]);
 });

@@ -52,28 +52,6 @@ export const cookingModeBodySchema = z.strictObject({
   }),
 });
 
-const TIME_REGEX = /^(?:[01]\d|2[0-3]):[0-5]\d$/;
-
-export const mealTimesBodySchema = z
-  .strictObject({
-    lunchTime: z
-      .string()
-      .regex(TIME_REGEX, "Giờ bữa trưa chưa đúng, ví dụ 10:30")
-      .nullable(),
-    afternoonMealTime: z
-      .string()
-      .regex(TIME_REGEX, "Giờ bữa phụ chưa đúng, ví dụ 14:30")
-      .nullable(),
-  })
-  .refine(
-    ({ lunchTime, afternoonMealTime }) =>
-      !lunchTime || !afternoonMealTime || lunchTime < afternoonMealTime,
-    {
-      message: "Giờ bữa trưa phải trước giờ bữa phụ",
-      path: ["afternoonMealTime"],
-    },
-  );
-
 function sampleAmount(label: string) {
   return z
     .union([z.number(), z.string()], {
@@ -294,14 +272,6 @@ export function validateOrganizationListQuery(value: unknown) {
 
 export function validateCookingMode(value: unknown) {
   const result = cookingModeBodySchema.safeParse(value);
-  if (!result.success) {
-    throw new OrganizationValidationError(mapZodIssues(result.error.issues));
-  }
-  return result.data;
-}
-
-export function validateMealTimes(value: unknown) {
-  const result = mealTimesBodySchema.safeParse(value);
   if (!result.success) {
     throw new OrganizationValidationError(mapZodIssues(result.error.issues));
   }

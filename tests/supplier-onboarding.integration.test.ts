@@ -880,7 +880,6 @@ void test("supplier onboarding with real login, PostgreSQL migration, files, con
         data: {
           menuDayId: day.id,
           dishId: dish.id,
-          mealType: "LUNCH",
           schoolMealId,
         },
       });
@@ -888,7 +887,6 @@ void test("supplier onboarding with real login, PostgreSQL migration, files, con
         data: {
           menuDayId: day.id,
           dishId: dish.id,
-          mealType: "LUNCH",
           schoolMealId,
           ingredientId: ingredientA,
           quantityPerPortion: 1,

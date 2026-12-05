@@ -26,7 +26,7 @@ import {
 
 type Rows = Parameters<typeof aggregateDishRecipes>[0];
 
-void test("dish meal classification validates only lunch, afternoon and both while preserving legacy omission", () => {
+void test("dish meal codes accept an empty list and reject duplicate or malformed codes", () => {
   const input = {
     name: "Món mẫu",
     standardQuantity: "100",
@@ -40,18 +40,19 @@ void test("dish meal classification validates only lunch, afternoon and both whi
       },
     ],
   };
-  for (const mealType of ["LUNCH", "AFTERNOON", "BOTH", null])
-    assert.equal(validateDishRecipe({ ...input, mealType }).mealType, mealType);
-  assert.equal(validateDishRecipe(input).mealType, undefined);
-  for (const mealType of [
-    "BREAKFAST",
-    "lunch",
-    "",
-    ["LUNCH"],
-    1,
-    { value: "BOTH" },
-  ])
-    assert.throws(() => validateDishRecipe({ ...input, mealType }));
+  for (const mealCodes of [[], ["LUNCH", "MEAL_1"]])
+    assert.deepEqual(
+      validateDishRecipe({ ...input, mealCodes }).mealCodes,
+      mealCodes,
+    );
+  assert.equal(validateDishRecipe(input).mealCodes, undefined);
+  for (const mealCodes of [null, "LUNCH", ["lunch"], ["LUNCH", "LUNCH"], [1]])
+    assert.throws(() => validateDishRecipe({ ...input, mealCodes }), {
+      statusCode: 400,
+    });
+  assert.throws(() => validateDishRecipe({ ...input, mealType: "LUNCH" }), {
+    statusCode: 400,
+  });
 });
 
 void test("dish catalogue requests newest first with stable pagination within the school", async () => {

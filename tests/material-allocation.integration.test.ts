@@ -204,7 +204,6 @@ void test("material allocation migration and lifecycle in an explicitly owned di
     data: {
       menuDayId: first.menuDayId,
       dishId,
-      mealType: "LUNCH",
       schoolMealId: await fixtureSchoolMealId(db, school.id, "LUNCH"),
       ingredientId: ingredient.id,
       quantityPerPortion: "72",
@@ -316,7 +315,7 @@ void test("material allocation migration and lifecycle in an explicitly owned di
     );
     while (await processNextAllocationDraft(db));
     const draft = await db.mealAllocationDraft.findFirstOrThrow({
-      where: { schoolId: school.id, mealType: "LUNCH" },
+      where: { schoolId: school.id, schoolMeal: { code: "LUNCH" } },
     });
     assert.equal(draft.state, "DRAFT");
     return {
@@ -500,7 +499,7 @@ void test("material allocation migration and lifecycle in an explicitly owned di
     async () => {
       const { plan: proposed } = await prepareDraft();
       await db.mealAllocationDraft.updateMany({
-        where: { schoolId: school.id, mealType: "LUNCH" },
+        where: { schoolId: school.id, schoolMeal: { code: "LUNCH" } },
         data: {
           plan: {
             ...proposed,
@@ -511,7 +510,7 @@ void test("material allocation migration and lifecycle in an explicitly owned di
       const response = await post("/draft/suggest", { mealType: "LUNCH" });
       assert.equal(response.status, 200);
       const draft = await db.mealAllocationDraft.findFirstOrThrow({
-        where: { schoolId: school.id, mealType: "LUNCH" },
+        where: { schoolId: school.id, schoolMeal: { code: "LUNCH" } },
       });
       assert.equal(draft.state, "DRAFT");
       assert.deepEqual(

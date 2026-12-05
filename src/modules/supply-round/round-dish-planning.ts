@@ -1,5 +1,4 @@
 import {
-  isLegacyMealCode,
   mealCodeOf,
   mealCodeSelect,
   menuMealCodeWhere,
@@ -773,10 +772,7 @@ async function extendMealSeasonings(
         await tx.menuMealSeasoningLot.create({
           data: {
             menuDayId: meal.menuDayId,
-            ...schoolMealForWrite(
-              meal.mealType,
-              standard.schoolMealId ?? schoolMealId,
-            ),
+            ...schoolMealForWrite(standard.schoolMealId ?? schoolMealId),
             ingredientEntryId: standard.ingredientEntryId,
             ingredientLotId: lot.id,
             quantityUsed: amount,
@@ -934,10 +930,7 @@ export async function planRoundDish(
     const configuredMeal = school.schoolMeals?.find(
       ({ code }) => code === meal.mealType,
     );
-    if (
-      isLegacyMealCode(meal.mealType) &&
-      !(meal.mealType === "LUNCH" ? school.lunchTime : school.afternoonMealTime)
-    )
+    if (!configuredMeal?.servingStart)
       throw new HttpError(409, "Chưa có giờ phục vụ. Liên hệ BGH.");
     const menu = await kitchenRepository.findPlanMeal(
       tx,
@@ -959,10 +952,7 @@ export async function planRoundDish(
     if (!portions) continue;
     const writeMeal = {
       menuDayId: meal.menuDayId,
-      ...schoolMealForWrite(
-        meal.mealType,
-        dish.schoolMealId ?? configuredMeal?.id,
-      ),
+      ...schoolMealForWrite(dish.schoolMealId ?? configuredMeal?.id),
     };
     if (round.batchNo === 1) {
       const previous = await kitchenRepository.listMealBatches(tx, meal);
@@ -1453,7 +1443,6 @@ export async function planRoundDish(
           dishes: {
             create: {
               dishId: plan.dishId,
-              mealType: primaryMeal.mealType,
               plannedPortions: batch.plannedPortions,
               sampleQuantity: plan.ratio.sampleQuantity,
               sampleRatio: plan.ratio.ratio,

@@ -994,7 +994,7 @@ export async function reserveMealSeasonings(
         await tx.menuMealSeasoningLot.create({
           data: {
             menuDayId: meal.menuDayId,
-            ...schoolMealForWrite(meal.mealType, sourceId ?? configuredId),
+            ...schoolMealForWrite(sourceId ?? configuredId),
             ...lot,
             plannedPortions: portions,
             ingredientEntryId,
@@ -1332,23 +1332,11 @@ function groupDtos(batches: Detail[]): CookingBatchGroupResponseDTO[] {
   });
 }
 
-type MenuSchoolContext = Omit<SchoolContextResponseDTO, "meals">;
-
-export function readSchoolContext(
-  db: PrismaClient,
-  principal: AuthPrincipal,
-  permission: "menu.view",
-): Promise<MenuSchoolContext>;
-export function readSchoolContext(
-  db: PrismaClient,
-  principal: AuthPrincipal,
-  permission: "cooking_batch.view",
-): Promise<SchoolContextResponseDTO>;
 export async function readSchoolContext(
   db: PrismaClient,
   principal: AuthPrincipal,
   permission: "menu.view" | "cooking_batch.view",
-): Promise<MenuSchoolContext | SchoolContextResponseDTO> {
+): Promise<SchoolContextResponseDTO> {
   assertPermission(principal, permission);
   if (principal.orgType !== "SCHOOL" || !principal.schoolId)
     throw new HttpError(403, "Chức năng chỉ dành cho tài khoản trường.");
@@ -1367,19 +1355,14 @@ export async function readSchoolContext(
       id: grade.id,
       name: grade.name,
     })),
-    lunchTime: school.lunchTime?.toISOString().slice(11, 16) ?? null,
-    afternoonMealTime:
-      school.afternoonMealTime?.toISOString().slice(11, 16) ?? null,
-    ...(permission === "cooking_batch.view" && {
-      meals: school.schoolMeals.map((meal) => ({
-        code: meal.code,
-        name: meal.name,
-        sortOrder: meal.sortOrder,
-        servingStart: formatMealTime(meal.servingStart),
-        servingEnd: formatMealTime(meal.servingEnd),
-        cookCutoff: formatMealTime(meal.cookCutoff),
-      })),
-    }),
+    meals: school.schoolMeals.map((meal) => ({
+      code: meal.code,
+      name: meal.name,
+      sortOrder: meal.sortOrder,
+      servingStart: formatMealTime(meal.servingStart),
+      servingEnd: formatMealTime(meal.servingEnd),
+      cookCutoff: formatMealTime(meal.cookCutoff),
+    })),
     academicYears: school.academicYears.map((year) => {
       if (!Array.isArray(year.holidays))
         throw new HttpError(
@@ -1840,7 +1823,6 @@ export function createKitchenLifecycle(
         const writeMeal = {
           menuDayId,
           ...schoolMealForWrite(
-            mealType,
             menu.menuDayDishes.find((dish) => dish.schoolMealId)
               ?.schoolMealId ?? configuredMeal?.id,
           ),
@@ -1891,7 +1873,6 @@ export function createKitchenLifecycle(
                 dishes: {
                   create: child.dishes.map((d) => ({
                     dishId: d.dishId,
-                    mealType: writeMeal.mealType,
                     plannedPortions: d.plannedPortions,
                     allocationRecipeSnapshot: {
                       version: 1,

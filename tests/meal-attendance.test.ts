@@ -84,7 +84,7 @@ void test("TC19-39: upserts legacy and new attendance drafts by school meal ID",
         schoolMealId: string;
       };
     };
-    create: { mealType: string | null; schoolMealId: string };
+    create: { schoolMealId: string };
   };
   assert.deepEqual(thirdArgs.where.classId_mealDate_schoolMealId, {
     classId: saved.classId,
@@ -92,7 +92,7 @@ void test("TC19-39: upserts legacy and new attendance drafts by school meal ID",
     schoolMealId: THIRD_MEAL_ID,
   });
   assert.equal(thirdArgs.create.schoolMealId, THIRD_MEAL_ID);
-  assert.equal(thirdArgs.create.mealType, null);
+  assert.equal("mealType" in thirdArgs.create, false);
 
   const missing = database("NONE", { missingSchoolMeal: true });
   const service = createMealAttendanceService(
@@ -114,7 +114,7 @@ const schoolMeals = [
 ];
 
 void test("TC19-25: điểm danh xếp bữa theo thứ tự của trường và ưu tiên mã từ quan hệ", () => {
-  const third = { mealType: "LUNCH", schoolMeal: { code: "MEAL_3" } };
+  const third = { schoolMeal: { code: "MEAL_3" } };
   const menus = [
     {
       isSchoolWide: true,
@@ -122,9 +122,9 @@ void test("TC19-25: điểm danh xếp bữa theo thứ tự của trường và
       menuDays: [
         {
           menuDayDishes: [
-            { mealType: "AFTERNOON", schoolMeal: { code: "AFTERNOON" } },
+            { schoolMeal: { code: "AFTERNOON" } },
             third,
-            { mealType: "LUNCH", schoolMeal: { code: "LUNCH" } },
+            { schoolMeal: { code: "LUNCH" } },
           ],
         },
       ],
@@ -135,9 +135,8 @@ void test("TC19-25: điểm danh xếp bữa theo thứ tự của trường và
       name: "1A",
       gradeId: G1,
       dailyMealPortions: [
-        { mealType: "LUNCH", schoolMeal: { code: "LUNCH" }, totalPortions: 28 },
+        { schoolMeal: { code: "LUNCH" }, totalPortions: 28 },
         {
-          mealType: "AFTERNOON",
           schoolMeal: { code: "AFTERNOON" },
           totalPortions: 27,
         },
@@ -153,8 +152,8 @@ void test("TC19-25: điểm danh xếp bữa theo thứ tự của trường và
         menuDays: [
           {
             menuDayDishes: [
-              { mealType: "AFTERNOON", schoolMeal: { code: "AFTERNOON" } },
-              { mealType: "LUNCH", schoolMeal: { code: "LUNCH" } },
+              { schoolMeal: { code: "AFTERNOON" } },
+              { schoolMeal: { code: "LUNCH" } },
             ],
           },
         ],

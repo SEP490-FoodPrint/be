@@ -842,8 +842,6 @@ void test("versioned migrations on a fresh disposable local PostgreSQL database"
         "MEAL_ATTENDANCE",
         "SUPPLY_REQUEST_BATCH_2",
         "DELIVERY_RECEIPT_BATCH_2",
-        "LUNCH",
-        "AFTERNOON_MEAL",
         "MEAL",
       ]);
       // Expand-only: trường cũ chưa cấu hình ngưỡng hạn dùng; migration không seed cấu hình cảnh báo.
@@ -887,7 +885,7 @@ void test("versioned migrations on a fresh disposable local PostgreSQL database"
           sql: string,
           params: unknown[],
           code: string,
-          constraint: string,
+          constraint?: string,
         ) => {
           await db.query("SAVEPOINT school_time_windows_check");
           try {
@@ -937,9 +935,14 @@ void test("versioned migrations on a fresh disposable local PostgreSQL database"
           await rejects(
             insertWindow,
             [schoolId, process, null, "10:45", user],
-            "23514",
-            "school_process_windows_process_check",
+            "22P02",
           );
+        await rejects(
+          insertWindow,
+          [schoolId, "MEAL", null, "10:45", user],
+          "23514",
+          "school_process_windows_meal_check",
+        );
         await rejects(
           insertWindow,
           [schoolId, "SUPPLY_REQUEST_BATCH_1", 1, "06:30", user],
@@ -1026,7 +1029,7 @@ void test("versioned migrations on a fresh disposable local PostgreSQL database"
         );
         await rejects(
           insertDispatch,
-          [schoolId, "LUNCH", "2026-12-01", 0],
+          [schoolId, "MEAL_ATTENDANCE", "2026-12-01", 0],
           "23514",
           "process_reminder_dispatches_minutes_before_check",
         );

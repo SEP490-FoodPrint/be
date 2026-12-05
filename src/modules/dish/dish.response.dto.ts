@@ -1,8 +1,4 @@
-import type {
-  DishCategory,
-  DishMealType,
-  EntityStatus,
-} from "../../generated/prisma/enums";
+import type { DishCategory, EntityStatus } from "../../generated/prisma/enums";
 
 interface DishSchoolMealDTO {
   code: string;
@@ -14,7 +10,6 @@ export interface DishListItemDTO {
   schoolId: string;
   name: string;
   category: DishCategory | null;
-  mealType: DishMealType | null;
   schoolMeals: DishSchoolMealDTO[];
   description: string | null;
   status: EntityStatus;
@@ -30,7 +25,6 @@ export interface DishCategoryOptionDTO {
 export interface DishRecipeDTO {
   id: string;
   name: string;
-  mealType: DishMealType | null;
   schoolMeals: DishSchoolMealDTO[];
   category: string | null;
   categoryLabel: string | null;

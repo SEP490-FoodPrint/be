@@ -273,7 +273,8 @@ export const supplyRoundRepository = {
       orderBy: [
         { displayOrder: "asc" },
         { dishId: "asc" },
-        { mealType: "asc" },
+        { schoolMeal: { sortOrder: "asc" } },
+        { schoolMeal: { code: "asc" } },
         { menuDayId: "asc" },
       ],
       select: {

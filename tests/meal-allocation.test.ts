@@ -68,7 +68,6 @@ function gradeFixture(): AllocationDay {
     menuDayDishes: [
       {
         dishId: `dish${index}`,
-        mealType: "LUNCH",
         schoolMeal: { code: "LUNCH" },
         Dish: { name: `dish${index}` },
       },
@@ -80,7 +79,6 @@ function gradeFixture(): AllocationDay {
     batchCode: `b${index}`,
     batchNumber: index + 1,
     menuDayId: `menu${index}`,
-    mealType: "LUNCH" as const,
     schoolMeal: { code: "LUNCH" },
     status: "COMPLETED" as const,
     completedAt: new Date(date),
@@ -172,7 +170,6 @@ void test("chỉ mở xác nhận khi cả ngày đủ suất và không cộng 
       batch.plannedPortions = 75;
       batch.dishes[0].plannedPortions = 75;
     } else {
-      batch.mealType = "AFTERNOON";
       batch.schoolMeal = { code: "AFTERNOON" };
       batch.plannedPortions = 25;
       batch.dishes[0].plannedPortions = 25;
@@ -182,12 +179,10 @@ void test("chỉ mở xác nhận khi cả ngày đủ suất và không cộng 
   data.menus[0].menuDayDishes.push(
     ...["rice", "main"].map((dishId) => ({
       dishId,
-      mealType: "AFTERNOON" as const,
       schoolMeal: { code: "AFTERNOON" },
       Dish: { name: dishId },
     })),
   );
-  data.demands[2].mealType = "AFTERNOON";
   data.demands[2].schoolMeal = { code: "AFTERNOON" };
 
   // Phân bổ cho 1 lớp = phân bổ từ tất cả các lô đơn món liên quan
@@ -207,9 +202,10 @@ void test("chỉ mở xác nhận khi cả ngày đủ suất và không cộng 
       })),
     };
   };
-  const isLunch = (b: (typeof data.batches)[number]) => b.mealType === "LUNCH";
+  const isLunch = (b: (typeof data.batches)[number]) =>
+    b.schoolMeal.code === "LUNCH";
   const isAfternoon = (b: (typeof data.batches)[number]) =>
-    b.mealType === "AFTERNOON";
+    b.schoolMeal.code === "AFTERNOON";
   allocate(0, isLunch);
   allocate(1, isLunch);
   const pending = projectAllocationDay(data, date).distribution;
@@ -232,12 +228,10 @@ void test("không bù số suất giữa hai bữa và không đoán số suất
   data.menus[0].menuDayDishes.push(
     ...["rice", "main"].map((dishId) => ({
       dishId,
-      mealType: "AFTERNOON" as const,
       schoolMeal: { code: "AFTERNOON" },
       Dish: { name: dishId },
     })),
   );
-  data.demands[2].mealType = "AFTERNOON";
   data.demands[2].schoolMeal = { code: "AFTERNOON" };
   const blocked = projectAllocationDay(data, date);
   assert.equal(blocked.totals.planned, blocked.totals.finalized);
@@ -565,14 +559,12 @@ void test("lunch readiness is independent from unfinished afternoon cooking", ()
   const day = structuredClone(lunch);
   day.menus[0].menuDayDishes.push({
     dishId: "snack",
-    mealType: "AFTERNOON",
     schoolMeal: { code: "AFTERNOON" },
     Dish: { name: "snack" },
   });
   day.demands.push({
     ...structuredClone(day.demands[0]),
     id: "afternoon",
-    mealType: "AFTERNOON",
     schoolMeal: { code: "AFTERNOON" },
     totalPortions: 500,
   });

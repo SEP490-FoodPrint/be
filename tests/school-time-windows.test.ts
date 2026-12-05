@@ -105,9 +105,7 @@ const withWindow = (index: number, patch: Record<string, unknown>) =>
 void test("school-process constants match the Prisma enum and the role catalog", () => {
   assert.deepEqual(
     [...SCHOOL_PROCESSES].sort(),
-    Object.values(SchoolProcess)
-      .filter((process) => process !== "LUNCH" && process !== "AFTERNOON_MEAL")
-      .sort(),
+    Object.values(SchoolProcess).sort(),
   );
   const schoolRoles = new Set<string>(
     INITIAL_ROLES.filter((role) => role.type === "SCHOOL").map(

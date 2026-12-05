@@ -10,12 +10,9 @@ import { wardLocationSelect } from "../../utils/ward-location";
 import { listWindow, type ListQuery } from "../../utils/list-query";
 import { listScopes } from "../../utils/resource-access";
 import {
-  defaultMealTimesOf,
   mealCodeSelect,
   schoolMealCatalogSelect,
-  type DefaultMealTimes,
 } from "../../utils/school-meal-code";
-import { defaultMealTimesSelect } from "../school-meal/school-meal.repository";
 
 export const schoolListSelect = {
   id: true,
@@ -60,7 +57,6 @@ interface DirectoryFilter {
   hasLocation?: boolean;
 }
 export const publicSchoolInclude = {
-  schoolMeals: defaultMealTimesSelect,
   location: {
     include: {
       parent: true,
@@ -166,7 +162,8 @@ export const publicMenuDayInclude = {
       },
     },
     orderBy: [
-      { mealType: "asc" as const },
+      { schoolMeal: { sortOrder: "asc" as const } },
+      { schoolMeal: { code: "asc" as const } },
       { displayOrder: "asc" as const },
       { dishId: "asc" as const },
     ],
@@ -205,7 +202,8 @@ export const publicWeeklyMenuInclude = {
           },
         },
         orderBy: [
-          { mealType: "asc" as const },
+          { schoolMeal: { sortOrder: "asc" as const } },
+          { schoolMeal: { code: "asc" as const } },
           { displayOrder: "asc" as const },
           { dishId: "asc" as const },
         ],
@@ -311,12 +309,6 @@ export interface OrganizationRepository {
     schoolId: string,
     cookingMode: CookingMode,
   ): Promise<{ cookingMode: CookingMode | null }>;
-  findMealTimes(schoolId: string): Promise<DefaultMealTimes>;
-  updateMealTimes(
-    tx: Prisma.TransactionClient,
-    schoolId: string,
-    data: DefaultMealTimes,
-  ): Promise<DefaultMealTimes>;
   /** null nghĩa là trường chưa lưu cấu hình mẫu. */
   findSamplePolicy(
     schoolId: string,
@@ -473,24 +465,6 @@ export function createOrganizationRepository(
         data: { cookingMode },
         select: { cookingMode: true },
       });
-    },
-
-    async findMealTimes(schoolId) {
-      const prisma = await getClient();
-      const school = await prisma.school.findUniqueOrThrow({
-        where: { id: schoolId },
-        select: { schoolMeals: defaultMealTimesSelect },
-      });
-      return defaultMealTimesOf(school.schoolMeals);
-    },
-
-    async updateMealTimes(tx, schoolId, data) {
-      const school = await tx.school.update({
-        where: { id: schoolId },
-        data,
-        select: { schoolMeals: defaultMealTimesSelect },
-      });
-      return defaultMealTimesOf(school.schoolMeals);
     },
 
     async findSamplePolicy(schoolId, tx) {

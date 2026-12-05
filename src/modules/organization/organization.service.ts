@@ -21,14 +21,11 @@ import { getPrisma } from "../../utils/database";
 import { toWardLocation } from "../../utils/ward-location";
 import { HttpError } from "../../utils/http-error";
 import { assertSchoolMealSettingsUnlocked } from "../supply-round/pipeline-lock";
-import { syncDefaultMealServingStarts } from "../school-meal/school-meal.service";
 import {
-  defaultMealTimesOf,
   formatMealTime,
   isLegacyMealCode,
   mealCodeOf,
   orderedMealCodes,
-  parseMealTime,
 } from "../../utils/school-meal-code";
 import { withReadTransaction } from "../../utils/read-transaction";
 import { listScopes } from "../../utils/resource-access";
@@ -43,7 +40,6 @@ import {
 } from "../../utils/date-time";
 import type {
   CookingModeRequestDTO,
-  MealTimesRequestDTO,
   SamplePolicyRequestDTO,
   DeliveryInspectionRolesRequestDTO,
   OrganizationListRequestDTO,
@@ -66,7 +62,6 @@ import type {
   PublicWeeklyMenuDTO,
   AvailableWeekSummaryDTO,
   CookingModeResponseDTO,
-  MealTimesResponseDTO,
   SamplePolicyResponseDTO,
   DeliveryInspectionRolesResponseDTO,
   DishItemDTO,
@@ -126,9 +121,6 @@ function mapSchoolToDTO(school: PublicSchoolDbRow): PublicSchoolDTO {
     }
   }
 
-  const { lunchTime, afternoonMealTime } = defaultMealTimesOf(
-    school.schoolMeals,
-  );
   const createdAtIso = school.createdAt.toISOString();
   const updatedAtIso = school.updatedAt.toISOString();
 
@@ -147,8 +139,6 @@ function mapSchoolToDTO(school: PublicSchoolDbRow): PublicSchoolDTO {
     logoUrl: school.logoUrl,
     coverImageUrl: school.coverImageUrl,
     cookingMode: school.cookingMode,
-    lunchTime: lunchTime?.toISOString().slice(11, 19) ?? null,
-    afternoonMealTime: afternoonMealTime?.toISOString().slice(11, 19) ?? null,
     boardingScale,
     status: school.status,
     createdAt: createdAtIso,
@@ -168,21 +158,6 @@ function assertCookingModeManager(
     !principal.schoolId
   )
     throw new HttpError(403, "Chỉ Ban Giám hiệu được cấu hình chế độ nấu");
-}
-
-const MEAL_TIMES_PERMISSION = "school_meal_times.manage";
-
-function assertMealTimesManager(
-  principal: AuthPrincipal,
-): asserts principal is AuthPrincipal & { schoolId: string } {
-  assertPermission(principal, MEAL_TIMES_PERMISSION);
-  if (
-    principal.role !== ROLES.SCHOOL_MANAGEMENT_BOARD ||
-    principal.orgType !== "SCHOOL" ||
-    !principal.schoolId
-  ) {
-    throw new HttpError(403, "Chỉ Ban Giám hiệu được cấu hình giờ phục vụ");
-  }
 }
 
 const SAMPLE_POLICY_PERMISSION = "school_sample_policy.manage";
@@ -354,42 +329,6 @@ export function createOrganizationService(
           return data.updateCookingMode(tx, schoolId, input.cookingMode);
         },
       );
-    },
-
-    async getMealTimes(
-      principal: AuthPrincipal,
-    ): Promise<MealTimesResponseDTO> {
-      assertMealTimesManager(principal);
-      const value = await data.findMealTimes(principal.schoolId);
-      return {
-        lunchTime: formatMealTime(value.lunchTime),
-        afternoonMealTime: formatMealTime(value.afternoonMealTime),
-      };
-    },
-
-    async updateMealTimes(
-      input: MealTimesRequestDTO,
-      principal: AuthPrincipal,
-    ): Promise<MealTimesResponseDTO> {
-      assertMealTimesManager(principal);
-      const value = await withSchoolTransaction(
-        await getClient(),
-        principal,
-        MEAL_TIMES_PERMISSION,
-        async (tx, actor, schoolId) => {
-          assertMealTimesManager(actor);
-          const times = {
-            lunchTime: parseMealTime(input.lunchTime),
-            afternoonMealTime: parseMealTime(input.afternoonMealTime),
-          };
-          await syncDefaultMealServingStarts(tx, schoolId, times);
-          return data.updateMealTimes(tx, schoolId, times);
-        },
-      );
-      return {
-        lunchTime: formatMealTime(value.lunchTime),
-        afternoonMealTime: formatMealTime(value.afternoonMealTime),
-      };
     },
 
     async getSamplePolicy(
