@@ -73,6 +73,8 @@ export interface ProcessReminderRoleRow {
 export interface ProcessReminderSchoolRow {
   id: string;
   name: string;
+  /** Thiếu = WEEKLY_AUTO (không nhắc Đợt 1 hằng ngày). */
+  batch1OrderMode?: "WEEKLY_AUTO" | "DAILY_MANUAL";
   schoolMeals: {
     id: string;
     name: string;
@@ -167,6 +169,7 @@ export function createProcessReminderRepository(): ProcessReminderRepository {
         select: {
           id: true,
           name: true,
+          batch1OrderMode: true,
           schoolMeals: {
             where: mealEnabled ? mealInRange : { id: { in: [] } },
             select: {

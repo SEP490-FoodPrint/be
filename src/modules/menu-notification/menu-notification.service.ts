@@ -300,7 +300,10 @@ export async function notifyMenuDecision(
       menu.schoolId,
       menu.weekStartDate,
     );
-    if (weekMenus.every((row) => row.status === "APPROVED")) {
+    if (
+      menu.School.batch1OrderMode !== "DAILY_MANUAL" &&
+      weekMenus.every((row) => row.status === "APPROVED")
+    ) {
       const weekText = isoDate(menu.weekStartDate);
       const supplySubject = `[FoodPrint] Thực đơn tuần ${week} đã duyệt: tạo yêu cầu nhập hàng Đợt 1`;
       const supplyLink = appLink(

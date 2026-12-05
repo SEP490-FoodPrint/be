@@ -137,6 +137,7 @@ void test("organization service maps school rows correctly and respects paginati
     logoUrl: null,
     coverImageUrl: null,
     cookingMode: "SEPARATE_BY_LOT",
+    batch1OrderMode: "WEEKLY_AUTO",
     lunchTime: new Date("1970-01-01T10:45:00.000Z"),
     afternoonMealTime: new Date("1970-01-01T14:30:00.000Z"),
     schoolMeals: [
@@ -178,6 +179,10 @@ void test("organization service maps school rows correctly and respects paginati
     findCookingMode: () => Promise.resolve({ cookingMode: "SEPARATE_BY_LOT" }),
     updateCookingMode: (_tx, _schoolId, cookingMode) =>
       Promise.resolve({ cookingMode }),
+    findBatch1OrderMode: () =>
+      Promise.resolve({ batch1OrderMode: "WEEKLY_AUTO" }),
+    updateBatch1OrderMode: (_tx, _schoolId, batch1OrderMode) =>
+      Promise.resolve({ batch1OrderMode }),
     findMealTimes: () =>
       Promise.resolve({ lunchTime: dummyDate, afternoonMealTime: dummyDate }),
     updateMealTimes: (_tx, _schoolId, data) => Promise.resolve(data),
