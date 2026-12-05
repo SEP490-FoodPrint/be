@@ -114,8 +114,6 @@ export interface SchoolContextResponseDTO {
   id: string;
   name: string;
   cookingMode: CookingMode | null;
-  lunchTime: string | null;
-  afternoonMealTime: string | null;
   meals: {
     code: string;
     name: string;

@@ -1,5 +1,4 @@
 import type { Prisma } from "../../generated/prisma/client";
-import type { DishMealType } from "../../generated/prisma/enums";
 import { getPrisma } from "../../utils/database";
 import { HttpError } from "../../utils/http-error";
 import { listWindow, type ListQuery } from "../../utils/list-query";
@@ -18,7 +17,6 @@ const dishListSelect = {
   schoolId: true,
   name: true,
   category: true,
-  mealType: true,
   description: true,
   status: true,
   createdAt: true,
@@ -96,7 +94,7 @@ export function dishWriteError(error: unknown): never {
 export const dishRecipeRepository = {
   schoolMealsByCode(tx: Tx, schoolId: string, codes: string[]) {
     return tx.schoolMeal.findMany({
-      where: { schoolId, code: { in: codes } },
+      where: { schoolId, code: { in: codes }, isActive: true, deletedAt: null },
       select: { id: true, code: true },
     });
   },
@@ -274,7 +272,6 @@ export const dishRecipeRepository = {
       requiredQuantity: string;
       unit: string;
     }[],
-    mealType?: DishMealType | null,
   ) {
     if (id) {
       const found = await tx.dish.findFirst({
@@ -289,7 +286,6 @@ export const dishRecipeRepository = {
       description,
       standardQuantity: standard.quantity,
       standardUnit: standard.unit,
-      ...(mealType !== undefined ? { mealType } : {}),
       ...(categoryId !== undefined ? { categoryId, category: null } : {}),
       dishIngredientEntries: { create: lines },
     };

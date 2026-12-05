@@ -144,11 +144,10 @@ function planningFixture(input: {
     cookingBatchId: string;
     dishId: string;
     menuDayId: string;
-    mealType: string;
     schoolMealId: string;
     plannedPortions: Prisma.Decimal;
   }[] = [];
-  const leftovers: { schoolMealId: string; mealType: string }[] = [];
+  const leftovers: { schoolMealId: string }[] = [];
   const batchView = (id: string) => {
     const batch = batches.find((row) => row.id === id)!;
     return {
@@ -200,10 +199,12 @@ function planningFixture(input: {
         Promise.resolve({
           id: schoolId,
           cookingMode: input.mode ?? "SEPARATE_BY_LOT",
-          lunchTime: new Date("1970-01-01T11:00:00.000Z"),
-          afternoonMealTime: null,
           schoolMeals: [
-            { id: schoolMealId, code: "LUNCH" },
+            {
+              id: schoolMealId,
+              code: "LUNCH",
+              servingStart: new Date("1970-01-01T11:00:00Z"),
+            },
             ...(input.configuredMeal
               ? [{ id: "school-extra", ...input.configuredMeal }]
               : []),
@@ -266,7 +267,6 @@ function planningFixture(input: {
         return Promise.resolve({
           id,
           menuDayId: data.menuDayId,
-          mealType: data.mealType,
           plannedPortions: data.plannedPortions,
           dishes: [
             {
@@ -1067,7 +1067,7 @@ void test("TC19-20 | phần dư Đợt 1 và các dòng mẻ giữ schoolMealId 
   await fixture.plan();
   assert.ok(fixture.leftovers.length > 0);
   for (const row of fixture.leftovers) {
-    assert.equal(row.mealType, "LUNCH");
+    assert.equal("mealType" in row, false);
     assert.equal(row.schoolMealId, schoolMealId);
   }
   assert.equal(fixture.groups[0].data.schoolMealId, schoolMealId);
@@ -1079,19 +1079,28 @@ void test("TC19-20 | phần dư Đợt 1 và các dòng mẻ giữ schoolMealId 
   assert.equal(fixture.links[0].schoolMealId, schoolMealId);
 });
 
-void test("TC19-39 | đợt giao lập mẻ bữa mới khi chưa đặt giờ", async () => {
+void test("PR8 | đợt giao kiểm tra giờ phục vụ của đúng bữa", async () => {
   const configuredMeal = { code: "MEAL_3", servingStart: null as Date | null };
-  const fixture = planningFixture({
+  const input = {
     menus: [{ id: "menu", gradeId: "grade", perPortion: 1 }],
     gradePortions: { grade: 10 },
     lots: [{ id: "bread", quantity: 30, facility: "facility" }],
     configuredMeal,
+  };
+  const unconfigured = planningFixture(input);
+  await assert.rejects(unconfigured.plan(), {
+    statusCode: 409,
+    message: "Chưa có giờ phục vụ. Liên hệ BGH.",
   });
-  await fixture.plan();
-  assert.ok(fixture.batches.length > 0);
+  assert.equal(unconfigured.batches.length, 0);
+
+  configuredMeal.servingStart = new Date("1970-01-01T07:15:00Z");
+  const configured = planningFixture(input);
+  await configured.plan();
+  assert.ok(configured.batches.length > 0);
   assert.ok(
-    fixture.links.every(
-      (row) => row.schoolMealId === "school-extra" && row.mealType === null,
+    configured.links.every(
+      (row) => row.schoolMealId === "school-extra" && !("mealType" in row),
     ),
   );
 });

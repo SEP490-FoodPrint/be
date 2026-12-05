@@ -197,7 +197,6 @@ function fixture(
     menuDayId: string;
     serviceDate: Date;
     dishId: string | null;
-    mealType: "LUNCH" | null;
     schoolMeal: { code: string };
     schoolMealId: string;
     cookingModeApplied: CookingMode;
@@ -268,8 +267,6 @@ function fixture(
       findFirst: () =>
         Promise.resolve().then(() => ({
           cookingMode: mode,
-          lunchTime: date,
-          afternoonMealTime: date,
           schoolMeals,
         })),
     },
@@ -378,7 +375,7 @@ function fixture(
         where: {
           cookingBatchId?: string;
           menuDayId?: string;
-          mealType?: string;
+          schoolMeal?: { code: string };
         };
       }) =>
         Promise.resolve().then(() =>
@@ -387,7 +384,8 @@ function fixture(
               (child) =>
                 (!where.cookingBatchId || child.id === where.cookingBatchId) &&
                 (!where.menuDayId || child.menuDayId === where.menuDayId) &&
-                (!where.mealType || child.mealType === where.mealType) &&
+                (!where.schoolMeal ||
+                  child.schoolMeal.code === where.schoolMeal.code) &&
                 (Boolean(where.cookingBatchId) ||
                   String(child.status) !== "CANCELLED"),
             )
@@ -395,7 +393,6 @@ function fixture(
               child.dishes.map((dish) => ({
                 ...dish,
                 menuDayId: child.menuDayId,
-                mealType: child.mealType,
                 schoolMeal: child.schoolMeal,
                 CookingBatchDish: { CookingBatch: { status: child.status } },
               })),
@@ -652,7 +649,6 @@ void test("meal API creates one child per dish and lot, and retry never reserves
         cookingBatchId: child.id,
         dishId: dish.dishId,
         menuDayId: meal.menuDayId,
-        mealType: meal.mealType,
         schoolMealId: f.schoolMeals[0].id,
         plannedPortions: dish.plannedPortions,
       })),
@@ -810,7 +806,6 @@ void test("single-dish samples are idempotent and historical multi-dish samples 
             CookingBatch: {
               batchCode: child.batchCode,
               BatchGroup: child.BatchGroup,
-              mealType: child.mealType,
               schoolMeal: { ...child.schoolMeal, name: "Bữa trưa" },
               plannedPortions:
                 child.plannedPortions === null
@@ -1034,7 +1029,7 @@ void test("TC19-39 | kitchen lập mẻ cho MEAL_3", async () => {
   assert.ok(
     f.children.every(
       (child) =>
-        child.schoolMealId === "school-extra" && child.mealType === null,
+        child.schoolMealId === "school-extra" && !("mealType" in child),
     ),
   );
 });

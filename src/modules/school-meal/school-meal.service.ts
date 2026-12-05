@@ -18,7 +18,6 @@ import {
   formatMealTime,
   isLegacyMealCode,
   parseMealTime,
-  type DefaultMealTimes,
 } from "../../utils/school-meal-code";
 import {
   schoolMealRepository,
@@ -69,10 +68,11 @@ function toResponse(row: SchoolMealRow, inUse: boolean): SchoolMealResponseDTO {
   };
 }
 
-function validateTimes(
-  { servingStart, servingEnd, cookCutoff }: SchoolMealFields,
-  mealName?: string,
-) {
+function validateTimes({
+  servingStart,
+  servingEnd,
+  cookCutoff,
+}: SchoolMealFields) {
   const fields = [];
   if (servingStart && servingEnd && servingStart >= servingEnd) {
     fields.push({
@@ -87,18 +87,12 @@ function validateTimes(
     });
   }
   if (!fields.length) return;
-  if (mealName !== undefined)
-    throw new HttpError(
-      400,
-      `Bữa "${mealName}": ${fields.map((field) => field.message).join(" ")}`,
-    );
   throw new RequestValidationError(fields);
 }
 
 function validateWindowOverlap(
   meal: SchoolMealFields,
   others: readonly SchoolMealRow[],
-  mentionMealName = false,
 ) {
   const { isActive, servingStart, servingEnd } = meal;
   if (!isActive || !servingStart || !servingEnd) return;
@@ -113,7 +107,7 @@ function validateWindowOverlap(
   if (conflict)
     throw new HttpError(
       400,
-      `${mentionMealName ? `Bữa "${meal.name}": ` : ""}Khung giờ phát bị chồng với bữa "${conflict.name}".`,
+      `Khung giờ phát bị chồng với bữa "${conflict.name}".`,
     );
 }
 
@@ -125,42 +119,6 @@ function validateAgainstOtherMeals(
   if (others.some((other) => other.name.trim().toLowerCase() === name))
     throw new HttpError(409, "Tên bữa ăn đã tồn tại trong trường.");
   validateWindowOverlap(meal, others);
-}
-
-/** Chạy trong transaction đã khóa trường, cùng lần ghi giờ tương ứng trên School. */
-export async function syncDefaultMealServingStarts(
-  tx: Prisma.TransactionClient,
-  schoolId: string,
-  times: DefaultMealTimes,
-): Promise<void> {
-  const meals = await schoolMealRepository.listForValidation(tx, schoolId);
-  const updated = meals.map((meal) =>
-    isLegacyMealCode(meal.code)
-      ? {
-          ...meal,
-          servingStart:
-            meal.code === "LUNCH" ? times.lunchTime : times.afternoonMealTime,
-        }
-      : meal,
-  );
-  const defaults = updated.filter((meal) => isLegacyMealCode(meal.code));
-  if (defaults.length !== 2)
-    throw new HttpError(409, "Trường thiếu cấu hình bữa ăn mặc định.");
-  for (const meal of defaults) {
-    validateTimes(meal, meal.name);
-    validateWindowOverlap(
-      meal,
-      updated.filter((other) => other.id !== meal.id),
-      true,
-    );
-  }
-  for (const meal of defaults)
-    await schoolMealRepository.updateServingStart(
-      tx,
-      schoolId,
-      meal.id,
-      meal.servingStart,
-    );
 }
 
 export function createSchoolMealService(
@@ -333,18 +291,6 @@ export function createSchoolMealService(
           meals.filter((other) => other.id !== id),
         );
         const updated = await repository.update(tx, schoolId, id, fields);
-        if (
-          isLegacyMealCode(updated.code) &&
-          updated.servingStart?.getTime() !== meal.servingStart?.getTime()
-        ) {
-          await repository.updateSchoolMealTimes(
-            tx,
-            schoolId,
-            updated.code === "LUNCH"
-              ? { lunchTime: updated.servingStart }
-              : { afternoonMealTime: updated.servingStart },
-          );
-        }
         return toResponse(updated, false);
       });
     },

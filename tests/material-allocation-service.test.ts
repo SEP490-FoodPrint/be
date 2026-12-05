@@ -52,7 +52,6 @@ function fixture(): Data {
           menuDayDishes: [
             {
               dishId: "dish",
-              mealType: "LUNCH",
               schoolMeal: { code: "LUNCH" },
               Dish: { name: "Bò" },
             },
@@ -63,7 +62,6 @@ function fixture(): Data {
       demands: [
         {
           id: "d1",
-          mealType: "LUNCH",
           schoolMeal: { code: "LUNCH" },
           totalPortions: 50,
           status: "FINALIZED",
@@ -228,22 +226,32 @@ void test("legacy draft JSON retains its source revision and gets the current di
   }));
   const sourceRevision = createHash("sha256")
     .update(
-      JSON.stringify(
-        {
-          date,
-          input,
-          data: {
-            day: {
-              menus: data.day.menus,
-              batches: data.day.batches,
-              demands: data.day.demands,
-            },
-            batches,
-            allocations: data.allocations,
+      JSON.stringify({
+        date,
+        input,
+        data: {
+          day: {
+            menus: data.day.menus.map((menu) => ({
+              ...menu,
+              menuDayDishes: menu.menuDayDishes.map(
+                ({ dishId, schoolMeal, ...dish }) => ({
+                  dishId,
+                  mealType: schoolMeal.code,
+                  ...dish,
+                }),
+              ),
+            })),
+            batches: [],
+            demands: data.day.demands.map(({ id, schoolMeal, ...demand }) => ({
+              id,
+              mealType: schoolMeal.code,
+              ...demand,
+            })),
           },
+          batches,
+          allocations: data.allocations,
         },
-        (key, value: unknown) => (key === "schoolMeal" ? undefined : value),
-      ),
+      }),
     )
     .digest("hex");
   const storedPlan = JSON.stringify({
@@ -459,7 +467,6 @@ void test("older round snapshots allocate main ingredients while shared seasonin
   const data = fixture();
   data.day.menus[0].mealSeasonings = [
     {
-      mealType: "LUNCH",
       schoolMeal: { code: "LUNCH" },
       ingredientEntry: { ingredientId: "salt", Ingredient: { name: "Muối" } },
     },
@@ -559,7 +566,6 @@ void test("persisted material allocations remain ready and scoped to grade", () 
   day.batches = data.batches.map((batch) => ({
     id: batch.id,
     menuDayId: "menu",
-    mealType: "LUNCH",
     schoolMeal: { code: "LUNCH" },
     batchCode: batch.id,
     batchNumber: batch.batchNumber,

@@ -634,7 +634,6 @@ async function restoreStockCompensations(tx: Tx, round1: Round) {
                 round1.schoolId,
               );
             const writeMeal = schoolMealForWrite(
-              meal.mealType,
               row.schoolMealId ??
                 schoolMeals?.find(({ code }) => code === meal.mealType)?.id,
             );

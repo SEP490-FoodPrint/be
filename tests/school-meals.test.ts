@@ -377,7 +377,7 @@ void test("PATCH merges existing times, clears nullable times and checks overlap
   assert.equal(result.isActive, true);
 });
 
-void test("TC19-26: editing or clearing the default meal start mirrors School in the same transaction", async () => {
+void test("TC19-26: editing or clearing the default meal start writes only the meal", async () => {
   const { service, rows, transactions, schoolWrites } = fakeDatabase();
   for (const servingStart of ["11:15", null]) {
     const updated = await service.update(
@@ -389,10 +389,7 @@ void test("TC19-26: editing or clearing the default meal start mirrors School in
   }
   assert.equal(rows.find((row) => row.id === lunch.id)?.servingStart, null);
   assert.deepEqual(transactions, ["Serializable", "Serializable"]);
-  assert.deepEqual(schoolWrites, [
-    { lunchTime: time("11:15") },
-    { lunchTime: null },
-  ]);
+  assert.deepEqual(schoolWrites, []);
 });
 
 void test("GET sorts and projects school meals, with inUse through Friday in Việt Nam", async (context) => {

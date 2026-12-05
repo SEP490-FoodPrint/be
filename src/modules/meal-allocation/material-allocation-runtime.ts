@@ -41,7 +41,7 @@ export async function queueAllocationDraft(
     projectAllocationDay(day, dateText(mealDate), mealType).status !== "READY"
   )
     return;
-  await enqueueDraft(tx, key, write.mealType, draftRevision());
+  await enqueueDraft(tx, key, draftRevision());
 }
 
 export const allocationDraftDeps = {

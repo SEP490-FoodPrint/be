@@ -2,7 +2,6 @@ import { HttpError } from "./http-error";
 import { isoDateOnly } from "./date-time";
 
 export type MealCodeSource = {
-  mealType?: string | null;
   schoolMeal: { code: string };
 };
 
@@ -30,28 +29,11 @@ export function hasPassedMealTime(
   return now.getTime() > Date.parse(`${isoDateOnly(date)}T${time}:00+07:00`);
 }
 
-export type DefaultMealTimes = {
-  lunchTime: Date | null;
-  afternoonMealTime: Date | null;
-};
-
-export function defaultMealTimesOf(
-  meals: readonly { code: string; servingStart: Date | null }[],
-): DefaultMealTimes {
-  return {
-    lunchTime:
-      meals.find((meal) => meal.code === "LUNCH")?.servingStart ?? null,
-    afternoonMealTime:
-      meals.find((meal) => meal.code === "AFTERNOON")?.servingStart ?? null,
-  };
-}
-
 export function mealCodeWhere(code: string) {
   return { schoolMeal: { code } };
 }
 
 export const mealCodeSelect = {
-  mealType: true,
   schoolMeal: { select: { code: true } },
 } as const;
 
@@ -89,11 +71,8 @@ export function orderedMealCodes(
   });
 }
 
-export function schoolMealForWrite(
-  code: string,
-  schoolMealId: string | null | undefined,
-) {
+export function schoolMealForWrite(schoolMealId: string | null | undefined) {
   if (!schoolMealId)
     throw new HttpError(409, "Không tìm thấy bữa ăn của trường.");
-  return { mealType: isLegacyMealCode(code) ? code : null, schoolMealId };
+  return { schoolMealId };
 }

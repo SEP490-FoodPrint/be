@@ -12,11 +12,6 @@ export interface Batch1OrderModeResponseDTO {
   batch1OrderMode: Batch1OrderMode;
 }
 
-export interface MealTimesResponseDTO {
-  lunchTime: string | null;
-  afternoonMealTime: string | null;
-}
-
 export interface SamplePolicyResponseDTO {
   /** Lượng mẫu cho món có mốc chuẩn tính theo g (chuỗi thập phân). */
   sampleGrams: string;
@@ -85,8 +80,6 @@ export interface PublicSchoolDTO {
   logoUrl: string | null;
   coverImageUrl: string | null;
   cookingMode: string | null;
-  lunchTime: string | null;
-  afternoonMealTime: string | null;
   boardingScale: string;
   status: string;
   createdAt: string;

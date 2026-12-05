@@ -589,11 +589,7 @@ void test("TC6: mốc MEAL theo serving_start từng bữa, ngày thực đơn v
     ],
   );
   const job = fakeJob({
-    rules: [
-      { process: "MEAL", minutesBefore: 30 },
-      { process: "LUNCH", minutesBefore: 30 },
-      { process: "AFTERNOON_MEAL", minutesBefore: 30 },
-    ],
+    rules: [{ process: "MEAL", minutesBefore: 30 }],
     schools: [mealSchool],
     schoolUsers: [teacher],
     hideExistingDispatches: true,

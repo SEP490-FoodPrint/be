@@ -45,7 +45,6 @@ export function createDishService(read?: DishListReader) {
         schoolId: dish.schoolId,
         name: dish.name,
         category: dish.category,
-        mealType: dish.mealType,
         schoolMeals: schoolMealDTOs(dish.schoolMeals),
         description: dish.description,
         status: dish.status,
@@ -85,7 +84,6 @@ function recipeDTO(row: RecipeRows[number], lockedUntil?: Date): DishRecipeDTO {
   return {
     id: row.id,
     name: row.name,
-    mealType: row.mealType ?? null,
     schoolMeals: schoolMealDTOs(row.schoolMeals),
     category: row.categoryId,
     categoryLabel: row.schoolCategory?.name ?? null,
@@ -601,23 +599,15 @@ export function createDishRecipeService(
             );
           }
           let schoolMealIds: string[] | undefined;
-          if (
-            input.mealType !== undefined &&
-            (id
-              ? previous && previous.mealType !== input.mealType
-              : input.mealType !== null)
-          ) {
-            const codes =
-              input.mealType === "BOTH"
-                ? ["LUNCH", "AFTERNOON"]
-                : input.mealType === null
-                  ? []
-                  : [input.mealType];
-            const meals = codes.length
-              ? await recipes.schoolMealsByCode(tx, schoolId, codes)
+          if (input.mealCodes !== undefined) {
+            const meals = input.mealCodes.length
+              ? await recipes.schoolMealsByCode(tx, schoolId, input.mealCodes)
               : [];
-            if (meals.length !== codes.length)
-              throw new HttpError(409, "Không tìm thấy bữa ăn của trường.");
+            if (meals.length !== input.mealCodes.length)
+              throw new HttpError(
+                400,
+                "Mã bữa ăn không thuộc trường hoặc bữa ăn không còn hoạt động.",
+              );
             schoolMealIds = meals.map((meal) => meal.id);
           }
           const row = await recipes.save(
@@ -629,7 +619,6 @@ export function createDishRecipeService(
             { quantity: input.standardQuantity, unit: standardUnit.symbol },
             categoryId,
             input.lines,
-            input.mealType,
           );
           if (!row) throw new HttpError(404, "Không tìm thấy món của trường");
           if (schoolMealIds)

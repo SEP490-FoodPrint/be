@@ -646,7 +646,6 @@ function retainedSampleFixture(
           updatedAt: sampledAt,
           CookingBatch: {
             batchCode: "B-1",
-            mealType: "LUNCH",
             schoolMeal,
             plannedPortions: null,
             BatchGroup: { id: "group-1", batchCode: "G-1" },

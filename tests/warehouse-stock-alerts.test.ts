@@ -211,13 +211,12 @@ void test("TC19-21 | kho tính nhu cầu từng bữa theo thứ tự cấu hìn
         ],
         menuDays: [{ id: menuDayId, menuDate: new Date(date) }],
         dishLines: [
-          { ...dishLine, mealType: "LUNCH", schoolMeal: { code: "MEAL_3" } },
+          { ...dishLine, schoolMeal: { code: "MEAL_3" } },
           {
             ...dishLine,
-            mealType: "AFTERNOON",
             schoolMeal: { code: "AFTERNOON" },
           },
-          { ...dishLine, mealType: "LUNCH", schoolMeal: { code: "LUNCH" } },
+          { ...dishLine, schoolMeal: { code: "LUNCH" } },
         ],
         classes: [
           {
@@ -227,7 +226,6 @@ void test("TC19-21 | kho tính nhu cầu từng bữa theo thứ tự cấu hìn
                 registeredMealPortions: 10,
                 dailyMealPortions: [
                   {
-                    mealType: "LUNCH",
                     schoolMeal: { code: "MEAL_3" },
                     totalPortions: 8,
                     portionGroups: [],

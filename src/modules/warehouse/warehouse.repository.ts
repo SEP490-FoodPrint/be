@@ -249,7 +249,6 @@ export async function readStockAlertSource(schoolId: string, from: Date) {
       unit: row.unit,
       CookingBatch: {
         menuDayId: link.menuDayId,
-        mealType: link.mealType,
         schoolMeal: link.schoolMeal,
       },
       IngredientLot: row.IngredientLot,

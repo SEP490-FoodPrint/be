@@ -279,8 +279,6 @@ void test("nutrition context reads current school meal times with menu.view and 
           id: principal.schoolId,
           name: "Scoped school",
           cookingMode: "COMBINE_LOTS",
-          lunchTime: new Date("1970-01-01T11:15:00Z"),
-          afternoonMealTime: null,
           schoolMeals: [
             {
               code: "MEAL_3",
@@ -300,9 +298,8 @@ void test("nutrition context reads current school meal times with menu.view and 
     Promise.resolve(db as never),
   );
   const result = await service.getContext(principal);
-  assert.equal(result.lunchTime, "11:15");
-  assert.equal(result.afternoonMealTime, null);
-  assert.equal("meals" in result, false);
+  assert.equal("lunchTime" in result, false);
+  assert.equal("afternoonMealTime" in result, false);
   assert.deepEqual(calls[0].where, {
     id: principal.schoolId,
     status: "ACTIVE",
@@ -329,6 +326,7 @@ void test("nutrition context reads current school meal times with menu.view and 
     ...principal,
     permissions: ["cooking_batch.view"],
   });
+  assert.deepEqual(result.meals, kitchen.meals);
   assert.deepEqual(kitchen.meals, [
     {
       code: "MEAL_3",

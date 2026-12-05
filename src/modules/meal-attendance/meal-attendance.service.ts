@@ -228,7 +228,7 @@ export function createMealAttendanceService(
   ) {
     const meal = await repository.findSchoolMeal(tx, schoolId, code);
     return {
-      fields: schoolMealForWrite(code, meal?.id),
+      fields: schoolMealForWrite(meal?.id),
       name: meal!.name,
     };
   }
@@ -937,7 +937,8 @@ export function createMealAttendanceService(
               select,
               orderBy: [
                 { mealDate: "desc" },
-                { mealType: "asc" },
+                { schoolMeal: { sortOrder: "asc" } },
+                { schoolMeal: { code: "asc" } },
                 { id: "desc" },
               ],
             })
