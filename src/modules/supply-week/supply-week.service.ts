@@ -510,6 +510,15 @@ export function createSupplyWeekService(overrides: Partial<Dependencies> = {}) {
         principal,
         "supply_request.create",
         async (tx, actor, schoolId) => {
+          const school = await tx.school.findUnique({
+            where: { id: schoolId },
+            select: { batch1OrderMode: true },
+          });
+          if (school?.batch1OrderMode === "DAILY_MANUAL")
+            throw new HttpError(
+              409,
+              "Trường đang nhập hàng Đợt 1 theo từng ngày: tạo đơn Đợt 1 ở màn Đồ tươi.",
+            );
           await deps.repository.lockSchoolWeek(tx, schoolId, body.weekStart);
           const weekStart = dateOnly(body.weekStart);
           if (await deps.repository.countSchoolWeeks(tx, schoolId, weekStart))

@@ -413,10 +413,14 @@ void test("T1: order type and batch validation", () => {
 function draftService(
   handlingType: "DRY_STOCK" | "DIRECT_USE",
   notFinalized: { name: string }[],
+  batch1OrderMode: "WEEKLY_AUTO" | "DAILY_MANUAL" = "WEEKLY_AUTO",
 ) {
   const schoolActor = { ...testStaff, permissions: ["supply_request.create"] };
   // Lớp chưa chốt: thiếu bản chốt của bữa có thực đơn (thực đơn toàn trường bữa trưa).
   const tx = {
+    school: {
+      findUnique: () => Promise.resolve({ batch1OrderMode }),
+    },
     class: {
       findMany: () =>
         Promise.resolve(
@@ -541,5 +545,25 @@ void test("T3/T4: batch 2 rule follows batchNo, never requestNo", async () => {
         }),
       ),
     { statusCode: 409, message: /theo tuần/ },
+  );
+});
+
+void test("Đợt 1 theo ngày không bị chặn khi trường chọn xác nhận từng ngày (specs/batch1-order-mode FR-003)", async () => {
+  const principal = { ...testStaff, permissions: ["supply_request.create"] };
+  const daily = draftService("DIRECT_USE", [], "DAILY_MANUAL");
+  // Các bước sau (hợp đồng, NCC…) có thể lỗi vì dữ liệu giả; chỉ cần không bị chặn "theo tuần".
+  let weeklyError: unknown;
+  try {
+    await daily.service.createOrderDraft(
+      principal,
+      orderPayload({ ...baseOrder, orderType: "DIRECT_USE", batchNo: 1 }),
+    );
+  } catch (error) {
+    weeklyError = error;
+  }
+  assert.ok(
+    !/theo tuần/.test(
+      String((weeklyError as Error | undefined)?.message ?? ""),
+    ),
   );
 });

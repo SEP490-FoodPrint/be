@@ -1,4 +1,5 @@
 import type {
+  Batch1OrderMode,
   CookingMode,
   DeliveryInspectionTier,
   Prisma,
@@ -311,6 +312,15 @@ export interface OrganizationRepository {
     schoolId: string,
     cookingMode: CookingMode,
   ): Promise<{ cookingMode: CookingMode | null }>;
+  findBatch1OrderMode(
+    schoolId: string,
+    tx?: Prisma.TransactionClient,
+  ): Promise<{ batch1OrderMode: Batch1OrderMode }>;
+  updateBatch1OrderMode(
+    tx: Prisma.TransactionClient,
+    schoolId: string,
+    batch1OrderMode: Batch1OrderMode,
+  ): Promise<{ batch1OrderMode: Batch1OrderMode }>;
   findMealTimes(schoolId: string): Promise<DefaultMealTimes>;
   updateMealTimes(
     tx: Prisma.TransactionClient,
@@ -472,6 +482,22 @@ export function createOrganizationRepository(
         where: { id: schoolId },
         data: { cookingMode },
         select: { cookingMode: true },
+      });
+    },
+
+    async findBatch1OrderMode(schoolId, tx) {
+      const prisma = tx ?? (await getClient());
+      return prisma.school.findUniqueOrThrow({
+        where: { id: schoolId },
+        select: { batch1OrderMode: true },
+      });
+    },
+
+    updateBatch1OrderMode(tx, schoolId, batch1OrderMode) {
+      return tx.school.update({
+        where: { id: schoolId },
+        data: { batch1OrderMode },
+        select: { batch1OrderMode: true },
       });
     },
 

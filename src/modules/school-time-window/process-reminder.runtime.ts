@@ -134,11 +134,20 @@ export async function runProcessReminders(
     repository.reminderRoles(db),
     repository.activeSchools(db, { processes, ...range }),
   ]);
-  // Đợt 1 tạo theo tuần ngay khi thực đơn tuần được duyệt (email báo riêng), không nhắc theo giờ hằng ngày
-  // (specs/weekly-batch1-order FR-008).
+  // Trường tự động theo tuần: Đợt 1 tạo ngay khi thực đơn tuần được duyệt (email báo riêng), không nhắc
+  // theo giờ hằng ngày (specs/weekly-batch1-order FR-008). Trường xác nhận từng ngày vẫn nhắc như cũ.
+  const dailyBatch1 = new Set(
+    schools
+      .filter((school) => school.batch1OrderMode === "DAILY_MANUAL")
+      .map((school) => school.id),
+  );
   const due = schools
     .flatMap((school) => dueProcessReminders(school, rules, now))
-    .filter((reminder) => reminder.process !== "SUPPLY_REQUEST_BATCH_1");
+    .filter(
+      (reminder) =>
+        reminder.process !== "SUPPLY_REQUEST_BATCH_1" ||
+        dailyBatch1.has(reminder.schoolId),
+    );
   if (!due.length) return result;
 
   const sent = new Set(

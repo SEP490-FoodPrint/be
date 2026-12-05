@@ -8,6 +8,7 @@ import {
 } from "./organization.service";
 import {
   validateCookingMode,
+  validateBatch1OrderMode,
   validateMealTimes,
   validateSamplePolicy,
   validateDeliveryInspectionRoles,
@@ -53,6 +54,20 @@ export function createOrganizationController(
         requirePrincipal(req),
       );
       sendSuccess(res, result, "Cập nhật chế độ nấu thành công");
+    }),
+
+    getBatch1OrderMode: asyncHandler(async (req, res) => {
+      const result = await service.getBatch1OrderMode(requirePrincipal(req));
+      sendSuccess(res, result, "Lấy cách nhập hàng Đợt 1 thành công");
+    }),
+
+    updateBatch1OrderMode: asyncHandler(async (req, res) => {
+      const input = validateBatch1OrderMode(req.body);
+      const result = await service.updateBatch1OrderMode(
+        input,
+        requirePrincipal(req),
+      );
+      sendSuccess(res, result, "Cập nhật cách nhập hàng Đợt 1 thành công");
     }),
 
     getMealTimes: asyncHandler(async (req, res) => {
