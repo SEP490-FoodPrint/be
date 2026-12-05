@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { mealWindowError } from "../src/modules/kitchen/meal-window";
+import { compareMealServingOrder } from "../src/utils/meal-timeline";
 import { parseMealTime } from "../src/utils/school-meal-code";
 
 const date = new Date("2032-01-05");
@@ -32,6 +33,24 @@ const extra = {
   servingEnd: parseMealTime("16:30"),
 };
 const servedLunch = { ...lunch, distributed: true };
+
+void test("D9: sau khi đánh lại thứ tự, bữa liền trước là bữa phát sớm hơn gần nhất", () => {
+  const meals = [
+    { ...extra, sortOrder: 1 },
+    { ...afternoon, sortOrder: 3 },
+    { ...servedLunch, sortOrder: 2 },
+  ]
+    .sort(compareMealServingOrder)
+    .map((meal, index) => ({ ...meal, sortOrder: index + 1 }));
+  assert.deepEqual(
+    meals.map(({ code }) => code),
+    [lunch.code, afternoon.code, extra.code],
+  );
+  assert.equal(
+    mealWindowError(meals, extra.code, date, vn("15:00:00")),
+    "Cần xác nhận giao Bữa B trước",
+  );
+});
 
 void test("TC3/TC8: bữa trưa mở đến hết mốc kết thúc, bữa xế chờ xác nhận giao và qua mốc", () => {
   const meals = [lunch, afternoon, extra];

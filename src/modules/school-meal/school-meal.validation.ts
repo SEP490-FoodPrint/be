@@ -20,6 +20,7 @@ export const schoolMealCreateSchema = z.strictObject({
   servingStart: mealTime,
   servingEnd: mealTime,
   cookCutoff: mealTime,
+  // Deprecated: chỉ giữ tương thích với client cũ, thứ tự do máy chủ tính.
   sortOrder: z
     .number({ error: "Thứ tự phải là số nguyên từ 1 đến 32767" })
     .int({ error: "Thứ tự phải là số nguyên" })

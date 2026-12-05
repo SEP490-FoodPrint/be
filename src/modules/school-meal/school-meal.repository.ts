@@ -198,12 +198,24 @@ export const schoolMealRepository = {
     tx: Prisma.TransactionClient,
     schoolId: string,
     id: string,
-    fields: SchoolMealFields,
+    fields: Omit<SchoolMealFields, "sortOrder">,
   ) {
     return tx.schoolMeal.update({
       where: { id, schoolId, deletedAt: null },
       data: fields,
       select: mealSelect,
+    });
+  },
+  async updateSortOrder(
+    tx: Prisma.TransactionClient,
+    schoolId: string,
+    id: string,
+    sortOrder: number,
+  ) {
+    await tx.schoolMeal.update({
+      where: { id, schoolId, deletedAt: null },
+      data: { sortOrder },
+      select: { id: true },
     });
   },
   async softDelete(
