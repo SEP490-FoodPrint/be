@@ -63,7 +63,7 @@ import type {
 
 type Tx = Prisma.TransactionClient;
 
-/** Giờ giao mặc định khi trường chưa cấu hình mốc "Nhận đơn hàng đợt 1". */
+/** Giờ giao mặc định gợi ý trên form tuần; BQL NL đặt giờ từng ngày (không dùng mốc của BGH, specs/batch1-order-mode FR-009). */
 export const DEFAULT_BATCH1_DELIVERY_TIME = "06:30";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -225,6 +225,8 @@ export function mapSupplyWeek(
     weekEnd: isoDay(addDays(row.weekStartDate, 6)),
     note: row.note,
     vehiclePlate: row.vehiclePlate,
+    driverName: row.driverName,
+    driverPhone: row.driverPhone,
     acceptedAt: row.acceptedAt?.toISOString() ?? null,
     acceptedByName: row.acceptedByUser?.fullName ?? null,
     status,
@@ -479,9 +481,7 @@ export function createSupplyWeekService(overrides: Partial<Dependencies> = {}) {
           return {
             weekStart: query.weekStart,
             weekEnd: isoDay(addDays(weekStart, 6)),
-            defaultDeliveryTime: timeText(
-              await deps.repository.defaultDeliveryTime(tx, schoolId),
-            ),
+            defaultDeliveryTime: DEFAULT_BATCH1_DELIVERY_TIME,
             created,
             skippedDates: plan.skipped,
             days,
@@ -978,6 +978,8 @@ export function createSupplyWeekService(overrides: Partial<Dependencies> = {}) {
         );
         await deps.repository.markWeekAccepted(tx, week.id, {
           vehiclePlate: body.vehiclePlate,
+          driverName: body.driverName,
+          driverPhone: body.driverPhone,
           acceptedByUserId: actor.id,
           acceptedAt,
         });

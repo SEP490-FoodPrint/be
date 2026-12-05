@@ -89,6 +89,13 @@ export interface DueProcessReminder {
   /** Ngày (giờ Việt Nam, 00:00 UTC) của mốc, có thể sau ngày gửi. */
   occurrenceDate: Date;
   minuteOfDay: number;
+  /** Trường tự động theo tuần: mốc "Tạo yêu cầu nhập hàng đợt 1" nhắc tạo yêu cầu của tuần này (FR-009). */
+  weeklyRequestWeekStart?: Date;
+}
+
+/** Thứ Hai của tuần sau tuần chứa `date` (tuần cần tạo yêu cầu Đợt 1 theo tuần). */
+export function nextWeekStart(date: Date): Date {
+  return addDays(getSchoolMonday(date), 7);
 }
 
 export interface ReminderRecipient {
@@ -292,6 +299,66 @@ export function dueProcessReminders(
   return due;
 }
 
+/** Đơn Đợt 1 theo tuần: ngày và giờ giao riêng của đơn. */
+export interface WeeklyDeliveryOrder {
+  id: string;
+  schoolId: string;
+  schoolName: string;
+  deliveryDate: Date;
+  deliveryTime: Date;
+}
+
+/**
+ * Đơn Đợt 1 theo tuần đến hạn nhắc tại `now`: nhắc NCC trước giờ giao riêng của đơn theo số phút System Admin
+ * cài cho quy trình "Nhận đơn hàng đợt 1" (specs/batch1-order-mode FR-008).
+ */
+export function dueWeeklyDeliveryReminders(
+  orders: readonly WeeklyDeliveryOrder[],
+  rules: readonly ReminderRule[],
+  now: Date,
+): { order: WeeklyDeliveryOrder; reminder: DueProcessReminder }[] {
+  const due: { order: WeeklyDeliveryOrder; reminder: DueProcessReminder }[] =
+    [];
+  for (const order of orders) {
+    const minuteOfDay = timeOfDayMinutes(order.deliveryTime);
+    for (const rule of rules) {
+      if (rule.process !== "DELIVERY_RECEIPT_BATCH_1") continue;
+      const occurrenceDate = dueOccurrenceDate(
+        { dayOfWeek: null, minuteOfDay },
+        rule.minutesBefore,
+        now,
+      );
+      if (occurrenceDate?.getTime() !== order.deliveryDate.getTime()) continue;
+      due.push({
+        order,
+        reminder: {
+          schoolId: order.schoolId,
+          schoolName: order.schoolName,
+          process: "DELIVERY_RECEIPT_BATCH_1",
+          schoolMealId: null,
+          schoolMealName: null,
+          minutesBefore: rule.minutesBefore,
+          occurrenceDate,
+          minuteOfDay,
+        },
+      });
+    }
+  }
+  return due;
+}
+
+/** Khoá idempotent email nhắc giờ giao của một đơn theo tuần (mỗi đơn, mỗi số phút, mỗi người nhận một lần). */
+export function weeklyDeliveryEventKey(
+  orderId: string,
+  minutesBefore: number,
+  email: string,
+): string {
+  const emailHash = createHash("sha256")
+    .update(email.toLowerCase())
+    .digest("hex");
+  return `process-reminder/order/${orderId}/${minutesBefore}/${emailHash}`;
+}
+
 /** Khoá nhật ký của một cảnh báo (trường, quy trình, bữa, ngày của mốc, số phút). */
 export function dispatchKey(reminder: {
   schoolId: string;
@@ -383,6 +450,35 @@ export function buildProcessReminderEmail(
   const day = `${getDayOfWeekName(reminder.occurrenceDate)} ${date}`;
   const lead = formatLeadTime(reminder.minutesBefore);
   const greeting = `Kính gửi ${fullName},`;
+
+  if (reminder.weeklyRequestWeekStart) {
+    const monday = reminder.weeklyRequestWeekStart;
+    const week = `${formatDateDMY(monday)} – ${formatDateDMY(addDays(monday, 4))}`;
+    const subject = truncateSubject(
+      `[FoodPrint] Nhắc tạo yêu cầu nhập hàng Đợt 1 tuần ${week}`,
+    );
+    return {
+      subject,
+      letter: {
+        title: subject,
+        preheader: `Thực đơn tuần ${week} đã duyệt nhưng chưa có yêu cầu nhập hàng Đợt 1.`,
+        greeting,
+        intro: [
+          `Thực đơn tuần ${week} của ${reminder.schoolName} đã được duyệt nhưng chưa có yêu cầu nhập hàng Đợt 1. Vui lòng tạo yêu cầu cho cả tuần và đặt giờ giao từng ngày.`,
+          `Đây là lời nhắc trước mốc ${time} ${day} ${lead}.`,
+        ],
+        fields: [
+          {
+            label: "Quy trình",
+            value: "Tạo yêu cầu nhập hàng Đợt 1 theo tuần",
+          },
+          { label: "Trường", value: reminder.schoolName },
+          { label: "Tuần cần tạo", value: week },
+        ],
+        outro: [AUTO_NOTE],
+      },
+    };
+  }
 
   if (reminder.process === WEEKLY_SCHOOL_PROCESS) {
     const occurrenceMonday = getSchoolMonday(reminder.occurrenceDate);

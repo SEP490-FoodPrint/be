@@ -3250,6 +3250,10 @@ model SupplyRequestWeek {
   note             String?                   @db.Text
   /// Biển số xe NCC nhập khi tiếp nhận tuần; dùng khi tự chuyển phiếu giao sang đang giao.
   vehiclePlate     String?                   @map("vehicle_plate") @db.VarChar(40)
+  /// Tài xế NCC nhập khi tiếp nhận tuần (cùng biển số); BQL NL xem được.
+  driverName       String?                   @map("driver_name") @db.VarChar(100)
+  /// Số điện thoại tài xế, lưu dạng 0xxxxxxxxx.
+  driverPhone      String?                   @map("driver_phone") @db.VarChar(20)
   createdByUserId  String                    @map("created_by_user_id") @db.Uuid
   acceptedByUserId String?                   @map("accepted_by_user_id") @db.Uuid
   acceptedAt       DateTime?                 @map("accepted_at") @db.Timestamptz(6)
