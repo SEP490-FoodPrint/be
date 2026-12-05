@@ -269,17 +269,25 @@ export const supplyWeekRepository = {
     });
   },
 
+  /** Mốc "Nhận đơn hàng đợt 1" của trường (BGH cấu hình ở Khung giờ vận hành); null nếu chưa cấu hình. */
+  async deliveryReceiptTime(tx: Tx, schoolId: string) {
+    const row = await tx.schoolProcessWindow.findUnique({
+      where: {
+        schoolId_process: { schoolId, process: "DELIVERY_RECEIPT_BATCH_1" },
+      },
+      select: { timeOfDay: true },
+    });
+    return row?.timeOfDay ?? null;
+  },
+
   updateDayRequest(
     tx: Tx,
     id: string,
-    data: { deliveryTime?: Date; note?: string | null; reopen: boolean },
+    data: { note?: string | null; reopen: boolean },
   ) {
     return tx.supplyRequest.update({
       where: { id },
       data: {
-        ...(data.deliveryTime
-          ? { requestedDeliveryTime: data.deliveryTime }
-          : {}),
         ...(data.note !== undefined ? { note: data.note } : {}),
         ...(data.reopen
           ? { status: "SENT", acceptedByUserId: null, acceptedAt: null }
