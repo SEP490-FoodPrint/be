@@ -396,6 +396,15 @@ export function createSupplyWeekService(overrides: Partial<Dependencies> = {}) {
         plannedPortions: grade.plannedPortions,
         batch1Portions: grade.batch1Portions,
       })),
+      midMeals: (day.demand.midMeals ?? []).map((meal) => ({
+        mealType: meal.mealType,
+        mealName: meal.mealName,
+        grades: meal.grades.map((grade) => ({
+          gradeId: grade.gradeId,
+          gradeName: grade.gradeName,
+          portions: grade.portions,
+        })),
+      })),
       items: day.demand.items
         .filter((item) => orderQuantity(item) > 0)
         .map((item) => ({
@@ -538,6 +547,7 @@ export function createSupplyWeekService(overrides: Partial<Dependencies> = {}) {
               isoDay(day.date),
               day.demand.grades,
               day.demand.items,
+              day.demand.midMeals ?? [],
             );
 
           const bySupplier = new Map<
