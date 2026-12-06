@@ -100,6 +100,12 @@ async function dispatchReminder(
         db,
         reminder.schoolId,
         reminderRoleCodes(reminder.process, roles),
+        reminder.schoolMealId
+          ? {
+              schoolMealId: reminder.schoolMealId,
+              date: reminder.occurrenceDate,
+            }
+          : undefined,
       );
   const recipients = normalizeRecipients(users);
   if (!recipients.length) return null;

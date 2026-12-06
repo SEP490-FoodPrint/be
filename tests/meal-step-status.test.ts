@@ -318,3 +318,74 @@ void test("GET /api/school-meals/overdue kiểm tra quyền, scope, ngày mặc 
   assert.equal((await fetch(url)).status, 401);
   assert.equal(queries.length, 3);
 });
+
+void test("T21-5: quá hạn chỉ xét bữa có món của ít nhất một khối trong ngày", async () => {
+  const schoolId = testStaff.schoolId!;
+  const catalog = ["LUNCH", "AFTERNOON", "MEAL_3", "MEAL_4"].map(
+    (code, index) => ({
+      ...lunch,
+      id: code,
+      code,
+      name: code,
+      sortOrder: index,
+    }),
+  );
+  const dates = [day, new Date("2026-12-07"), new Date("2026-12-08")];
+  const menus = [
+    { date: dates[0], grades: ["g1"], meals: ["LUNCH", "AFTERNOON", "MEAL_3"] },
+    { date: dates[0], grades: ["g2"], meals: ["LUNCH", "AFTERNOON", "MEAL_4"] },
+    {
+      date: dates[1],
+      grades: ["g1", "g2"],
+      meals: ["LUNCH", "AFTERNOON", "MEAL_3"],
+    },
+  ];
+  const tx = {
+    school: {
+      findMany: () =>
+        Promise.resolve([
+          { id: schoolId, name: "Trường", supplyRequests: [order()] },
+        ]),
+    },
+    schoolMeal: {
+      findMany: ({ where }: Prisma.SchoolMealFindManyArgs) => {
+        const menuDay = where?.menuDayDishs?.some
+          ?.MenuDay as Prisma.MenuDayWhereInput;
+        assert.deepEqual(menuDay.WeeklyMenu, { schoolId });
+        return Promise.resolve(
+          catalog.filter(({ code }) =>
+            menus.some(
+              (row) =>
+                row.date.getTime() === (menuDay.menuDate as Date).getTime() &&
+                row.meals.includes(code),
+            ),
+          ),
+        );
+      },
+    },
+  };
+  const db = {
+    $transaction: (run: (client: typeof tx) => Promise<unknown>) => run(tx),
+  } as unknown as PrismaClient;
+  const service = createSchoolMealService(
+    undefined,
+    () => Promise.resolve(db),
+    () => new Date("2026-12-08T08:00:00Z"),
+  );
+  const principal = { ...testStaff, permissions: ["meal_allocation.view"] };
+  const overdue = async (date: Date) =>
+    (
+      await service.overdue(
+        { date: date.toISOString().slice(0, 10) },
+        principal,
+      )
+    ).map(({ code }) => code);
+  assert.deepEqual(await overdue(dates[0]), [
+    "LUNCH",
+    "AFTERNOON",
+    "MEAL_3",
+    "MEAL_4",
+  ]);
+  assert.deepEqual(await overdue(dates[1]), ["LUNCH", "AFTERNOON", "MEAL_3"]);
+  assert.deepEqual(await overdue(dates[2]), []);
+});

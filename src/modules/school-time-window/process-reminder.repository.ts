@@ -4,6 +4,8 @@ import type {
   SchoolProcess,
   SupplyRequestStatus,
 } from "../../generated/prisma/client";
+import { ROLES } from "../../constants/roles";
+import { classesWithApprovedMeal } from "../../utils/menu-meals";
 import {
   DELIVERY_RECEIPT_REMINDER_ROLES,
   SCHOOL_PROCESSES,
@@ -119,6 +121,7 @@ export interface ProcessReminderRepository {
     db: ProcessReminderDb,
     schoolId: string,
     roleCodes: readonly string[],
+    meal?: { schoolMealId: string; date: Date },
   ): Promise<ProcessReminderRecipientRow[]>;
   supplierRecipients(
     db: ProcessReminderDb,
@@ -181,6 +184,7 @@ export function createProcessReminderRepository(): ProcessReminderRepository {
               ? new Date(filter.to.getTime() + 2 * 24 * 60 * 60 * 1000)
               : filter.to,
           },
+          approvalStatus: "APPROVED",
         },
       } satisfies Prisma.MenuDayDishWhereInput;
       const windowProcesses: SchoolProcess[] = batch1Attendance
@@ -264,8 +268,8 @@ export function createProcessReminderRepository(): ProcessReminderRepository {
         },
       });
     },
-    /** FR-009: tài khoản `ACTIVE` của trường, có email, thuộc các vai trò nhận. */
-    schoolRoleRecipients(db, schoolId, roleCodes) {
+    /** FR-009: nhắc MEAL cho GVCN đang phụ trách lớp có bữa; vai trò cấp trường nhận theo cấu hình. */
+    schoolRoleRecipients(db, schoolId, roleCodes, meal) {
       if (!roleCodes.length) return Promise.resolve([]);
       return db.user.findMany({
         where: {
@@ -273,6 +277,22 @@ export function createProcessReminderRepository(): ProcessReminderRepository {
           status: "ACTIVE",
           email: { not: null },
           roleCode: { in: [...roleCodes] },
+          ...(meal &&
+            roleCodes.includes(ROLES.HOMEROOM_TEACHER) && {
+              OR: [
+                { roleCode: { not: ROLES.HOMEROOM_TEACHER } },
+                {
+                  homeroomAssignments: {
+                    some: {
+                      endedAt: null,
+                      Class: classesWithApprovedMeal(schoolId, meal.date, {
+                        schoolMealId: meal.schoolMealId,
+                      }),
+                    },
+                  },
+                },
+              ],
+            }),
         },
         select: recipientSelect,
         orderBy: { id: "asc" },

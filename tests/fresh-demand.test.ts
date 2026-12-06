@@ -127,6 +127,89 @@ void test("Thực đơn tách khối cho kết quả giống thực đơn toàn 
   assert.equal(qty(r, "mushroom"), 3.3);
 });
 
+void test("T21-5: cả hai đợt chỉ tính nguyên liệu bữa tùy chọn cho khối có món", () => {
+  const c = { dishId: "dish-c", dishName: "Món c", mealType: "MEAL_3" };
+  const d = { dishId: "dish-d", dishName: "Món d", mealType: "MEAL_4" };
+  const optionalRecipes = recipes();
+  // Có định mức ở cả hai khối, nhưng chỉ khối có món mới phát sinh nhu cầu.
+  for (const gradeId of [G1, G2]) {
+    optionalRecipes.set(`${c.dishId}:${gradeId}`, [
+      line("c", "Nguyên liệu c", 100),
+    ]);
+    optionalRecipes.set(`${d.dishId}:${gradeId}`, [
+      line("d", "Nguyên liệu d", 100),
+    ]);
+  }
+  for (const batchNo of [1, 2] as const) {
+    const input = base({
+      batchNo,
+      schoolMeals: [
+        ...schoolMeals,
+        { code: c.mealType, name: "Bữa c", sortOrder: 3 },
+        { code: d.mealType, name: "Bữa d", sortOrder: 4 },
+      ],
+      recipes: optionalRecipes,
+      savedBatch1: new Map([
+        [G1, 50],
+        [G2, 40],
+      ]),
+      actualByMeal: new Map(
+        [...dishes, c, d].map(({ mealType }) => [
+          mealType,
+          new Map([
+            [G1, 95],
+            [G2, 75],
+          ]),
+        ]),
+      ),
+      menus: [
+        {
+          id: "m1",
+          title: "Khối 1",
+          isSchoolWide: false,
+          gradeIds: [G1],
+          dishes: [...dishes, c],
+        },
+        {
+          id: "m2",
+          title: "Khối 2",
+          isSchoolWide: false,
+          gradeIds: [G2],
+          dishes: [...dishes, d],
+        },
+      ],
+    });
+    const split = computeFreshDemand(input);
+    assert.equal(qty(split, "c"), batchNo === 1 ? 5 : 4.5);
+    assert.equal(qty(split, "d"), batchNo === 1 ? 4 : 3.5);
+    if (batchNo === 2) {
+      assert.deepEqual(
+        split.grades.map((grade) =>
+          grade.meals?.map(({ mealType }) => mealType),
+        ),
+        [
+          ["LUNCH", "AFTERNOON", c.mealType],
+          ["LUNCH", "AFTERNOON", d.mealType],
+        ],
+      );
+    }
+    const wholeSchool = computeFreshDemand({
+      ...input,
+      menus: [
+        {
+          id: "m",
+          title: "Toàn trường",
+          isSchoolWide: true,
+          gradeIds: [],
+          dishes: [...dishes, c],
+        },
+      ],
+    });
+    assert.equal(qty(wholeSchool, "c"), batchNo === 1 ? 9 : 8);
+    assert.equal(qty(wholeSchool, "d"), undefined);
+  }
+});
+
 void test("Đợt 2 trừ theo mốc Đợt 1 đã lưu, không làm tròn", () => {
   const r = computeFreshDemand(
     base({

@@ -8,9 +8,9 @@ const mealSelect = {
   name: true,
   servingStart: true,
   servingEnd: true,
-  cookCutoff: true,
   sortOrder: true,
   isActive: true,
+  isRequired: true,
 } as const satisfies Prisma.SchoolMealSelect;
 
 export type SchoolMealRow = Prisma.SchoolMealGetPayload<{
@@ -49,6 +49,11 @@ function selectWithUsage(schoolId: string, earliestWeekStart: Date) {
         },
       },
       select: { schoolMealId: true },
+      take: 1,
+    },
+    weeklyMenuOptionalMeals: {
+      where: { schoolId, weekStartDate: { gte: earliestWeekStart } },
+      select: { weeklyMenuId: true },
       take: 1,
     },
   } as const satisfies Prisma.SchoolMealSelect;

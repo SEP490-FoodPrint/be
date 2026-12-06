@@ -14,7 +14,7 @@ type BatchTimes = Record<BatchPoint, string | null>;
 type TimelineMeal = {
   name: string;
   isActive: boolean;
-  cookCutoff: Date | null;
+  isRequired: boolean;
   servingStart: Date | null;
 };
 
@@ -41,10 +41,8 @@ export function compareMealServingOrder(left: OrderedMeal, right: OrderedMeal) {
   );
 }
 
-export const MISSING_SERVING_START =
-  "Bữa đang hoạt động phải có giờ bắt đầu phát.";
-export const MISSING_SERVING_END =
-  "Bữa đang hoạt động phải có giờ kết thúc phát.";
+export const MISSING_SERVING_START = "Bữa đang hoạt động phải có giờ bắt đầu.";
+export const MISSING_SERVING_END = "Bữa đang hoạt động phải có giờ kết thúc.";
 
 export function missingServingTimes(
   meal: Pick<TimelineMeal, "isActive" | "servingStart"> & {
@@ -59,10 +57,9 @@ export function missingServingTimes(
   return issues;
 }
 
-export function mealCookPoint(
-  meal: Pick<TimelineMeal, "cookCutoff" | "servingStart">,
-) {
-  return formatMealTime(meal.cookCutoff ?? meal.servingStart);
+/** Mốc so với giờ nhận hàng (TASK-22: chỉ còn giờ bắt đầu của bữa). */
+export function mealCookPoint(meal: Pick<TimelineMeal, "servingStart">) {
+  return formatMealTime(meal.servingStart);
 }
 
 export function batchTimes(
@@ -125,14 +122,14 @@ export function earlyCookPointMessage(
   context: "currentMeal" | "otherMeal" | "windows",
 ) {
   const detail = `${cookPoint} sớm hơn giờ nhận hàng đợt 1 (${receiptTime}).`;
-  if (context === "currentMeal") return `Mốc nấu ${detail}`;
+  if (context === "currentMeal") return `Giờ bắt đầu ${detail}`;
   if (context === "otherMeal")
-    return `Cần sửa trước: bữa "${meal.name}" có mốc nấu ${detail}`;
-  return `Bữa "${meal.name}" có mốc nấu ${detail}`;
+    return `Cần sửa trước: bữa "${meal.name}" có giờ bắt đầu ${detail}`;
+  return `Bữa "${meal.name}" có giờ bắt đầu ${detail}`;
 }
 
 export function missingSecondBatchMealMessage(time: string) {
-  return `Cần ít nhất một bữa đang hoạt động có mốc nấu từ ${time} (giờ nhận hàng đợt 2) trở đi.`;
+  return `Cần ít nhất một bữa bắt buộc đang hoạt động có giờ bắt đầu từ ${time} (giờ nhận hàng đợt 2) trở đi.`;
 }
 
 /** Đầu vào chỉ gồm các bữa chưa xóa. */
@@ -153,7 +150,8 @@ export function timelineViolations<Meal extends TimelineMeal>(
         cookPoint,
         receiptTime: dr1,
       });
-    if (dr2 !== null && cookPoint >= dr2) hasSecondBatchMeal = true;
+    if (meal.isRequired && dr2 !== null && cookPoint >= dr2)
+      hasSecondBatchMeal = true;
   }
   if (dr2 !== null && !hasSecondBatchMeal)
     violations.push({

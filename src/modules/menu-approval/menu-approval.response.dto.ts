@@ -20,6 +20,7 @@ export interface MenuApprovalDayResponseDTO {
 
 export interface MenuApprovalDetailResponseDTO {
   id: string;
+  optionalMealIds: string[];
   title: string | null;
   isSchoolWide: boolean;
   grades: { id: string; name: string }[];

@@ -4,7 +4,7 @@
 
 ## Dữ liệu
 
-- Migration `20261226000100_batch1_meal_attendance`: thêm giá trị enum `school_process.BATCH1_MEAL_ATTENDANCE` (migration riêng, không transaction).
+- Migration `20261228000100_batch1_meal_attendance`: thêm giá trị enum `school_process.BATCH1_MEAL_ATTENDANCE` (migration riêng, không transaction).
 
 ## Module `school-time-window`
 

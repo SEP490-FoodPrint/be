@@ -6,9 +6,9 @@ export interface SchoolMealResponseDTO {
   name: string;
   servingStart: string | null;
   servingEnd: string | null;
-  cookCutoff: string | null;
   sortOrder: number;
   isActive: boolean;
+  isRequired: boolean;
   isDefault: boolean;
   inUse: boolean;
 }

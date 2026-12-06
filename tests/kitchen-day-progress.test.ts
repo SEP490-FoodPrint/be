@@ -13,14 +13,14 @@ const batch = (status: string, sampled = false) => ({
   retainedFoodSamples: sampled ? [{ id: "s" }] : [],
 });
 const dish = (
-  mealType: "LUNCH" | "AFTERNOON",
+  mealType: string,
   name: string,
   batches: ReturnType<typeof batch>[],
 ) => ({
   mealType,
   dishId: name,
   Dish: { name },
-  schoolMeal: { code: mealType } as { code: string },
+  schoolMeal: { code: mealType },
   cookingBatchMenuDishes: batches.map((CookingBatchDish) => ({
     CookingBatchDish,
   })),
@@ -139,5 +139,45 @@ void test("TC19-21 | tiến độ bếp xếp theo cấu hình, kể cả bữa 
   assert.deepEqual(
     result.menus[0].meals.map(({ mealType }) => mealType),
     ["LUNCH", "AFTERNOON", "MEAL_3"],
+  );
+});
+
+void test("T21-5: tiến độ bếp chỉ có việc ở các bữa thực đơn đã chọn", () => {
+  const grades = [
+    { id: "g1", name: "Khối 1" },
+    { id: "g2", name: "Khối 2" },
+  ];
+  const a = "LUNCH",
+    b = "AFTERNOON",
+    c = "MEAL_3",
+    d = "MEAL_4";
+  const catalog = [
+    ...schoolMeals,
+    { code: c, sortOrder: 3 },
+    { code: d, sortOrder: 4 },
+  ];
+  const dishes = (extra: string) =>
+    [a, b, extra].map((code) => dish(code, code, []));
+  const project = (rows: KitchenDayProgressRow[]) =>
+    summarizeDayProgress(rows, "2026-11-23", catalog).menus;
+  const split = project([
+    menu("m1", [grades[0]], dishes(c)),
+    menu("m2", [grades[1]], dishes(d)),
+  ]);
+  assert.deepEqual(
+    split.map((row) => row.meals.map((meal) => meal.mealType)),
+    [
+      [a, b, c],
+      [a, b, d],
+    ],
+  );
+  assert.ok(
+    split.every((row) => row.meals.every((meal) => meal.notStarted === 1)),
+  );
+  const [wholeSchool] = project([menu("m", [], dishes(c))]);
+  assert.equal(wholeSchool.isSchoolWide, true);
+  assert.deepEqual(
+    wholeSchool.meals.map((meal) => meal.mealType),
+    [a, b, c],
   );
 });
