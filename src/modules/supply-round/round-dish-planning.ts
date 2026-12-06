@@ -12,6 +12,7 @@ import { HttpError } from "../../utils/http-error";
 import { convertQuantity } from "../../utils/quantity-conversion";
 import { directUseWasteRate, grossFromNet } from "../../utils/waste-rate";
 import { kitchenRepository } from "../kitchen/kitchen.repository";
+import { loadFullBatch1Meals } from "../supply-order/batch1-full-meals";
 import {
   assertNotSealed,
   isCookingBatchSealed,
@@ -113,6 +114,11 @@ interface DemandContext {
   /** Ngày không đồ tươi (V34): một đợt duy nhất theo sĩ số thực tế của từng bữa. */
   actualOnly?: boolean;
   /**
+   * Bữa giữa Đợt 1 và Đợt 2 kèm suất đã chốt theo khối (specs/batch1-meal-full-order):
+   * Đợt 1 lập mẻ đủ suất này, Đợt 2 không lập.
+   */
+  fullMeals?: FullMeals;
+  /**
    * Trọng số chia lô (V27) theo nguyên liệu → người dùng (món × bữa): suất × định lượng sống.
    * Đợt 2 cộng thêm phần còn thiếu thực tế sau Đợt 1 (bù làm tròn + bù mẫu đã cắt) của từng người dùng.
    */
@@ -141,6 +147,28 @@ export function round1Deficit(
   return Decimal.max(0, need.sub(received));
 }
 
+type FullMeals = {
+  codes: ReadonlySet<string>;
+  actualByMeal: Map<string, Map<string, number>> | null;
+};
+
+/** Bữa đặt đủ ở Đợt 1 và suất đã chốt (điểm danh bữa này đóng từ hôm trước). */
+async function fullMealsContext(
+  tx: Tx,
+  schoolId: string,
+  deliveryDate: Date,
+  actualByMeal: Map<string, Map<string, number>> | null,
+): Promise<FullMeals | undefined> {
+  const codes = await loadFullBatch1Meals(tx, schoolId);
+  if (!codes.size) return undefined;
+  return {
+    codes,
+    actualByMeal:
+      actualByMeal ??
+      (await repository.actualMealGradePortions(tx, schoolId, deliveryDate)),
+  };
+}
+
 type PlanMenu = NonNullable<
   Awaited<ReturnType<typeof kitchenRepository.findPlanMeal>>
 >;
@@ -148,7 +176,10 @@ type PlanMenu = NonNullable<
 function mealPortions(
   batchNo: number,
   menu: PlanMenu,
-  context: Pick<DemandContext, "gradePortions" | "actualByMeal" | "actualOnly">,
+  context: Pick<
+    DemandContext,
+    "gradePortions" | "actualByMeal" | "actualOnly" | "fullMeals"
+  >,
   mealType: RoundMeal["mealType"],
 ) {
   const gradeIds = new Set(
@@ -156,6 +187,16 @@ function mealPortions(
   );
   const covers = (gradeId: string) =>
     Boolean(menu.WeeklyMenu?.isSchoolWide || gradeIds.has(gradeId));
+  if (!context.actualOnly && context.fullMeals?.codes.has(mealType)) {
+    if (batchNo === 2) return 0;
+    const full = context.fullMeals.actualByMeal?.get(mealType);
+    // Lớp chưa chốt đã được hệ thống chốt đủ sĩ số khi quá hạn; thiếu số thì lấy mốc Đợt 1.
+    if (full)
+      return [...full].reduce(
+        (sum, [gradeId, portions]) => (covers(gradeId) ? sum + portions : sum),
+        0,
+      );
+  }
   const actual = context.actualByMeal?.get(mealType) ?? null;
   if (context.actualOnly)
     return [...(actual ?? new Map<string, number>())].reduce(
@@ -215,7 +256,14 @@ async function demandContext(
   const gradePortions = useActual
     ? []
     : await repository.gradePortions(tx, round);
-  const context = { gradePortions, actualByMeal, actualOnly: useActual };
+  const context = {
+    gradePortions,
+    actualByMeal,
+    actualOnly: useActual,
+    fullMeals: useActual
+      ? undefined
+      : await fullMealsContext(tx, schoolId, round.deliveryDate, actualByMeal),
+  };
   const occurrences = await repository.occurrences(tx, round);
   const round1 =
     round.batchNo === 2
@@ -257,7 +305,7 @@ async function demandContext(
       ? mealPortions(
           1,
           menu,
-          { gradePortions, actualByMeal: null },
+          { gradePortions, actualByMeal: null, fullMeals: context.fullMeals },
           meal.mealType,
         )
       : 0;
@@ -805,12 +853,19 @@ export async function round2MenuPortions(
 ): Promise<Map<string, number>> {
   const weights = new Map<string, number>();
   if (!meals.length) return weights;
+  const actualByMeal = await repository.actualMealGradePortions(
+    tx,
+    round2.schoolId,
+    round2.deliveryDate,
+  );
   const context = {
     gradePortions: await repository.gradePortions(tx, round2),
-    actualByMeal: await repository.actualMealGradePortions(
+    actualByMeal,
+    fullMeals: await fullMealsContext(
       tx,
       round2.schoolId,
       round2.deliveryDate,
+      actualByMeal,
     ),
   };
   for (const meal of meals) {
@@ -1104,7 +1159,11 @@ export async function planRoundDish(
 
   const round1Context =
     round.batchNo === 2
-      ? { gradePortions: context.gradePortions, actualByMeal: null }
+      ? {
+          gradePortions: context.gradePortions,
+          actualByMeal: null,
+          fullMeals: context.fullMeals,
+        }
       : null;
   for (const plan of plans) {
     const key = plan.key;
