@@ -171,9 +171,26 @@ export function createProcessReminderRepository(): ProcessReminderRepository {
         endDate: { gte: filter.from },
       } satisfies Prisma.SchoolAcademicYearWhereInput;
       const mealEnabled = processes.includes("MEAL");
+      // Điểm danh bữa sáng hôm sau: cần mốc tạo yêu cầu Đợt 1, hai mốc nhận hàng và thực đơn tới hai ngày sau.
+      const batch1Attendance = processes.includes("BATCH1_MEAL_ATTENDANCE");
       const menuDishesInRange = {
-        MenuDay: { menuDate: { gte: filter.from, lte: filter.to } },
+        MenuDay: {
+          menuDate: {
+            gte: filter.from,
+            lte: batch1Attendance
+              ? new Date(filter.to.getTime() + 2 * 24 * 60 * 60 * 1000)
+              : filter.to,
+          },
+        },
       } satisfies Prisma.MenuDayDishWhereInput;
+      const windowProcesses: SchoolProcess[] = batch1Attendance
+        ? [
+            ...processes,
+            "SUPPLY_REQUEST_BATCH_1",
+            "DELIVERY_RECEIPT_BATCH_1",
+            "DELIVERY_RECEIPT_BATCH_2",
+          ]
+        : processes;
       const mealInRange = {
         isActive: true,
         deletedAt: null,
@@ -182,6 +199,15 @@ export function createProcessReminderRepository(): ProcessReminderRepository {
       } satisfies Prisma.SchoolMealWhereInput;
       const hasMilestone: Prisma.SchoolWhereInput[] = [
         { processWindows: { some: { process: { in: processes } } } },
+        ...(batch1Attendance
+          ? [
+              {
+                processWindows: {
+                  some: { process: "SUPPLY_REQUEST_BATCH_1" as const },
+                },
+              },
+            ]
+          : []),
         ...(mealEnabled ? [{ schoolMeals: { some: mealInRange } }] : []),
       ];
       return db.school.findMany({
@@ -195,7 +221,10 @@ export function createProcessReminderRepository(): ProcessReminderRepository {
           name: true,
           batch1OrderMode: true,
           schoolMeals: {
-            where: mealEnabled ? mealInRange : { id: { in: [] } },
+            where:
+              mealEnabled || batch1Attendance
+                ? mealInRange
+                : { id: { in: [] } },
             select: {
               id: true,
               name: true,
@@ -208,7 +237,7 @@ export function createProcessReminderRepository(): ProcessReminderRepository {
             },
           },
           processWindows: {
-            where: { process: { in: processes } },
+            where: { process: { in: windowProcesses } },
             select: { process: true, dayOfWeek: true, timeOfDay: true },
           },
           academicYears: {

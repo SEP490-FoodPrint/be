@@ -19,6 +19,9 @@ export function createMealAttendanceController(
   service: MealAttendanceService = mealAttendanceService,
 ) {
   return {
+    getMySchedule: asyncHandler(async (req, res) => {
+      sendSuccess(res, await service.getMySchedule(requirePrincipal(req)));
+    }),
     getMyClass: asyncHandler(async (req, res) => {
       sendSuccess(
         res,

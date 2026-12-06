@@ -7,6 +7,10 @@ import {
 } from "../src/modules/meal-attendance/meal-attendance.validation";
 import { summarizeAttendance } from "../src/utils/meal-attendance-day";
 import {
+  batch1AttendanceDeadline,
+  isBatch1Meal,
+} from "../src/modules/school-time-window/batch1-meal";
+import {
   clock,
   database,
   DATE,
@@ -178,4 +182,101 @@ void test("TC19-25: điểm danh xếp bữa theo thứ tự của trường và
     assert.equal(summary.actualByMeal.get("MEAL_3")?.get(G1), 20);
     assert.equal(summary.actualByMeal.get("LUNCH")?.get(G1), 28);
   }
+});
+
+// ---------------------------------------------------------------------------
+// specs/batch1-meal-attendance: bữa giữa Đợt 1 và Đợt 2 điểm danh từ hôm trước
+// ---------------------------------------------------------------------------
+const time = (hhmm: string) => new Date(`1970-01-01T${hhmm}:00.000Z`);
+const batch1Calendar = {
+  mealType: "MEAL_3" as const,
+  thirdMealServingStart: time("07:00"),
+  windows: [
+    { process: "DELIVERY_RECEIPT_BATCH_1", timeOfDay: time("06:00") },
+    { process: "DELIVERY_RECEIPT_BATCH_2", timeOfDay: time("09:00") },
+    { process: "SUPPLY_REQUEST_BATCH_1", timeOfDay: time("14:00") },
+  ],
+};
+const THURSDAY = new Date("2026-11-05T00:00:00.000Z");
+
+void test("bữa giữa Đợt 1 và Đợt 2: hạn là mốc tạo yêu cầu Đợt 1 hôm trước trừ 60 phút; Thứ Hai hạn Chủ nhật", () => {
+  assert.equal(
+    isBatch1Meal(time("07:00"), {
+      deliveryReceiptBatch1: time("06:00"),
+      deliveryReceiptBatch2: time("09:00"),
+    }),
+    true,
+  );
+  assert.equal(
+    isBatch1Meal(time("11:00"), {
+      deliveryReceiptBatch1: time("06:00"),
+      deliveryReceiptBatch2: time("09:00"),
+    }),
+    false,
+  );
+  assert.equal(
+    isBatch1Meal(time("07:00"), {
+      deliveryReceiptBatch1: time("06:00"),
+      deliveryReceiptBatch2: null,
+    }),
+    false,
+  );
+  // Ăn Thứ Năm 05/11, mốc 14:00 -> hạn 13:00 Thứ Tư 04/11 (06:00Z).
+  assert.equal(
+    batch1AttendanceDeadline(THURSDAY, time("14:00")).toISOString(),
+    "2026-11-04T06:00:00.000Z",
+  );
+  // Ăn Thứ Hai 09/11 -> hạn 13:00 Chủ nhật 08/11.
+  assert.equal(
+    batch1AttendanceDeadline(
+      new Date("2026-11-09T00:00:00.000Z"),
+      time("14:00"),
+    ).toISOString(),
+    "2026-11-08T06:00:00.000Z",
+  );
+});
+
+void test("bữa giữa Đợt 1 và Đợt 2: GVCN khai cho ngày học kế tiếp trước hạn, không khai trong ngày, quá hạn bị chặn", async () => {
+  const { db, writes } = database("NONE", batch1Calendar);
+  const service = createMealAttendanceService(
+    undefined,
+    () => Promise.resolve(db),
+    undefined,
+    clock,
+  );
+  await service.saveDraft(
+    draftInput({ date: THURSDAY, mealType: "MEAL_3" }),
+    teacher,
+  );
+  assert.equal(writes[0].operation, "upsert");
+
+  await assert.rejects(
+    service.saveDraft(draftInput({ mealType: "MEAL_3" }), teacher),
+    { statusCode: 422, message: /điểm danh từ hôm trước.*05\/11\/2026/ },
+  );
+
+  // 14:00 Thứ Tư (07:00Z) đã quá hạn 13:00.
+  const late = database("NONE", batch1Calendar);
+  const lateService = createMealAttendanceService(
+    undefined,
+    () => Promise.resolve(late.db),
+    undefined,
+    () => new Date("2026-11-04T07:00:00.000Z"),
+  );
+  await assert.rejects(
+    lateService.saveDraft(
+      draftInput({ date: THURSDAY, mealType: "MEAL_3" }),
+      teacher,
+    ),
+    {
+      statusCode: 422,
+      message: /quá hạn điểm danh Bữa sáng \(13:00 04\/11\/2026\)/,
+    },
+  );
+
+  const schedule = await service.getMySchedule(teacher);
+  const breakfast = schedule.meals.find((meal) => meal.mealType === "MEAL_3");
+  assert.equal(breakfast?.nextDay, true);
+  assert.equal(breakfast?.date, "2026-11-05");
+  assert.equal(breakfast?.deadline, "2026-11-04T06:00:00.000Z");
 });

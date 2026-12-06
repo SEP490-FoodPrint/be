@@ -46,6 +46,7 @@ const identity = {
 // 04/11/2026 (thứ Tư) lúc 08:00 giờ Việt Nam.
 const NOW = new Date("2026-11-04T01:00:00.000Z");
 export const clock = () => NOW;
+const time = (hhmm: string) => new Date(`1970-01-01T${hhmm}:00.000Z`);
 
 export interface CalendarFixture {
   holidays?: unknown[];
@@ -53,6 +54,10 @@ export interface CalendarFixture {
   hasMenu?: boolean;
   missingSchoolMeal?: boolean;
   mealType?: "LUNCH" | "MEAL_3";
+  /** Mốc của trường (specs/batch1-meal-attendance); mặc định chưa cấu hình. */
+  windows?: { process: string; timeOfDay: Date }[];
+  /** Giờ bắt đầu phát của MEAL_3. */
+  thirdMealServingStart?: Date;
 }
 
 export function database(
@@ -95,6 +100,15 @@ export function database(
     $queryRaw: () => Promise.resolve([]),
     school: { findUnique: () => Promise.resolve({ status: "ACTIVE" }) },
     schoolMeal: {
+      findMany: () =>
+        Promise.resolve([
+          { code: "LUNCH", name: "Bữa trưa", servingStart: time("11:00") },
+          {
+            code: "MEAL_3",
+            name: "Bữa sáng",
+            servingStart: calendar.thirdMealServingStart ?? null,
+          },
+        ]),
       findUnique: ({
         where,
       }: {
@@ -104,10 +118,18 @@ export function database(
         if (calendar.missingSchoolMeal) return Promise.resolve(null);
         return Promise.resolve(
           where.schoolId_code.code === "MEAL_3"
-            ? { id: THIRD_MEAL_ID, name: "Bữa sáng" }
-            : { id: LUNCH_ID, name: "Bữa trưa" },
+            ? {
+                id: THIRD_MEAL_ID,
+                name: "Bữa sáng",
+                servingStart: calendar.thirdMealServingStart ?? null,
+              }
+            : { id: LUNCH_ID, name: "Bữa trưa", servingStart: null },
         );
       },
+    },
+    // Trường chưa cấu hình mốc nhận hàng: mọi bữa là bữa thường (specs/batch1-meal-attendance).
+    schoolProcessWindow: {
+      findMany: () => Promise.resolve(calendar.windows ?? []),
     },
     user: { findUnique: () => Promise.resolve(identity) },
     schoolAcademicYear: {
@@ -159,6 +181,7 @@ export function database(
     },
   };
   const db = {
+    ...tx,
     $transaction: (operation: (client: typeof tx) => Promise<unknown>) =>
       operation(tx),
   } as unknown as PrismaClient;

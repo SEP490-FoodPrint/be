@@ -3,6 +3,7 @@
 import { createHash } from "node:crypto";
 import type { Prisma, SchoolProcess } from "../../generated/prisma/client";
 import type { LetterEmail } from "../../utils/branded-email";
+import { BATCH1_ATTENDANCE_LEAD_MINUTES, isBatch1Meal } from "./batch1-meal";
 import {
   formatDateDMY,
   getDayOfWeekName,
@@ -41,6 +42,8 @@ export interface ProcessMilestone {
   dayOfWeek: number | null;
   minuteOfDay: number;
   meal?: { id: string; name: string; menuDates: ReadonlySet<number> };
+  /** Điểm danh bữa sáng hôm sau: ngày ăn = ngày của mốc + số ngày này. */
+  mealDateOffsetDays?: number;
 }
 
 export interface ReminderAcademicYear {
@@ -91,6 +94,8 @@ export interface DueProcessReminder {
   minuteOfDay: number;
   /** Trường tự động theo tuần: mốc "Tạo yêu cầu nhập hàng đợt 1" nhắc tạo yêu cầu của tuần này (FR-009). */
   weeklyRequestWeekStart?: Date;
+  /** Điểm danh bữa sáng hôm sau: ngày ăn của bữa cần điểm danh (specs/batch1-meal-attendance). */
+  attendanceMealDate?: Date;
 }
 
 /** Thứ Hai của tuần sau tuần chứa `date` (tuần cần tạo yêu cầu Đợt 1 theo tuần). */
@@ -244,6 +249,45 @@ export function schoolMilestones(school: ReminderSchool): ProcessMilestone[] {
       minuteOfDay: timeOfDayMinutes(window.timeOfDay),
     });
   }
+  // Bữa giữa Đợt 1 và Đợt 2: mốc = "Tạo yêu cầu nhập hàng đợt 1" của hôm trước ngày ăn − 60 phút.
+  const windowTime = (process: SchoolProcess) =>
+    school.processWindows.find((window) => window.process === process)
+      ?.timeOfDay ?? null;
+  const supplyRequest = windowTime("SUPPLY_REQUEST_BATCH_1");
+  const receipts = {
+    deliveryReceiptBatch1: windowTime("DELIVERY_RECEIPT_BATCH_1"),
+    deliveryReceiptBatch2: windowTime("DELIVERY_RECEIPT_BATCH_2"),
+  };
+  if (supplyRequest)
+    for (const meal of school.schoolMeals) {
+      if (
+        !meal.menuDayDishs.length ||
+        !isBatch1Meal(meal.servingStart, receipts)
+      )
+        continue;
+      let minute =
+        timeOfDayMinutes(supplyRequest) - BATCH1_ATTENDANCE_LEAD_MINUTES;
+      let offset = 1;
+      if (minute < 0) {
+        minute += 24 * 60;
+        offset = 2;
+      }
+      milestones.push({
+        process: "BATCH1_MEAL_ATTENDANCE",
+        dayOfWeek: null,
+        minuteOfDay: minute,
+        mealDateOffsetDays: offset,
+        meal: {
+          id: meal.id,
+          name: meal.name,
+          menuDates: new Set(
+            meal.menuDayDishs.map(({ MenuDay }) =>
+              addDays(MenuDay.menuDate, -offset).getTime(),
+            ),
+          ),
+        },
+      });
+    }
   for (const meal of school.schoolMeals) {
     if (!meal.servingStart || !meal.menuDayDishs.length) continue;
     milestones.push({
@@ -281,7 +325,13 @@ export function dueProcessReminders(
         !occurrenceDate ||
         (milestone.meal &&
           !milestone.meal.menuDates.has(occurrenceDate.getTime())) ||
-        !isReminderDay(milestone.process, occurrenceDate, school.academicYears)
+        // Điểm danh bữa sáng hôm sau: mốc có thể rơi vào Chủ nhật; đã lọc theo thực đơn của ngày ăn.
+        (milestone.mealDateOffsetDays === undefined &&
+          !isReminderDay(
+            milestone.process,
+            occurrenceDate,
+            school.academicYears,
+          ))
       )
         continue;
       due.push({
@@ -293,6 +343,14 @@ export function dueProcessReminders(
         minutesBefore: rule.minutesBefore,
         occurrenceDate,
         minuteOfDay: milestone.minuteOfDay,
+        ...(milestone.mealDateOffsetDays !== undefined
+          ? {
+              attendanceMealDate: addDays(
+                occurrenceDate,
+                milestone.mealDateOffsetDays,
+              ),
+            }
+          : {}),
       });
     }
   }
@@ -450,6 +508,36 @@ export function buildProcessReminderEmail(
   const day = `${getDayOfWeekName(reminder.occurrenceDate)} ${date}`;
   const lead = formatLeadTime(reminder.minutesBefore);
   const greeting = `Kính gửi ${fullName},`;
+
+  if (reminder.attendanceMealDate) {
+    const mealDay = `${getDayOfWeekName(reminder.attendanceMealDate)} ${formatDateDMY(reminder.attendanceMealDate)}`;
+    const meal = reminder.schoolMealName ?? "bữa sáng";
+    const subject = truncateSubject(
+      `[FoodPrint] Nhắc điểm danh ${meal} ${mealDay}: hạn ${time} ${day}`,
+    );
+    return {
+      subject,
+      letter: {
+        title: subject,
+        preheader: `Điểm danh ${meal} ${mealDay} trước ${time} ${day}.`,
+        greeting,
+        intro: [
+          `Vui lòng điểm danh ${meal} ${mealDay} của lớp trước ${time} ${day}. Quá hạn, hệ thống tự lấy đủ sĩ số bán trú để đặt hàng Đợt 1.`,
+          `Đây là lời nhắc trước hạn ${lead}.`,
+        ],
+        fields: [
+          {
+            label: "Quy trình",
+            value: SCHOOL_PROCESS_LABELS[reminder.process],
+          },
+          { label: "Trường", value: reminder.schoolName },
+          { label: "Bữa", value: `${meal}, ${mealDay}` },
+          { label: "Hạn điểm danh", value: `${time}, ${day}` },
+        ],
+        outro: [AUTO_NOTE],
+      },
+    };
+  }
 
   if (reminder.weeklyRequestWeekStart) {
     const monday = reminder.weeklyRequestWeekStart;
