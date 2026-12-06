@@ -106,11 +106,19 @@ export type ProofChain = {
     blockNumber: number;
     contractAddress: string;
   }>;
-  /** State of an earlier transaction; a reverted one counts as missing. */
-  lookup(
-    txHash: string,
-  ): Promise<
-    | { state: "mined"; blockNumber: number }
+  /**
+   * State of an earlier transaction; a reverted one counts as missing. A mined transaction
+   * also reports whether it was sent to this contract and, when a `HashConfirmed` log decodes,
+   * the recordId/dataHash it actually confirmed — a swapped transaction hash must not pass
+   * just because it happens to be mined in the expected block (specs/blockchain-tx-verification).
+   */
+  lookup(txHash: string): Promise<
+    | {
+        state: "mined";
+        blockNumber: number;
+        toContract: boolean;
+        event: { recordId: string; dataHash: string } | null;
+      }
     | { state: "pending" }
     | { state: "missing" }
   >;
@@ -178,13 +186,38 @@ const defaultChain: ProofChain = {
     const provider = createBlockchainProvider();
     try {
       const receipt = await provider.getTransactionReceipt(txHash);
-      if (receipt)
-        return receipt.status === 1
-          ? { state: "mined", blockNumber: receipt.blockNumber }
+      if (!receipt)
+        return (await provider.getTransaction(txHash))
+          ? { state: "pending" }
           : { state: "missing" };
-      return (await provider.getTransaction(txHash))
-        ? { state: "pending" }
-        : { state: "missing" };
+      if (receipt.status !== 1) return { state: "missing" };
+      const { contract, deployment } = await getContractInstance(
+        provider,
+        false,
+      );
+      const toContract = same(receipt.to, deployment.address);
+      let event: { recordId: string; dataHash: string } | null = null;
+      for (const log of receipt.logs) {
+        let parsed: ReturnType<typeof contract.interface.parseLog>;
+        try {
+          parsed = contract.interface.parseLog(log);
+        } catch {
+          continue;
+        }
+        if (parsed?.name === "HashConfirmed") {
+          event = {
+            recordId: String(parsed.args.recordId),
+            dataHash: String(parsed.args.dataHash),
+          };
+          break;
+        }
+      }
+      return {
+        state: "mined",
+        blockNumber: receipt.blockNumber,
+        toContract,
+        event,
+      };
     } finally {
       provider.destroy();
     }
@@ -704,17 +737,33 @@ export function createBlockchainProofService(
           const sameBlock =
             row.blockNumber === null ||
             BigInt(sent.blockNumber) === row.blockNumber;
-          transactionCheck = sameBlock
+          const recordId = proofRecordId(row.id);
+          transactionCheck = !sameBlock
             ? {
-                key: "transaction",
-                status: "PASS",
-                message: `Giao dịch đã được xác nhận ở block ${sent.blockNumber}.`,
-              }
-            : {
                 key: "transaction",
                 status: "FAIL",
                 message: "Giao dịch nằm ở block khác với block đã lưu.",
-              };
+              }
+            : !sent.toContract
+              ? {
+                  key: "transaction",
+                  status: "FAIL",
+                  message: "Giao dịch không gửi tới hợp đồng FoodPrint.",
+                }
+              : !sent.event ||
+                  !same(sent.event.recordId, recordId) ||
+                  !same(sent.event.dataHash, row.dataHash)
+                ? {
+                    key: "transaction",
+                    status: "FAIL",
+                    message:
+                      "Giao dịch không xác nhận đúng mã băm của bằng chứng này.",
+                  }
+                : {
+                    key: "transaction",
+                    status: "PASS",
+                    message: `Giao dịch đã được xác nhận ở block ${sent.blockNumber}, đúng bằng chứng này.`,
+                  };
         } else
           transactionCheck = {
             key: "transaction",
@@ -1607,13 +1656,17 @@ export function createBlockchainProofService(
       date: subjects.date,
       meal: subjects.meal,
       steps: subjects.steps,
-      intact: nodes.every(
-        (node) =>
-          node.links.every((link) => link.status !== "MISMATCH") &&
-          (!options.verify ||
-            node.transactionStatus !== "CONFIRMED" ||
-            node.verificationStatus === "VERIFIED"),
-      ),
+      // A chain with no proof at all must not read as "intact": `nodes.every` on an empty
+      // list is vacuously true, which let a fully deleted chain still report VERIFIED (BC-01 R2).
+      intact:
+        nodes.length > 0 &&
+        nodes.every(
+          (node) =>
+            node.links.every((link) => link.status !== "MISMATCH") &&
+            (!options.verify ||
+              node.transactionStatus !== "CONFIRMED" ||
+              node.verificationStatus === "VERIFIED"),
+        ),
       nodes,
     };
   }

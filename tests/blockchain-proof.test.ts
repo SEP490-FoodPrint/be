@@ -273,10 +273,15 @@ function proofHarness(
   } = {},
 ) {
   const versions: Stored[] = [];
-  const txStates = new Map<
-    string,
-    { state: "mined"; blockNumber: number } | { state: "pending" }
-  >();
+  type TxState =
+    | {
+        state: "mined";
+        blockNumber: number;
+        toContract: boolean;
+        event: { recordId: string; dataHash: string } | null;
+      }
+    | { state: "pending" };
+  const txStates = new Map<string, TxState>();
   const anchored: string[] = [];
   const onChain = options.onChain ?? new Map<string, string>();
   const deliveryRow = {
@@ -636,7 +641,12 @@ function proofHarness(
         throw new Error("wait for transaction timeout");
       }
       onChain.set(recordId, dataHash);
-      txStates.set(txHash, { state: "mined", blockNumber: 7 });
+      txStates.set(txHash, {
+        state: "mined",
+        blockNumber: 7,
+        toContract: true,
+        event: { recordId, dataHash },
+      });
       return { txHash, blockNumber: 7, contractAddress: "0xRegistry" };
     },
     lookup: (txHash) =>
@@ -794,7 +804,15 @@ void test("a receipt timeout keeps the sent tx hash and is reconciled without re
 
   // Mined later: the retry confirms with the original tx and block.
   h.onChain.set(proofRecordId(ref.id), h.versions[0].dataHash);
-  h.txStates.set(sent, { state: "mined", blockNumber: 9 });
+  h.txStates.set(sent, {
+    state: "mined",
+    blockNumber: 9,
+    toContract: true,
+    event: {
+      recordId: proofRecordId(ref.id),
+      dataHash: h.versions[0].dataHash,
+    },
+  });
   const confirmed = await h.service.anchorVersion(ref);
   assert.equal(h.anchored.length, 1);
   assert.equal(confirmed?.transactionStatus, "CONFIRMED");
@@ -1846,6 +1864,51 @@ void test("chain API lists a meal's proofs in scope and flags a broken link", as
   );
 });
 
+void test("a chain with no proof at all is not reported as intact", async () => {
+  // R2/R11 (BC-01): `nodes.every(...)` on an empty list is vacuously true, which used to
+  // make a fully deleted or never-anchored chain report `intact: true`.
+  const subjects = {
+    schoolId: C,
+    date: "2026-11-15",
+    cookingBatchIds: [],
+    sampleIds: [],
+    deliveryIds: [],
+    lotDeliveries: new Map(),
+    meal: {
+      gradeId: A,
+      gradeName: "Khối 3",
+      mealType: "LUNCH",
+      mealName: null,
+      portions: 30,
+      status: "DISTRIBUTED",
+      distributedAt: null,
+      classes: [],
+    },
+    steps: {
+      deliveries: [],
+      cookingBatches: [],
+      retainedSamples: [],
+      distribution: { recordId: `${C}:2026-11-15`, date: "2026-11-15" },
+    },
+  };
+  const service = createBlockchainProofService({
+    connect: () => Promise.resolve({} as never),
+    repository: {
+      chainSubjects: (_db: unknown, id: string) =>
+        Promise.resolve(id === A ? subjects : null),
+      listChain: () => Promise.resolve([]),
+    } as never,
+    enabled: () => false,
+  });
+  const chain = await service.chain(
+    { mealAllocationId: A },
+    { verify: false },
+    verifier,
+  );
+  assert.deepEqual(chain.nodes, []);
+  assert.equal(chain.intact, false);
+});
+
 void test("grade meals keep a school to its own grades", async () => {
   const queries: unknown[] = [];
   const service = createBlockchainProofService({
@@ -2052,13 +2115,58 @@ void test("lookup reports each failing layer as a mismatch", async () => {
   );
 
   const moved = await build();
-  moved.h.txStates.set(moved.sent, { state: "mined", blockNumber: 99 });
+  moved.h.txStates.set(moved.sent, {
+    state: "mined",
+    blockNumber: 99,
+    toContract: true,
+    event: {
+      recordId: proofRecordId(moved.ref.id),
+      dataHash: moved.h.versions[0].dataHash,
+    },
+  });
   const blockResult = await moved.h.service.lookup(
     { hash: moved.sent },
     verifier,
   );
   assert.equal(blockResult.verdict, "MISMATCH");
   assert.deepEqual(failing(blockResult), ["transaction"]);
+
+  // R4 (BC-01): a transaction mined in the right block but confirming a different
+  // record/hash — e.g. the transaction_hash column was swapped to point elsewhere — must
+  // not pass just because the block number still matches what was stored.
+  const retargeted = await build();
+  retargeted.h.txStates.set(retargeted.sent, {
+    state: "mined",
+    blockNumber: 7,
+    toContract: true,
+    event: {
+      recordId: proofRecordId(retargeted.ref.id),
+      dataHash: hashOf("z"),
+    },
+  });
+  const retargetedResult = await retargeted.h.service.lookup(
+    { hash: retargeted.sent },
+    verifier,
+  );
+  assert.equal(retargetedResult.verdict, "MISMATCH");
+  assert.deepEqual(failing(retargetedResult), ["transaction"]);
+
+  const wrongContract = await build();
+  wrongContract.h.txStates.set(wrongContract.sent, {
+    state: "mined",
+    blockNumber: 7,
+    toContract: false,
+    event: {
+      recordId: proofRecordId(wrongContract.ref.id),
+      dataHash: wrongContract.h.versions[0].dataHash,
+    },
+  });
+  const wrongContractResult = await wrongContract.h.service.lookup(
+    { hash: wrongContract.sent },
+    verifier,
+  );
+  assert.equal(wrongContractResult.verdict, "MISMATCH");
+  assert.deepEqual(failing(wrongContractResult), ["transaction"]);
 
   const gone = await build();
   gone.h.txStates.delete(gone.sent);
@@ -2086,7 +2194,15 @@ void test("lookup never calls a missing chain a mismatch, and skips the chain be
     transactionHash: hashOf("a"),
     blockNumber: 7n,
   });
-  down.txStates.set(hashOf("a"), { state: "mined", blockNumber: 7 });
+  down.txStates.set(hashOf("a"), {
+    state: "mined",
+    blockNumber: 7,
+    toContract: true,
+    event: {
+      recordId: proofRecordId(sentRef.id),
+      dataHash: down.versions[0].dataHash,
+    },
+  });
   const offline = await down.service.lookup(
     { hash: proofRecordId(sentRef.id) },
     verifier,
