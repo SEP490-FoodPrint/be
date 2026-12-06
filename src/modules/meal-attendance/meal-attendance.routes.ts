@@ -26,6 +26,12 @@ export function createMealAttendanceRouter(
       controller.getMyClass,
     );
     router.get(
+      "/my-class/schedule",
+      authHandler,
+      requirePermission("daily_meal_portion.view"),
+      controller.getMySchedule,
+    );
+    router.get(
       "/my-class/allergy-options",
       authHandler,
       requirePermission("daily_meal_portion.view"),

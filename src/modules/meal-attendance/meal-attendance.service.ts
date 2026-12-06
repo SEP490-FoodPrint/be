@@ -36,6 +36,12 @@ import {
 import { currentAcademicYear } from "../class/academic-year";
 import { expandMenuHolidays } from "../../utils/menu-week";
 import {
+  addDays,
+  batch1AttendanceDeadline,
+  formatVietnamDateTime,
+  isBatch1Meal,
+} from "../school-time-window/batch1-meal";
+import {
   mealCodeOf,
   mealCodeSelect,
   mealCodeWhere,
@@ -182,7 +188,58 @@ export function createMealAttendanceService(
     new Date(clock().getTime() + 7 * 3600000).toISOString().slice(0, 10);
   const dmy = (iso: string) => iso.split("-").reverse().join("/");
 
-  /** GVCN chỉ khai/chốt cho hôm nay, đúng ngày học có thực đơn bữa đó cho lớp. */
+  const isoOf = (date: Date) => date.toISOString().slice(0, 10);
+
+  /** Ngày học kế tiếp sau `from` (bỏ Thứ Bảy, Chủ nhật, ngày nghỉ, ngày ngoài năm học); tìm trong 31 ngày. */
+  async function nextSchoolDay(
+    db: Prisma.TransactionClient,
+    schoolId: string,
+    from: Date,
+  ) {
+    for (let offset = 1; offset <= 31; offset++) {
+      const date = addDays(from, offset);
+      const weekday = date.getUTCDay();
+      if (weekday === 0 || weekday === 6) continue;
+      const year = await repository.findAcademicYearOn(db, schoolId, date);
+      if (!year) continue;
+      const iso = isoOf(date);
+      if (expandMenuHolidays(year.holidays, iso, iso).length) continue;
+      return date;
+    }
+    return null;
+  }
+
+  /**
+   * Bữa giữa Đợt 1 và Đợt 2 (specs/batch1-meal-attendance): điểm danh cho ngày học kế tiếp, hạn là mốc
+   * "Tạo yêu cầu nhập hàng đợt 1" của ngày liền trước ngày ăn trừ 60 phút. `null` nếu là bữa thường.
+   */
+  async function batch1Window(
+    db: Prisma.TransactionClient,
+    schoolId: string,
+    servingStart: Date | null,
+  ) {
+    const milestones = await repository.findBatch1Milestones(db, schoolId);
+    if (!isBatch1Meal(servingStart, milestones)) return null;
+    const date = await nextSchoolDay(
+      db,
+      schoolId,
+      new Date(`${vietnamToday()}T00:00:00.000Z`),
+    );
+    const deadline =
+      date && milestones.supplyRequestBatch1
+        ? batch1AttendanceDeadline(date, milestones.supplyRequestBatch1)
+        : null;
+    return {
+      date,
+      deadline,
+      configured: Boolean(milestones.supplyRequestBatch1),
+    };
+  }
+
+  /**
+   * GVCN khai/chốt bữa thường cho hôm nay; bữa giữa Đợt 1 và Đợt 2 cho ngày học kế tiếp, trước hạn.
+   * Luôn kiểm tra đúng ngày học có thực đơn bữa đó cho lớp.
+   */
   async function assertDeclarableDay(
     db: Prisma.TransactionClient,
     key: {
@@ -192,10 +249,30 @@ export function createMealAttendanceService(
       mealType: string;
     },
     mealName: string,
+    servingStart: Date | null = null,
   ) {
     const iso = key.date.toISOString().slice(0, 10);
     const today = vietnamToday();
-    if (iso !== today)
+    const early = await batch1Window(db, key.schoolId, servingStart);
+    if (early) {
+      if (!early.configured)
+        throw new HttpError(
+          422,
+          `Ban Giám hiệu chưa cấu hình mốc "Tạo yêu cầu nhập hàng đợt 1": chưa điểm danh được ${mealName}.`,
+        );
+      if (!early.date || iso !== isoOf(early.date))
+        throw new HttpError(
+          422,
+          early.date
+            ? `${mealName} điểm danh từ hôm trước, cho ngày học kế tiếp (${dmy(isoOf(early.date))}).`
+            : `Chưa có ngày học kế tiếp để điểm danh ${mealName}.`,
+        );
+      if (early.deadline && clock() > early.deadline)
+        throw new HttpError(
+          422,
+          `Đã quá hạn điểm danh ${mealName} (${formatVietnamDateTime(early.deadline)}). Hệ thống tự lấy đủ sĩ số bán trú.`,
+        );
+    } else if (iso !== today)
       throw new HttpError(
         422,
         `Chỉ được khai và chốt suất ăn cho hôm nay (${dmy(today)})`,
@@ -208,17 +285,18 @@ export function createMealAttendanceService(
       key.schoolId,
       key.date,
     );
-    if (!year) throw new HttpError(422, "Hôm nay không thuộc năm học.");
+    if (!year)
+      throw new HttpError(422, `Ngày ${dmy(iso)} không thuộc năm học.`);
     const holiday = expandMenuHolidays(year.holidays, iso, iso)[0];
     if (holiday)
       throw new HttpError(
         422,
-        `Hôm nay là ngày nghỉ${holiday.reason ? ` (${holiday.reason})` : ""}, không khai suất ăn`,
+        `Ngày ${dmy(iso)} là ngày nghỉ${holiday.reason ? ` (${holiday.reason})` : ""}, không khai suất ăn`,
       );
     if (!(await repository.findClassMenuDay(db, key)))
       throw new HttpError(
         422,
-        `Hôm nay chưa có thực đơn ${mealName} cho khối của lớp`,
+        `Ngày ${dmy(iso)} chưa có thực đơn ${mealName} cho khối của lớp`,
       );
   }
 
@@ -231,6 +309,7 @@ export function createMealAttendanceService(
     return {
       fields: schoolMealForWrite(meal?.id),
       name: meal!.name,
+      servingStart: meal?.servingStart ?? null,
     };
   }
 
@@ -389,6 +468,145 @@ export function createMealAttendanceService(
       );
     },
 
+    /**
+     * Ngày điểm danh từng bữa của GVCN: bữa thường là hôm nay; bữa giữa Đợt 1 và Đợt 2 là ngày học kế tiếp
+     * kèm hạn (specs/batch1-meal-attendance).
+     */
+    async getMySchedule(principal: AuthPrincipal) {
+      assertPermission(principal, "daily_meal_portion.view");
+      const db = await connect();
+      const today = vietnamToday();
+      await assignedClass(db, principal, new Date(`${today}T00:00:00.000Z`));
+      const schoolId = principal.schoolId!;
+      const meals = await repository.findActiveMeals(db, schoolId);
+      const rows = [];
+      for (const meal of meals) {
+        const early = await batch1Window(db, schoolId, meal.servingStart);
+        rows.push({
+          mealType: meal.code,
+          name: meal.name,
+          nextDay: Boolean(early),
+          date: early ? (early.date ? isoOf(early.date) : null) : today,
+          deadline: early?.deadline?.toISOString() ?? null,
+          closed: Boolean(early?.deadline && clock() > early.deadline),
+          configured: early ? early.configured : true,
+        });
+      }
+      return { today, meals: rows };
+    },
+
+    /**
+     * Quá hạn điểm danh bữa giữa Đợt 1 và Đợt 2: lớp chưa chốt thì hệ thống chốt đủ sĩ số bán trú
+     * (suất dị ứng = số em của từng nhóm), người chốt ghi là GVCN của lớp (specs/batch1-meal-attendance).
+     * Xét ngày hôm nay và ngày học kế tiếp; mỗi lớp một transaction. Trả số bản ghi đã tự chốt.
+     */
+    async autoFinalizeBatch1Meals(
+      logError: (message: string) => void = console.error,
+    ) {
+      const db = await connect();
+      const now = clock();
+      const today = new Date(`${vietnamToday()}T00:00:00.000Z`);
+      let finalized = 0;
+      for (const school of await repository.findBatch1Schools(db)) {
+        const milestones = await repository.findBatch1Milestones(db, school.id);
+        if (!milestones.supplyRequestBatch1) continue;
+        const meals = (await repository.findActiveMeals(db, school.id)).filter(
+          (meal) => isBatch1Meal(meal.servingStart, milestones),
+        );
+        if (!meals.length) continue;
+        const next = await nextSchoolDay(db, school.id, today);
+        const dates = [today, ...(next ? [next] : [])].filter(
+          (date) =>
+            now >
+            batch1AttendanceDeadline(date, milestones.supplyRequestBatch1!),
+        );
+        for (const date of dates) {
+          const year = await repository.findAcademicYearOn(db, school.id, date);
+          if (!year) continue;
+          const classes = await repository.findClassesForAutoFinalize(
+            db,
+            school.id,
+            year.academicYear,
+          );
+          for (const klass of classes)
+            for (const meal of meals) {
+              const teacherId = klass.homeroomAssignments[0]?.teacherUserId;
+              try {
+                const done = await db.$transaction(async (tx) => {
+                  const key = { classId: klass.id, mealDate: date };
+                  const existing = await repository.findSubmissionState(tx, {
+                    ...key,
+                    mealType: meal.code,
+                  });
+                  if (existing?.status === "FINALIZED") return false;
+                  if (
+                    !(await repository.findClassMenuDay(tx, {
+                      schoolId: school.id,
+                      classId: klass.id,
+                      date,
+                      mealType: meal.code,
+                    }))
+                  )
+                    return false;
+                  if (!teacherId) {
+                    logError(
+                      `Lớp ${klass.id} chưa có GVCN: chưa tự chốt được ${meal.name} ngày ${isoOf(date)}.`,
+                    );
+                    return false;
+                  }
+                  const resolved = await resolveMealForWrite(
+                    tx,
+                    school.id,
+                    meal.code,
+                  );
+                  const demand = await repository.saveDraft(
+                    tx,
+                    key,
+                    resolved.fields,
+                    {
+                      confirmedByUserId: teacherId,
+                      totalPortions: klass.registeredMealPortions,
+                      allergyNotes:
+                        "Hệ thống tự chốt đủ sĩ số bán trú do quá hạn điểm danh.",
+                    },
+                  );
+                  await repository.replaceAllergies(
+                    tx,
+                    demand.id,
+                    klass.id,
+                    klass.classAllergies.map((row) => ({
+                      groupNo: row.groupNo,
+                      ingredientEntryId: row.ingredientEntryId,
+                      portionCount: row.affectedCount,
+                    })),
+                  );
+                  await repository.finalizeSubmission(
+                    tx,
+                    demand.id,
+                    resolved.fields.schoolMealId,
+                    teacherId,
+                    now,
+                  );
+                  await autoSplitPortionGroups(
+                    tx,
+                    demand.id,
+                    teacherId,
+                    school.id,
+                  );
+                  return true;
+                });
+                if (done) finalized++;
+              } catch (error) {
+                logError(
+                  `Chưa tự chốt được ${meal.name} của lớp ${klass.id} ngày ${isoOf(date)} (${error instanceof Error ? error.name : "lỗi"}); thử lại lượt sau.`,
+                );
+              }
+            }
+        }
+      }
+      return finalized;
+    },
+
     async getMyClass(
       query: MealSummaryQuery,
       principal: AuthPrincipal,
@@ -438,6 +656,7 @@ export function createMealAttendanceService(
               mealType: input.mealType,
             },
             meal.name,
+            meal.servingStart,
           );
           // Nhóm dị ứng hiện tại của lớp: groupNo -> số học sinh + các nguyên liệu
           const masterGroups = new Map<
@@ -545,6 +764,7 @@ export function createMealAttendanceService(
               mealType,
             },
             meal.name,
+            meal.servingStart,
           );
           const now = new Date();
           const finalized = await repository.finalizeSubmission(

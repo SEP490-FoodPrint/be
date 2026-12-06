@@ -14,9 +14,12 @@ export const SCHOOL_WINDOW_PROCESSES = [
 
 /** Giờ bữa ăn lấy từ school_meals. */
 export const MEAL_TIME_PROCESSES = ["MEAL"] as const;
+/** Mốc suy ra từ mốc khác của trường, trường không nhập (specs/batch1-meal-attendance). */
+export const DERIVED_PROCESSES = ["BATCH1_MEAL_ATTENDANCE"] as const;
 export const SCHOOL_PROCESSES = [
   ...SCHOOL_WINDOW_PROCESSES,
   ...MEAL_TIME_PROCESSES,
+  ...DERIVED_PROCESSES,
 ] as const;
 
 export type SchoolProcessCode = (typeof SCHOOL_PROCESSES)[number];
@@ -32,6 +35,7 @@ export const SCHOOL_PROCESS_LABELS: Readonly<
   SUPPLY_REQUEST_BATCH_2: "Tạo yêu cầu nhập hàng đợt 2",
   DELIVERY_RECEIPT_BATCH_2: "Nhận đơn hàng đợt 2",
   MEAL: "Bữa ăn",
+  BATCH1_MEAL_ATTENDANCE: "Điểm danh bữa sáng hôm sau",
 };
 
 /** Quy trình có mốc theo thứ trong tuần (thuộc tuần liền trước tuần áp dụng); các quy trình khác là mốc hằng ngày. */
@@ -75,6 +79,7 @@ export const DEFAULT_SCHOOL_REMINDER_ROLES: Readonly<
   MEAL_ATTENDANCE: [ROLES.HOMEROOM_TEACHER],
   SUPPLY_REQUEST_BATCH_2: [ROLES.INGREDIENT_MANAGEMENT],
   MEAL: [ROLES.SCHOOL_KITCHEN_STAFF],
+  BATCH1_MEAL_ATTENDANCE: [ROLES.HOMEROOM_TEACHER],
 };
 
 /** Tối đa số cảnh báo của một quy trình và khoảng `minutesBefore` hợp lệ (FR-004). */

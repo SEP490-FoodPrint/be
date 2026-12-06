@@ -2611,6 +2611,8 @@ enum SchoolProcess {
   DELIVERY_RECEIPT_BATCH_2
   /// TASK-19 Đợt 2: nhắc việc chung cho mọi bữa (mốc = school_meals.serving_start).
   MEAL
+  /// specs/batch1-meal-attendance: điểm danh bữa giữa Đợt 1 và Đợt 2 của hôm sau (mốc = Tạo yêu cầu đợt 1 hôm trước − 60 phút).
+  BATCH1_MEAL_ATTENDANCE
 
   @@map("school_process")
   @@schema("foodprint")

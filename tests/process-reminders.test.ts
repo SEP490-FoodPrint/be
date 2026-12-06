@@ -6,6 +6,7 @@ import {
   PROCESS_REMINDER_INTERVAL_MS,
   PROCESS_REMINDER_WINDOW_MINUTES,
   buildProcessReminderEmail,
+  dueProcessReminders,
   dispatchKey,
   dueOccurrenceDate,
   formatLeadTime,
@@ -954,4 +955,63 @@ void test("specs/batch1-order-mode FR-009: trường tự động theo tuần ch
   });
   assert.equal(daily.calls.weeklyRequestMissing.length, 0);
   assert.match(daily.outbox[0].subject, /Tạo yêu cầu nhập hàng đợt 1/);
+});
+
+void test("specs/batch1-meal-attendance: nhắc GVCN điểm danh bữa sáng hôm sau trước hạn (mốc tạo yêu cầu Đợt 1 − 60 phút)", () => {
+  const breakfast = {
+    id: "meal-breakfast",
+    name: "Bữa sáng",
+    servingStart: time("07:00"),
+    // Ăn Thứ Ba 08/12 và Thứ Hai 14/12.
+    menuDayDishs: [
+      { MenuDay: { menuDate: day("2026-12-08") } },
+      { MenuDay: { menuDate: day("2026-12-14") } },
+    ],
+  };
+  const withBreakfast = school({
+    schoolMeals: [breakfast],
+    processWindows: [
+      {
+        process: "SUPPLY_REQUEST_BATCH_1",
+        dayOfWeek: null,
+        timeOfDay: time("14:00"),
+      },
+      {
+        process: "DELIVERY_RECEIPT_BATCH_1",
+        dayOfWeek: null,
+        timeOfDay: time("06:00"),
+      },
+      {
+        process: "DELIVERY_RECEIPT_BATCH_2",
+        dayOfWeek: null,
+        timeOfDay: time("09:00"),
+      },
+    ],
+  });
+  const rules = [
+    { process: "BATCH1_MEAL_ATTENDANCE" as const, minutesBefore: 30 },
+  ];
+  // Hạn ăn Thứ Ba là 13:00 Thứ Hai; nhắc trước 30 phút -> 12:30 Thứ Hai.
+  const due = dueProcessReminders(withBreakfast, rules, vn(MONDAY, "12:30"));
+  assert.equal(due.length, 1);
+  assert.equal(due[0].schoolMealId, "meal-breakfast");
+  assert.equal(
+    due[0].attendanceMealDate?.toISOString(),
+    "2026-12-08T00:00:00.000Z",
+  );
+  const email = buildProcessReminderEmail(due[0], "Cô Lan");
+  assert.match(
+    email.subject,
+    /Nhắc điểm danh Bữa sáng Thứ Ba 08\/12\/2026: hạn 13:00/,
+  );
+  // Ăn Thứ Hai 14/12: hạn 13:00 Chủ nhật 13/12, vẫn nhắc dù Chủ nhật không phải ngày học.
+  assert.equal(
+    dueProcessReminders(withBreakfast, rules, vn("2026-12-13", "12:30")).length,
+    1,
+  );
+  // Không có thực đơn bữa sáng Thứ Tư 09/12 -> Thứ Ba không nhắc.
+  assert.equal(
+    dueProcessReminders(withBreakfast, rules, vn("2026-12-08", "12:30")).length,
+    0,
+  );
 });

@@ -15,6 +15,7 @@ import { startProcessReminderRuntime } from "./modules/school-time-window/proces
 import { startLotExpiryAlertRuntime } from "./modules/warehouse/lot-expiry-alert";
 import { startBlockchainAnchorRuntime } from "./modules/blockchain-proof/blockchain-anchor.runtime";
 import { startSupplyWeekDispatchRuntime } from "./modules/supply-week/supply-week-dispatch.runtime";
+import { startBatch1AttendanceRuntime } from "./modules/meal-attendance/batch1-attendance.runtime";
 
 const PORT = Number(process.env.PORT || 5000);
 let emailRuntime: Awaited<ReturnType<typeof startEmailRuntime>> | undefined;
@@ -24,6 +25,8 @@ let processReminderRuntime:
   ReturnType<typeof startProcessReminderRuntime> | undefined;
 let lotExpiryAlertRuntime:
   ReturnType<typeof startLotExpiryAlertRuntime> | undefined;
+let batch1AttendanceRuntime:
+  ReturnType<typeof startBatch1AttendanceRuntime> | undefined;
 let supplyWeekDispatchRuntime:
   ReturnType<typeof startSupplyWeekDispatchRuntime> | undefined;
 let anchorRuntime:
@@ -43,6 +46,7 @@ const closeConnections = (): Promise<void> => {
       lotExpiryAlertRuntime?.stop(),
       anchorRuntime?.stop(),
       supplyWeekDispatchRuntime?.stop(),
+      batch1AttendanceRuntime?.stop(),
     ]);
     const results = await Promise.allSettled([
       prisma.$disconnect(),
@@ -77,6 +81,7 @@ const startServer = async () => {
   lotExpiryAlertRuntime = startLotExpiryAlertRuntime(prisma);
   // Tới ngày giao: phiếu giao Đợt 1 theo tuần tự chuyển "đang giao" (specs/weekly-batch1-order)
   supplyWeekDispatchRuntime = startSupplyWeekDispatchRuntime();
+  batch1AttendanceRuntime = startBatch1AttendanceRuntime();
   // Gửi bằng chứng lên blockchain qua một hàng đợi duy nhất (specs/blockchain-anchor-worker)
   anchorRuntime = await startBlockchainAnchorRuntime();
   // Nhắc Ban Giám hiệu duyệt thực đơn tuần tới (T6-CN) và thực đơn chờ duyệt lâu (hằng ngày sau 8h sáng)
