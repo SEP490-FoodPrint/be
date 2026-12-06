@@ -1646,6 +1646,8 @@ model School {
   /// Cách nhập hàng Đợt 1 đồ tươi do BGH cấu hình: WEEKLY_AUTO (yêu cầu tuần, tự giao theo giờ đã đặt)
   /// hoặc DAILY_MANUAL (BQL NL tạo và xác nhận đơn Đợt 1 từng ngày).
   batch1OrderMode             Batch1OrderMode                @default(WEEKLY_AUTO) @map("batch1_order_mode")
+  /// specs/batch1-auto-send: hệ thống tự gửi đơn đúng mốc BGH (theo tuần: Đợt 2; theo ngày: Đợt 1 và Đợt 2).
+  supplyAutoSend              Boolean                        @default(false) @map("supply_auto_send")
   /// specs/school-time-windows: hạn dùng tối thiểu (ngày) khi tiếp nhận đồ lưu kho; NULL = mặc định 7. CHECK 1–365 trong migration SQL.
   dryStockMinShelfDays        Int?                           @map("dry_stock_min_shelf_days") @db.SmallInt
   status                      EntityStatus                   @default(ACTIVE)

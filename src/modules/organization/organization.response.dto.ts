@@ -10,6 +10,10 @@ export interface CookingModeResponseDTO {
 
 export interface Batch1OrderModeResponseDTO {
   batch1OrderMode: Batch1OrderMode;
+  /** Hệ thống tự gửi đơn cho nhà cung cấp đúng mốc của BGH (specs/batch1-auto-send). */
+  supplyAutoSend: boolean;
+  /** Trường có bữa giữa Đợt 1 và Đợt 2: chỉ được nhập theo ngày. */
+  weeklyLocked: boolean;
 }
 
 export interface SamplePolicyResponseDTO {

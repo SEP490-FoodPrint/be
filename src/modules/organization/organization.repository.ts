@@ -5,6 +5,13 @@ import type {
   Prisma,
   PrismaClient,
 } from "../../generated/prisma/client";
+import { loadFullBatch1Meals } from "../supply-order/batch1-full-meals";
+
+/** Cấu hình nhập hàng Đợt 1 của trường. */
+export type Batch1OrderSettings = {
+  batch1OrderMode: Batch1OrderMode;
+  supplyAutoSend: boolean;
+};
 import type { AuthPrincipal } from "../../types/auth";
 import { getPrisma } from "../../utils/database";
 import { wardLocationSelect } from "../../utils/ward-location";
@@ -313,12 +320,17 @@ export interface OrganizationRepository {
   findBatch1OrderMode(
     schoolId: string,
     tx?: Prisma.TransactionClient,
-  ): Promise<{ batch1OrderMode: Batch1OrderMode }>;
+  ): Promise<Batch1OrderSettings>;
   updateBatch1OrderMode(
     tx: Prisma.TransactionClient,
     schoolId: string,
-    batch1OrderMode: Batch1OrderMode,
-  ): Promise<{ batch1OrderMode: Batch1OrderMode }>;
+    data: Partial<Batch1OrderSettings>,
+  ): Promise<Batch1OrderSettings>;
+  /** Trường có bữa giữa Đợt 1 và Đợt 2 (specs/batch1-auto-send). */
+  hasBatch1Meal(
+    schoolId: string,
+    tx?: Prisma.TransactionClient,
+  ): Promise<boolean>;
   /** null nghĩa là trường chưa lưu cấu hình mẫu. */
   findSamplePolicy(
     schoolId: string,
@@ -481,16 +493,21 @@ export function createOrganizationRepository(
       const prisma = tx ?? (await getClient());
       return prisma.school.findUniqueOrThrow({
         where: { id: schoolId },
-        select: { batch1OrderMode: true },
+        select: { batch1OrderMode: true, supplyAutoSend: true },
       });
     },
 
-    updateBatch1OrderMode(tx, schoolId, batch1OrderMode) {
+    updateBatch1OrderMode(tx, schoolId, data) {
       return tx.school.update({
         where: { id: schoolId },
-        data: { batch1OrderMode },
-        select: { batch1OrderMode: true },
+        data,
+        select: { batch1OrderMode: true, supplyAutoSend: true },
       });
+    },
+
+    async hasBatch1Meal(schoolId, tx) {
+      const prisma = tx ?? (await getClient());
+      return (await loadFullBatch1Meals(prisma, schoolId)).size > 0;
     },
 
     async findSamplePolicy(schoolId, tx) {

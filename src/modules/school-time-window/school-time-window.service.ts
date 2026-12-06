@@ -1,4 +1,5 @@
 import type { PrismaClient } from "../../generated/prisma/client";
+import { enforceDailyForBatch1Meal } from "../supply-order/batch1-full-meals";
 import { ORG_TYPES, ROLES } from "../../constants/roles";
 import type { AuthPrincipal } from "../../types/auth";
 import {
@@ -202,6 +203,7 @@ export function createSchoolTimeWindowService(
           const school = await repository.updateSchoolSettings(tx, schoolId, {
             dryStockMinShelfDays: input.dryStockMinShelfDays,
           });
+          await enforceDailyForBatch1Meal(tx, schoolId);
           return mapWindows(school, await repository.listWindows(tx, schoolId));
         },
       );

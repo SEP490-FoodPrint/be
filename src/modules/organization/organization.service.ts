@@ -164,6 +164,20 @@ function assertCookingModeManager(
 
 const BATCH1_ORDER_MODE_PERMISSION = "school_batch1_order_mode.manage";
 
+function mapBatch1OrderSettings(
+  settings: {
+    batch1OrderMode: Batch1OrderModeResponseDTO["batch1OrderMode"];
+    supplyAutoSend: boolean;
+  },
+  weeklyLocked: boolean,
+): Batch1OrderModeResponseDTO {
+  return {
+    batch1OrderMode: settings.batch1OrderMode,
+    supplyAutoSend: settings.supplyAutoSend,
+    weeklyLocked,
+  };
+}
+
 function assertBatch1OrderModeManager(
   principal: AuthPrincipal,
 ): asserts principal is AuthPrincipal & { schoolId: string } {
@@ -361,7 +375,11 @@ export function createOrganizationService(
       );
       if (principal.orgType !== "SCHOOL" || !principal.schoolId)
         throw new HttpError(403, "Bạn không có quyền thực hiện thao tác này");
-      return data.findBatch1OrderMode(principal.schoolId);
+      const [settings, weeklyLocked] = await Promise.all([
+        data.findBatch1OrderMode(principal.schoolId),
+        data.hasBatch1Meal(principal.schoolId),
+      ]);
+      return mapBatch1OrderSettings(settings, weeklyLocked);
     },
 
     // Chỉ áp dụng cho ngày chưa có đơn Đợt 1; yêu cầu tuần đã tạo vẫn chạy đến hết tuần.
@@ -377,12 +395,27 @@ export function createOrganizationService(
         async (tx, actor, schoolId) => {
           assertBatch1OrderModeManager(actor);
           const current = await data.findBatch1OrderMode(schoolId, tx);
-          if (current.batch1OrderMode === input.batch1OrderMode) return current;
-          return data.updateBatch1OrderMode(
-            tx,
-            schoolId,
-            input.batch1OrderMode,
-          );
+          const weeklyLocked = await data.hasBatch1Meal(schoolId, tx);
+          if (weeklyLocked && input.batch1OrderMode === "WEEKLY_AUTO")
+            throw new HttpError(
+              409,
+              "Trường có bữa giữa Đợt 1 và Đợt 2 (bữa sáng) nên phải nhập hàng Đợt 1 theo ngày.",
+            );
+          const changes: Partial<typeof current> = {};
+          if (
+            input.batch1OrderMode !== undefined &&
+            input.batch1OrderMode !== current.batch1OrderMode
+          )
+            changes.batch1OrderMode = input.batch1OrderMode;
+          if (
+            input.supplyAutoSend !== undefined &&
+            input.supplyAutoSend !== current.supplyAutoSend
+          )
+            changes.supplyAutoSend = input.supplyAutoSend;
+          const saved = Object.keys(changes).length
+            ? await data.updateBatch1OrderMode(tx, schoolId, changes)
+            : current;
+          return mapBatch1OrderSettings(saved, weeklyLocked);
         },
       );
     },

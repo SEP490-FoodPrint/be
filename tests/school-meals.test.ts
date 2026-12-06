@@ -215,6 +215,11 @@ function fakeDatabase(
         schoolWrites.push(data);
         return Promise.resolve({ id: where.id });
       },
+      // specs/batch1-auto-send: có bữa giữa Đợt 1 và Đợt 2 thì chuyển trường sang nhập theo ngày.
+      updateMany: ({ where }: { where: { id: string } }) => {
+        assert.equal(where.id, lockedSchoolId);
+        return Promise.resolve({ count: 0 });
+      },
     },
     schoolProcessWindow: {
       findMany: ({ where }: { where: { schoolId: string } }) => {

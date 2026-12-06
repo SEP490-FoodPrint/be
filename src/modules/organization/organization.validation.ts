@@ -52,11 +52,23 @@ export const cookingModeBodySchema = z.strictObject({
   }),
 });
 
-export const batch1OrderModeBodySchema = z.strictObject({
-  batch1OrderMode: z.enum(["WEEKLY_AUTO", "DAILY_MANUAL"], {
-    error: "Cách nhập hàng Đợt 1 không hợp lệ",
-  }),
-});
+export const batch1OrderModeBodySchema = z
+  .strictObject({
+    batch1OrderMode: z
+      .enum(["WEEKLY_AUTO", "DAILY_MANUAL"], {
+        error: "Cách nhập hàng Đợt 1 không hợp lệ",
+      })
+      .optional(),
+    // specs/batch1-auto-send: hệ thống tự gửi đơn cho nhà cung cấp đúng mốc của BGH.
+    supplyAutoSend: z
+      .boolean({ error: "Nhập tự động phải là true hoặc false" })
+      .optional(),
+  })
+  .refine(
+    (body) =>
+      body.batch1OrderMode !== undefined || body.supplyAutoSend !== undefined,
+    { error: "Chọn cách nhập hàng Đợt 1 hoặc bật/tắt nhập tự động" },
+  );
 
 function sampleAmount(label: string) {
   return z
