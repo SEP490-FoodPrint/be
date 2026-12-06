@@ -600,13 +600,19 @@ export function createBlockchainProofRepository() {
   ) {
     const rows = await db.blockchainProof.findMany({
       where,
-      select: { deliveryId: true, cookingBatchId: true, dataHash: true },
+      select: {
+        id: true,
+        deliveryId: true,
+        cookingBatchId: true,
+        dataHash: true,
+      },
       orderBy: { version: "desc" },
     });
-    const hashes = new Map<string, string>();
+    const hashes = new Map<string, { hash: string; proofId: string }>();
     for (const row of rows) {
       const id = key(row);
-      if (id && !hashes.has(id)) hashes.set(id, row.dataHash);
+      if (id && !hashes.has(id))
+        hashes.set(id, { hash: row.dataHash, proofId: row.id });
     }
     return hashes;
   }
@@ -692,6 +698,7 @@ export function createBlockchainProofRepository() {
               ingredientLotId: true,
               dishId: true,
               quantityUsed: true,
+              sampleQuantity: true,
               unit: true,
               IngredientLot: {
                 select: { DeliveryItem: { select: { deliveryId: true } } },
@@ -881,18 +888,30 @@ export function createBlockchainProofRepository() {
     async latestCookingBatchHash(db: Db, cookingBatchId: string) {
       const row = await db.blockchainProof.findFirst({
         where: { entityType: "COOKING_BATCH", cookingBatchId },
-        select: { dataHash: true },
+        select: { id: true, dataHash: true },
         orderBy: { version: "desc" },
       });
-      return row?.dataHash ?? null;
+      return row ? { hash: row.dataHash, proofId: row.id } : null;
     },
     async declarationHash(db: Db, deliveryId: string) {
       const row = await db.blockchainProof.findFirst({
         where: { entityType: "DELIVERY_DECLARATION", deliveryId },
-        select: { dataHash: true },
+        select: { id: true, dataHash: true },
         orderBy: { version: "desc" },
       });
-      return row?.dataHash ?? null;
+      return row ? { hash: row.dataHash, proofId: row.id } : null;
+    },
+    /** Any version of the record whose hash matches; for proofs anchored before proof ids. */
+    async findByDataHash(
+      db: Db,
+      kind: ProofKind,
+      dataHash: string,
+    ): Promise<VersionRow | null> {
+      const row = await db.blockchainProof.findFirst({
+        where: { entityType: ENTITY_TYPES[kind], dataHash },
+        select: proofSelect,
+      });
+      return row ? toVersion(row) : null;
     },
     hasDeliveryVersion(db: Db, deliveryId: string) {
       return db.blockchainProof
@@ -917,7 +936,7 @@ export function createBlockchainProofRepository() {
           schoolId,
           subjectDate: new Date(`${date}T00:00:00.000Z`),
         },
-        select: { id: true, version: true, snapshot: true },
+        select: { id: true, version: true, dataHash: true, snapshot: true },
         orderBy: { version: "desc" },
       });
     },
@@ -1436,6 +1455,21 @@ export function createBlockchainProofRepository() {
       });
       return result.count === 1;
     },
+    /**
+     * Holds a proof whose source is not confirmed yet: stays PREPARED, no attempt counted,
+     * `updated_at` bumped so `listDueAnchors` sends it to the back of the queue.
+     */
+    async markWaiting(db: Db, _kind: ProofKind, id: string, lastError: string) {
+      const result = await db.blockchainProof.updateMany({
+        where: { id, transactionStatus: { in: ["PREPARED", "FAILED"] } },
+        data: {
+          transactionStatus: "PREPARED",
+          lastError,
+          updatedAt: new Date(),
+        },
+      });
+      return result.count === 1;
+    },
     /** A manual resend puts a failed proof back in line for the anchor worker. */
     async requeue(db: Db, id: string) {
       const result = await db.blockchainProof.updateMany({
@@ -1480,7 +1514,9 @@ export function createBlockchainProofRepository() {
           attemptCount: true,
           updatedAt: true,
         },
-        orderBy: [{ createdAt: "asc" }, { id: "asc" }],
+        // By `updatedAt`, not `createdAt`: a proof held waiting for its source is bumped on
+        // every check, so it cycles to the back instead of pinning the 200-row window.
+        orderBy: [{ updatedAt: "asc" }, { id: "asc" }],
         take: query.take,
       });
       return rows.map(({ entityType, ...row }) => ({
