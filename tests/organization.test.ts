@@ -11,6 +11,7 @@ import {
   validateSchoolCode,
   validateSchoolId,
   OrganizationValidationError,
+  validateBatch1OrderMode,
 } from "../src/modules/organization/organization.validation";
 import { createOrganizationService } from "../src/modules/organization/organization.service";
 import type {
@@ -138,6 +139,7 @@ void test("organization service maps school rows correctly and respects paginati
     coverImageUrl: null,
     cookingMode: "SEPARATE_BY_LOT",
     batch1OrderMode: "WEEKLY_AUTO",
+    supplyAutoSend: false,
     dryStockMinShelfDays: null,
     boardingScale: "1000",
     status: "ACTIVE",
@@ -174,9 +176,17 @@ void test("organization service maps school rows correctly and respects paginati
     updateCookingMode: (_tx, _schoolId, cookingMode) =>
       Promise.resolve({ cookingMode }),
     findBatch1OrderMode: () =>
-      Promise.resolve({ batch1OrderMode: "WEEKLY_AUTO" }),
-    updateBatch1OrderMode: (_tx, _schoolId, batch1OrderMode) =>
-      Promise.resolve({ batch1OrderMode }),
+      Promise.resolve({
+        batch1OrderMode: "WEEKLY_AUTO",
+        supplyAutoSend: false,
+      }),
+    updateBatch1OrderMode: (_tx, _schoolId, data) =>
+      Promise.resolve({
+        batch1OrderMode: "WEEKLY_AUTO",
+        supplyAutoSend: false,
+        ...data,
+      }),
+    hasBatch1Meal: () => Promise.resolve(false),
     findSamplePolicy: () => Promise.resolve(null),
     saveSamplePolicy: () =>
       Promise.reject(new Error("Unexpected sample policy write")),
@@ -637,4 +647,94 @@ void test("public school suppliers returns suppliers and their contracted and av
   assert.equal(sup.contractedIngredients[0].name, "Thịt lợn nạc");
   assert.equal(sup.contractedIngredients[0].category, "Thịt cá");
   assert.equal(sup.availableIngredients.length, 2);
+});
+
+// ---------------------------------------------------------------------------
+// specs/batch1-auto-send: "Nhập tự động" và khóa theo tuần khi trường có bữa sáng
+// ---------------------------------------------------------------------------
+void test("batch1-auto-send: trường có bữa sáng bị khóa theo tuần; bật/tắt nhập tự động", async () => {
+  const board: AuthPrincipal = {
+    id: "board-id",
+    username: "bgh",
+    fullName: "BGH",
+    roleId: "role-bgh",
+    role: "SCHOOL_MANAGEMENT_BOARD",
+    orgType: "SCHOOL",
+    schoolId: "school-1",
+    supplierId: null,
+    communeFoodSafetyUnitId: null,
+    permissions: ["school_batch1_order_mode.manage"],
+  };
+  const tx = {
+    $queryRaw: () => Promise.resolve([]),
+    user: {
+      findUnique: () =>
+        Promise.resolve({
+          ...board,
+          status: "ACTIVE",
+          Role: {
+            code: board.role,
+            type: board.orgType,
+            rolePermissions: board.permissions.map((code) => ({
+              permission: { code, isActive: true },
+            })),
+          },
+          permissionDenials: [],
+        }),
+    },
+    school: { findUnique: () => Promise.resolve({ status: "ACTIVE" }) },
+  };
+  const client = {
+    $transaction: <T>(op: (inner: unknown) => Promise<T>) => op(tx),
+  } as unknown as PrismaClient;
+  let locked = false;
+  let stored = {
+    batch1OrderMode: "DAILY_MANUAL" as const,
+    supplyAutoSend: false,
+  };
+  const writes: unknown[] = [];
+  const repo = {
+    findBatch1OrderMode: () => Promise.resolve({ ...stored }),
+    hasBatch1Meal: () => Promise.resolve(locked),
+    updateBatch1OrderMode: (
+      _tx: unknown,
+      _schoolId: string,
+      data: Partial<typeof stored>,
+    ) => {
+      writes.push(data);
+      stored = { ...stored, ...data };
+      return Promise.resolve({ ...stored });
+    },
+  } as unknown as OrganizationRepository;
+  const service = createOrganizationService(repo, () =>
+    Promise.resolve(client),
+  );
+
+  assert.deepEqual(
+    await service.updateBatch1OrderMode(
+      validateBatch1OrderMode({ supplyAutoSend: true }),
+      board,
+    ),
+    {
+      batch1OrderMode: "DAILY_MANUAL",
+      supplyAutoSend: true,
+      weeklyLocked: false,
+    },
+  );
+  assert.deepEqual(writes, [{ supplyAutoSend: true }]);
+
+  locked = true;
+  await assert.rejects(
+    service.updateBatch1OrderMode(
+      validateBatch1OrderMode({ batch1OrderMode: "WEEKLY_AUTO" }),
+      board,
+    ),
+    { statusCode: 409, message: /phải nhập hàng Đợt 1 theo ngày/ },
+  );
+  assert.equal((await service.getBatch1OrderMode(board)).weeklyLocked, true);
+  assert.throws(() => validateBatch1OrderMode({}), OrganizationValidationError);
+  assert.throws(
+    () => validateBatch1OrderMode({ supplyAutoSend: "yes" }),
+    OrganizationValidationError,
+  );
 });

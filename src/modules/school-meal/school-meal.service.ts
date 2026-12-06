@@ -1,4 +1,5 @@
 import { ROLES } from "../../constants/roles";
+import { enforceDailyForBatch1Meal } from "../supply-order/batch1-full-meals";
 import type { Prisma, PrismaClient } from "../../generated/prisma/client";
 import type { AuthPrincipal } from "../../types/auth";
 import {
@@ -162,9 +163,12 @@ export function createSchoolMealService(
       await connect(),
       principal,
       SCHOOL_MEAL_MANAGE_PERMISSION,
-      (tx, actor, schoolId) => {
+      async (tx, actor, schoolId) => {
         requireBoard(actor);
-        return operation(tx, schoolId);
+        const result = await operation(tx, schoolId);
+        // Đổi giờ bữa có thể làm xuất hiện bữa giữa Đợt 1 và Đợt 2 (specs/batch1-auto-send).
+        await enforceDailyForBatch1Meal(tx, schoolId);
+        return result;
       },
     );
   }
