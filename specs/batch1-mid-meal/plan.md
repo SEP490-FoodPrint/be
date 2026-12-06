@@ -1,21 +1,29 @@
-# Implementation Plan: Bữa giữa Đợt 1 và Đợt 2
+# Implementation Plan: Nấu bữa sáng ngay khi nhận đủ Đợt 1
 
 **Spec**: [spec.md](./spec.md)
 
-## DB
+Spec này tiếp nối `specs/batch1-meal-attendance` và `specs/batch1-meal-full-order`. Không đổi schema và không có migration.
 
-- Migration `20261224000100_supply_batch1_meal_portions`: bảng `supply_batch1_meal_portions` (FR-001); Prisma model `SupplyBatch1MealPortion`.
+## Module `supply-order`
 
-## Code
+- `batch1-full-meals.ts`: thêm `loadFullBatch1MealIds(tx, schoolId)`. Hàm trả id của các bữa sáng (đọc qua `loadFullBatch1Meals`), dùng để lọc mẻ theo `school_meal_id`.
 
-- `src/modules/supply-order/mid-meal.ts`: `midMealCodes(meals, batch2ReceiptTime)` (thuần) và `loadMidMealPlan` / `savedMidMeals` đọc bữa, mốc `DELIVERY_RECEIPT_BATCH_2` và mốc đã lưu.
-- `fresh-demand.service.ts`: `computeFreshDemand` nhận `midMeals` (mã → khối → suất); Đợt 1 dùng suất bữa giữa, Đợt 2 bỏ bữa giữa; `evaluateBatch2DecisionFromLoaded` bỏ bữa giữa; `saveBatch1Snapshot` lưu bữa giữa; kết quả có `midMeals`.
-- `src/utils/meal-attendance-day.ts`: `summarizeAttendance` nhận danh sách bữa bỏ qua; `roundSampleRepository.attendanceByMeal` truyền bữa giữa đã lưu.
-- `round-dish-planning.ts`: `DemandContext.midMeals`; `mealPortions` theo bữa giữa; `demandContext` bỏ bữa giữa ở Đợt 2; mẫu `CUT` cho mẻ bữa giữa; `refreshCompensations` bỏ mẻ/gia vị bữa giữa.
-- `supply-round.repository.ts`: `midMealPortions`, `cutSampleRows` bỏ bữa giữa, `midMealBatches`.
-- `supply-round.service.ts`: `confirmMidMeals` trong `afterDayProgress`; `restoreStockCompensations` bỏ mẻ bữa giữa.
-- `supply-week`: `demandDay` trả `midMeals`.
+## Module `supply-round`
 
-## Tests
+- `round-dish-planning.ts`:
+  - Ở `planRoundDish`, thêm `fullPlan`: phase là `ROUND1` và bữa thuộc `context.fullMeals`. Với `fullPlan`:
+    - `minimumPerBatch` theo mẫu;
+    - `absorbLeftovers` bật;
+    - bỏ `createLeftovers`;
+    - chiến lược mẫu là `CUT`.
+  - `refreshCompensations`: bỏ mẻ và gia vị dùng chung của bữa sáng khi cộng phần mẫu đã cắt.
+- `supply-round.repository.ts`:
+  - `cutSampleRows` nhận thêm `excludeMealIds`.
+  - Thêm `fullMealBatches(tx, round1Id, schoolMealIds)`: lấy mẻ Đợt 1 chưa hủy, chưa nấu xong.
+- `supply-round.service.ts`:
+  - Thêm `confirmFullMeals(tx, schoolId, deliveryDate, at)`, gọi trong `afterDayProgress` sau khi khóa hai đợt và trước `finalizeReceivedDay`. `readyBatches` đã bỏ mẻ `CONFIRMED` nên `finalizeReceivedDay` không đổi.
+  - `restoreStockCompensations` bỏ bữa sáng.
 
-- `tests/batch1-mid-meal.test.ts` (đăng ký vào `test:unit`).
+## Test
+
+- `tests/batch1-mid-meal.test.ts`: dùng tx giả cho `confirmFullMeals`, kiểm cả hai trường hợp: đủ điều kiện và còn đơn chưa nhận. Đăng ký file vào `test:unit`.

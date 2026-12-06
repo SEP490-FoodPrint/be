@@ -1,53 +1,50 @@
-# Feature Specification: Bữa giữa Đợt 1 và Đợt 2
+# Feature Specification: Nấu bữa sáng ngay khi nhận đủ Đợt 1
 
 **Feature Branch**: `feat/batch1-mid-meal`
 
-**Created**: 2026-12-05
+**Created**: 2026-12-05 (viết lại 2026-12-06)
 
-**Status**: Approved (User duyệt 05/12/2026)
+**Status**: Approved (User duyệt 06/12/2026)
 
-**Input**: Trường cấu hình được nhiều bữa (`school_meals`). Hai bữa trưa và xế chiều vẫn chế biến sau khi nhận đủ cả hai đợt. Bữa phát **trước khi Đợt 2 về** (ví dụ xế sáng 08:30, Đợt 2 về 09:30) không chờ được Đợt 2: Đợt 1 ngoài phần cố định ~50% giao thêm đủ suất cho bữa đó, bữa đó nấu ngay khi Đợt 1 nhận đủ. Tiền đề: `specs/dynamic-school-meals/`, `specs/school-meal-time-rules/`, `specs/weekly-batch1-order/`.
+**Input**: Bữa giữa Đợt 1 và Đợt 2 ("bữa sáng") đã có điểm danh hôm trước (`specs/batch1-meal-attendance`). Bữa này cũng đã được đặt đủ ở Đợt 1 và lập mẻ Đợt 1 đủ suất (`specs/batch1-meal-full-order`). Tuy vậy, mẻ bữa sáng vẫn chỉ chuyển "chính thức" khi xong cả Đợt 2. Mẫu lưu của bữa sáng khi nấu chung cũng vẫn chờ Đợt 2 đặt bù. Hệ quả là bếp không nấu được bữa sáng trước khi Đợt 2 về. Spec này bổ sung phần còn thiếu để bữa sáng nấu được bằng hàng Đợt 1.
 
 ## Clarifications
 
-### Session 2026-12-05
+### Session 2026-12-06
 
-- Bữa giữa đặt 100% sĩ số đăng ký của từng khối ở Đợt 1 (không chia 50%), không có phần ở Đợt 2.
-- Hệ thống tự nhận biết bữa giữa theo giờ, không thêm cấu hình: bữa đang hoạt động có hạn nấu xong (`cook_cutoff`, thiếu thì dùng `serving_start`) **sớm hơn** mốc "Nhận đơn hàng đợt 2" (`DELIVERY_RECEIPT_BATCH_2`). Trường chưa có mốc Đợt 2 hoặc bữa chưa có giờ → không có bữa giữa (như cũ). Luật áp như nhau cho `LUNCH`/`AFTERNOON`.
-- Loại bữa và suất được chốt khi tạo Đợt 1 (lưu theo ngày); BGH đổi giờ sau đó không đổi đơn đã gửi.
-- Mẫu lưu của bữa giữa cắt từ mẻ Đợt 1 (cả nấu riêng và nấu chung), không bù ở Đợt 2.
-- Bữa phát trước cả khi Đợt 1 về: ngoài phạm vi. Ngày không có đồ tươi (`ROUND1_NO_FRESH`): giữ nguyên.
+- Bản đầu của spec này (05/12, đặt 100% sĩ số đăng ký và chốt vào bảng `supply_batch1_meal_portions`) được thay bằng hai spec trên. Bản này bỏ bảng chốt riêng, vì điểm danh bữa sáng đã khóa sau hạn.
+- "Bữa sáng" theo đúng định nghĩa của `specs/batch1-meal-attendance`: bữa đang hoạt động có giờ bắt đầu phát sau mốc "Nhận đơn hàng đợt 1" và trước mốc "Nhận đơn hàng đợt 2" của trường. Code dùng `loadFullBatch1Meals`.
+- Mẻ bữa sáng chuyển chính thức khi thỏa cả hai điều kiện:
+  - mọi đơn Đợt 1 của ngày đã nhận đủ;
+  - mọi mẻ của bữa sáng đó đã duyệt Đợt 1.
+
+  Mẻ không chờ Đợt 2 hay quyết định "không cần Đợt 2". Kiểm tồn kho giữ chỗ và gia vị như khi chuyển chính thức bình thường. Luật giờ nấu của bữa giữ nguyên.
+
+- Mẫu lưu của bữa sáng cắt ngay trong mẻ Đợt 1, cả khi trường nấu riêng theo lô lẫn nấu chung, vì bữa sáng không có Đợt 2 để đặt hay bù mẫu. Phần dư lô Đợt 1 của bữa sáng dồn vào mẻ, không để lại cho Đợt 2.
+- Mẫu đã cắt của bữa sáng không tính vào phần bù mẫu của Đợt 2, và không được trả lại bằng tồn kho khi Đợt 2 về.
+- Các bữa khác giữ nguyên quy trình hai đợt. Ngày không đồ tươi (`ROUND1_NO_FRESH`) giữ nguyên.
 
 ## User Scenarios & Testing _(mandatory)_
 
-### User Story 1 - BQL NL đặt Đợt 1 có bữa giữa (Priority: P1)
+### User Story 1 - Bếp nấu bữa sáng trước khi Đợt 2 về (Priority: P1)
 
-1. **Given** trường có bữa xế sáng (hạn nấu 08:15) và mốc nhận Đợt 2 là 09:30, **When** xem nhu cầu tuần, **Then** mỗi ngày có xế sáng hiển thị bữa giữa và suất 100% từng khối; lượng đặt = 50% các bữa thường + 100% bữa giữa.
-2. **When** tạo yêu cầu tuần, **Then** lưu suất bữa giữa theo (ngày, bữa, khối) cùng mốc Đợt 1.
-3. **Given** trường chỉ có trưa/xế chiều (hoặc chưa có mốc Đợt 2), **Then** kết quả như trước.
+1. **Given** trường có bữa sáng 07:00, mốc nhận Đợt 1 là 06:00 và Đợt 2 là 09:00, **When** kho nhận đủ mọi đơn Đợt 1 và mẻ Đợt 1 được lập, **Then** mẻ bữa sáng chuyển chính thức ngay; mẻ bữa trưa vẫn chờ Đợt 2.
+2. **Given** còn một đơn Đợt 1 chưa nhận, **Then** mẻ bữa sáng chưa chính thức.
 
-### User Story 2 - Bếp nấu bữa giữa ngay sau Đợt 1 (Priority: P1)
+### User Story 2 - Mẫu lưu bữa sáng lấy ở Đợt 1 (Priority: P1)
 
-1. **Given** mọi đơn Đợt 1 của ngày đã nhận và mẻ Đợt 1 đã lập, **Then** mẻ của bữa giữa chuyển "Chính thức" (`CONFIRMED`) ngay, không chờ Đợt 2; luật giờ bữa ăn hiện hành vẫn áp khi bấm "Nấu".
-2. Mẻ bữa giữa luôn cắt mẫu trong mẻ, kể cả trường nấu chung.
-
-### User Story 3 - Đợt 2 bỏ qua bữa giữa (Priority: P1)
-
-1. **When** tính Đợt 2, **Then** bữa giữa không có suất, không tính thiếu hụt Đợt 1, không bù mẫu, không ảnh hưởng quyết định "không cần Đợt 2".
-2. Lớp chưa chốt điểm danh bữa giữa không chặn tạo Đợt 2.
-3. Mẻ Đợt 2 không gộp vào mẻ bữa giữa; trưa/xế chiều xác nhận như cũ.
+1. **Given** trường nấu chung, **When** lập mẻ Đợt 1 cho bữa sáng, **Then** mẫu cắt ngay trong mẻ và Đợt 2 không đặt hay bù mẫu cho bữa sáng.
 
 ## Requirements _(mandatory)_
 
-- **FR-001**: Migration bảng `supply_batch1_meal_portions` (school_id, delivery_date, school_meal_id, grade_id, portions ≥ 0, created_at), khóa chính 4 cột, FK tới `school_meals(id, school_id)` và `school_grades(school_id, id)`.
-- **FR-002**: Hàm thuần nhận biết bữa giữa theo luật ở Clarifications.
-- **FR-003**: Nhu cầu Đợt 1 (`loadFreshDemand(…, 1)`): bữa giữa dùng 100% suất kế hoạch khối; khi đã có mốc thì đọc mốc. Kết quả trả `midMeals` (mã, tên, suất theo khối). `saveBatch1Snapshot` lưu thêm suất bữa giữa.
-- **FR-004**: Nhu cầu Đợt 2, quyết định "không cần Đợt 2" và kiểm tra lớp chưa chốt bỏ qua bữa giữa đã chốt ở mốc.
-- **FR-005**: Lập mẻ Đợt 1 dùng suất bữa giữa từ mốc; lập mẻ Đợt 2 không có suất/thiếu hụt của bữa giữa; mẻ bữa giữa dùng mẫu `CUT`; phần bù mẫu Đợt 2 và hoàn mẫu kho bỏ mẻ bữa giữa.
-- **FR-006**: Sau khi nhận hàng/lập mẻ: khi Đợt 1 `READY`/`CLOSED`, mọi đơn Đợt 1 đã nhận và mọi mẻ Đợt 1 của bữa giữa đã `ROUND1_APPROVED` → kiểm tồn rồi chuyển các mẻ đó sang `CONFIRMED`.
-- **FR-007**: `GET /supply-request-weeks/demand` trả `midMeals` từng ngày.
+- **FR-001**: Khi Đợt 1 sẵn sàng và mọi đơn Đợt 1 đã nhận đủ, mẻ Đợt 1 của bữa sáng chuyển chính thức. Điều kiện là cả bữa đó đều ở trạng thái đã duyệt Đợt 1. Bước này chạy trước khi xét chuyển chính thức cả ngày.
+- **FR-002**: Lập mẻ Đợt 1 cho bữa sáng như sau:
+  - cắt mẫu trong mẻ (`CUT`) ở mọi chế độ nấu;
+  - đảm bảo lượng tối thiểu cho mẫu;
+  - dồn phần dư lô vào mẻ, không tạo phần dư chờ Đợt 2.
+- **FR-003**: Phần bù mẫu Đợt 2 bỏ mẫu đã cắt của bữa sáng, kể cả gia vị dùng chung. Việc trả mẫu bằng tồn kho khi Đợt 2 về cũng bỏ bữa sáng.
 
 ## Success Criteria _(mandatory)_
 
-- **SC-001**: Test thuần: nhận biết bữa giữa; Đợt 1 100% cho bữa giữa; Đợt 2 bỏ bữa giữa; điểm danh bỏ bữa giữa; trường 2 bữa cũ không đổi.
-- **SC-002**: `tsc`, ESLint, Prettier, `test:unit` đạt. Migration chạy được trên PostgreSQL local.
+- **SC-001**: `tests/batch1-mid-meal.test.ts` qua.
+- **SC-002**: `tsc`, ESLint, Prettier sạch; `npm run test:unit` không giảm số test qua.

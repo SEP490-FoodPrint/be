@@ -12,7 +12,10 @@ import { HttpError } from "../../utils/http-error";
 import { convertQuantity } from "../../utils/quantity-conversion";
 import { directUseWasteRate, grossFromNet } from "../../utils/waste-rate";
 import { kitchenRepository } from "../kitchen/kitchen.repository";
-import { loadFullBatch1Meals } from "../supply-order/batch1-full-meals";
+import {
+  loadFullBatch1MealIds,
+  loadFullBatch1Meals,
+} from "../supply-order/batch1-full-meals";
 import {
   assertNotSealed,
   isCookingBatchSealed,
@@ -1167,6 +1170,10 @@ export async function planRoundDish(
       : null;
   for (const plan of plans) {
     const key = plan.key;
+    // Bữa sáng nấu ngay sau Đợt 1, không có Đợt 2 để lấy mẫu: luôn cắt mẫu trong mẻ (specs/batch1-mid-meal).
+    const fullPlan =
+      phase === "ROUND1" &&
+      Boolean(context.fullMeals?.codes.has(plan.meal.mealType));
     // Gia vị dùng chung giữ theo tổng suất của bữa, theo từng thực đơn khối.
     // Các món cùng bữa dùng chung lượng gia vị đã giữ (có thể đã cắt mẫu): chỉ giữ lần đầu.
     for (const member of plan.members) {
@@ -1292,28 +1299,30 @@ export async function planRoundDish(
         }))
         .filter((lot) => lot.quantity.gt(0)),
     }));
-    const minimum = cutting
-      ? new Map(
-          fresh.flatMap((line) => {
-            const sample = plan.lines.find(
-              (row) => row.ingredientEntryId === line.ingredientEntryId,
-            );
-            return sample
-              ? [[line.ingredientEntryId, needIn(sample, line.unit)] as const]
-              : [];
-          }),
-        )
-      : undefined;
+    const minimum =
+      cutting || fullPlan
+        ? new Map(
+            fresh.flatMap((line) => {
+              const sample = plan.lines.find(
+                (row) => row.ingredientEntryId === line.ingredientEntryId,
+              );
+              return sample
+                ? [[line.ingredientEntryId, needIn(sample, line.unit)] as const]
+                : [];
+            }),
+          )
+        : undefined;
     const result = planBatchesByLots({
       portions: new Decimal(plan.portions),
       mode,
       fresh,
       stock,
       minimumPerBatch: minimum,
-      absorbLeftovers: round.batchNo === 2,
+      // Bữa sáng không có Đợt 2 để dùng phần dư: dồn hết vào mẻ.
+      absorbLeftovers: round.batchNo === 2 || fullPlan,
     });
     const primaryMeal = plan.members[0].writeMeal;
-    if (phase === "ROUND1" && result.leftovers.length)
+    if (phase === "ROUND1" && !fullPlan && result.leftovers.length)
       await samples.createLeftovers(
         tx,
         result.leftovers.map((lot) => ({
@@ -1461,7 +1470,7 @@ export async function planRoundDish(
         phase === "ROUND1_NO_FRESH"
           ? "STOCK"
           : phase === "ROUND1"
-            ? mode === "SEPARATE_BY_LOT"
+            ? mode === "SEPARATE_BY_LOT" || fullPlan
               ? "CUT"
               : "ROUND2_ORDER"
             : phase === "ROUND2_COMBINE" || usesLeftover
@@ -1558,7 +1567,10 @@ export async function refreshCompensations(
   round1: RoundKey & { id: string },
 ) {
   const totals: CutTotals = new Map();
-  for (const row of await samples.cutSampleRows(tx, round1.id)) {
+  // Bữa sáng (specs/batch1-mid-meal) không có Đợt 2 để bù mẫu.
+  const fullMeals = await loadFullBatch1Meals(tx, round1.schoolId);
+  const fullMealIds = await loadFullBatch1MealIds(tx, round1.schoolId);
+  for (const row of await samples.cutSampleRows(tx, round1.id, fullMealIds)) {
     const entryId =
       row.IngredientLot.DeliveryItem.ingredientEntryId ??
       row.IngredientLot.DeliveryItem.SupplyRequestItem?.ingredientEntryId;
@@ -1567,14 +1579,17 @@ export async function refreshCompensations(
   const occurrences = await repository.occurrences(tx, round1);
   const meals = [
     ...new Map(
-      occurrences.map((row) => [
-        `${row.menuDayId}|${mealCodeOf(row)}`,
-        mealKey(row),
-      ]),
+      occurrences
+        .filter((row) => !fullMeals.has(mealCodeOf(row)))
+        .map((row) => [`${row.menuDayId}|${mealCodeOf(row)}`, mealKey(row)]),
     ).values(),
   ];
   const hasCutBatch = await tx.cookingBatch.count({
-    where: { BatchGroup: { supplyRoundId: round1.id }, sampleStrategy: "CUT" },
+    where: {
+      BatchGroup: { supplyRoundId: round1.id },
+      sampleStrategy: "CUT",
+      ...(fullMealIds.length ? { schoolMealId: { notIn: fullMealIds } } : {}),
+    },
   });
   if (hasCutBatch && meals.length)
     for (const row of await repository.seasoningSamples(tx, meals)) {

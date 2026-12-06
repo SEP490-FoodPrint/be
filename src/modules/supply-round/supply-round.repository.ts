@@ -55,6 +55,18 @@ export const supplyRoundRepository = {
       orderBy: { id: "asc" },
     });
   },
+  /** Mẻ Đợt 1 của bữa giữa Đợt 1 và Đợt 2 (chưa hủy, chưa nấu xong) — specs/batch1-mid-meal. */
+  fullMealBatches(tx: Tx, round1Id: string, schoolMealIds: readonly string[]) {
+    return tx.cookingBatch.findMany({
+      where: {
+        BatchGroup: { supplyRoundId: round1Id },
+        schoolMealId: { in: [...schoolMealIds] },
+        status: { notIn: ["CANCELLED", "COMPLETED"] },
+      },
+      select: kitchenDetailSelect,
+      orderBy: { id: "asc" },
+    });
+  },
   parts(tx: Tx, batchIds: string[]) {
     return tx.cookingBatchRoundPart.findMany({
       where: {
@@ -1043,8 +1055,15 @@ export const roundSampleRepository = {
       },
     });
   },
-  /** Mẻ Đợt 1 đã cắt mẫu: dòng lô có phần mẫu, kèm loại xử lý của nguyên liệu. */
-  cutSampleRows(tx: Tx, supplyRoundId: string) {
+  /**
+   * Mẻ Đợt 1 đã cắt mẫu: dòng lô có phần mẫu, kèm loại xử lý của nguyên liệu.
+   * `excludeMealIds`: bữa giữa Đợt 1 và Đợt 2 (specs/batch1-mid-meal), mẫu không bù/trả ở Đợt 2.
+   */
+  cutSampleRows(
+    tx: Tx,
+    supplyRoundId: string,
+    excludeMealIds: readonly string[] = [],
+  ) {
     return tx.cookingBatchLot.findMany({
       where: {
         sampleQuantity: { gt: 0 },
@@ -1052,6 +1071,9 @@ export const roundSampleRepository = {
           BatchGroup: { supplyRoundId },
           sampleStrategy: "CUT",
           status: { notIn: ["CANCELLED", "COMPLETED"] },
+          ...(excludeMealIds.length
+            ? { schoolMealId: { notIn: [...excludeMealIds] } }
+            : {}),
         },
       },
       select: {
