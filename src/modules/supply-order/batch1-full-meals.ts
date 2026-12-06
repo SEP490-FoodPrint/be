@@ -39,6 +39,20 @@ export async function loadFullBatch1Meals(
   );
 }
 
+/** Id của các bữa giữa Đợt 1 và Đợt 2 (specs/batch1-mid-meal): lọc mẻ theo `school_meal_id`. */
+export async function loadFullBatch1MealIds(
+  tx: Prisma.TransactionClient,
+  schoolId: string,
+): Promise<string[]> {
+  const codes = await loadFullBatch1Meals(tx, schoolId);
+  if (!codes.size) return [];
+  const meals = await tx.schoolMeal.findMany({
+    where: { schoolId, code: { in: [...codes] } },
+    select: { id: true },
+  });
+  return meals.map(({ id }) => id);
+}
+
 /**
  * Trường có bữa giữa Đợt 1 và Đợt 2 phải nhập Đợt 1 theo ngày (specs/batch1-auto-send): sau khi BGH đổi
  * giờ bữa hoặc mốc làm xuất hiện bữa này, chuyển trường đang "theo tuần" sang "theo ngày".
