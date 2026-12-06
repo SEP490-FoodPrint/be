@@ -203,9 +203,11 @@ export function createRoundNotifier(
     }
     const date = formatDateDMY(key.deliveryDate);
     const names = dishes.map((dish) => dish.name).sort();
-    const subject = `[FoodPrint] Đợt 2 ngày ${date} cần duyệt bổ sung lưu mẫu (${names.length} món)`;
+    const subject = `[FoodPrint] Đợt ${key.batchNo} ngày ${date} cần duyệt bổ sung lưu mẫu (${names.length} món)`;
     const isoDate = key.deliveryDate.toISOString().slice(0, 10);
-    const url = appLink(`/school/supply-round-plan?date=${isoDate}&batchNo=2`);
+    const url = appLink(
+      `/school/supply-round-plan?date=${isoDate}&batchNo=${key.batchNo}`,
+    );
     const idempotency = `bug2-e1:${shortHash(
       [
         roundId,
@@ -219,21 +221,23 @@ export function createRoundNotifier(
       subject,
       (fullName) => ({
         title: subject,
-        preheader: `${names.length} món Đợt 2 ngày ${date} chờ kho duyệt bổ sung lưu mẫu.`,
+        preheader: `${names.length} món Đợt ${key.batchNo} ngày ${date} chờ kho duyệt bổ sung lưu mẫu.`,
         greeting: `Kính gửi ${fullName},`,
         intro: [
-          "Hệ thống đã lập mẻ Đợt 2 và các món dưới đây cần nhà cung cấp giao thêm nguyên liệu để lưu mẫu. Vui lòng duyệt để nhà cung cấp xác nhận bổ sung.",
+          `Hệ thống đã lập mẻ Đợt ${key.batchNo} và các món dưới đây cần nhà cung cấp giao thêm nguyên liệu để lưu mẫu. Vui lòng duyệt để nhà cung cấp xác nhận bổ sung.`,
         ],
         fields: [
           { label: "Trường", value: school?.name ?? "Không có thông tin" },
-          { label: "Ngày giao", value: `${date} · Đợt 2` },
+          { label: "Ngày giao", value: `${date} · Đợt ${key.batchNo}` },
           { label: "Món cần duyệt", value: names.join(", "), block: true },
         ],
         bullets: [...totals].map(([groupKey, total]) => {
           const [label, unit] = JSON.parse(groupKey) as [string, string];
           return `${label}: ${quantityText(total, unit)}`;
         }),
-        ...(url ? { action: { label: "Mở kế hoạch mẻ Đợt 2", url } } : {}),
+        ...(url
+          ? { action: { label: `Mở kế hoạch mẻ Đợt ${key.batchNo}`, url } }
+          : {}),
       }),
       idempotency,
     );
@@ -251,7 +255,9 @@ export function createRoundNotifier(
         supplierId: true,
         supplyRequestId: true,
         School: { select: { name: true } },
-        SupplyRequest: { select: { requestedDeliveryDate: true } },
+        SupplyRequest: {
+          select: { requestedDeliveryDate: true, batchNo: true },
+        },
       },
     });
     if (!delivery) return;
@@ -297,6 +303,7 @@ export function createRoundNotifier(
               : [];
           })
         : [];
+    const batchNo = delivery.SupplyRequest?.batchNo ?? 2;
     const date = delivery.SupplyRequest?.requestedDeliveryDate
       ? formatDateDMY(delivery.SupplyRequest.requestedDeliveryDate)
       : "Không có thông tin";
@@ -319,12 +326,12 @@ export function createRoundNotifier(
         greeting: `Kính gửi ${fullName},`,
         intro: [
           kind === "TOP_UP"
-            ? 'Kho trường đã duyệt kế hoạch mẻ Đợt 2. Vui lòng chuẩn bị thêm phần nguyên liệu lưu mẫu dưới đây và bấm "Xác nhận lấy thêm" trước khi vận chuyển.'
-            : "Kế hoạch mẻ Đợt 2 đã chốt và chuyến này không cần bổ sung lưu mẫu. Vui lòng nhập giờ dự kiến đến trường và biển số xe để bắt đầu giao.",
+            ? `Kho trường đã duyệt kế hoạch mẻ Đợt ${batchNo}. Vui lòng chuẩn bị thêm phần nguyên liệu lưu mẫu dưới đây và bấm "Xác nhận lấy thêm" trước khi vận chuyển.`
+            : `Kế hoạch mẻ Đợt ${batchNo} đã chốt và chuyến này không cần bổ sung lưu mẫu. Vui lòng nhập giờ dự kiến đến trường và biển số xe để bắt đầu giao.`,
         ],
         fields: [
           { label: "Trường", value: delivery.School.name },
-          { label: "Ngày giao", value: `${date} · Đợt 2` },
+          { label: "Ngày giao", value: `${date} · Đợt ${batchNo}` },
           { label: "Chuyến", value: delivery.deliveryNo },
         ],
         ...(lots.length ? { bullets: lots } : {}),

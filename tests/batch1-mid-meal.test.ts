@@ -49,6 +49,10 @@ function fixture(options: {
     supplyRound: {
       findUnique: () => Promise.resolve({ id: "round1", status: "READY" }),
     },
+    // Nấu chung: chốt theo đủ đơn Đợt 1 (nấu riêng chốt sớm theo lô, specs/batch1-meal-sample-topup).
+    school: {
+      findUnique: () => Promise.resolve({ cookingMode: "COMBINE_LOTS" }),
+    },
     supplyRequest: {
       findMany: () =>
         Promise.resolve([
