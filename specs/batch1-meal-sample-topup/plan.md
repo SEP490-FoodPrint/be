@@ -15,8 +15,8 @@
 
 ## Module `supply-round`
 
-- `round-dish-planning.ts`: phase `ROUND1_BATCH1`, `TOP_UP` cho món bữa sáng, `refreshCompensations` bỏ món bữa sáng.
-- `supply-round.service.ts`: lập/duyệt/lập lại mẻ cho Đợt 1, `finalizeBatch1MealBatches`, `finalizeReceivedDay` chốt mẻ bữa sáng trước.
+- `round-dish-planning.ts`: phase `ROUND1_BATCH1` dùng `TOP_UP` và dồn phần dư vào mẻ; `ROUND1` giữ cách cắt mẫu bữa sáng của `batch1-mid-meal`; `refreshCompensations` bỏ món bữa sáng.
+- `supply-round.service.ts`: lập/duyệt/lập lại mẻ cho Đợt 1; `confirmFullMeals` (gộp với `batch1-mid-meal`) thêm nhánh chốt sớm theo lô cho trường nấu riêng; `finalizeReceivedDay` gọi trước khi chốt cả ngày.
 - `supply-round.repository.ts`: `roundLots` theo FR-005; `hasRoundDishBatch`, `receivedBatchLotIds`, `resetRound1Dish`.
 - `supply-round-notification.ts`: nhãn đợt theo `batchNo`.
 

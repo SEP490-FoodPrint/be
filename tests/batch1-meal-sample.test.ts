@@ -1339,7 +1339,7 @@ void test("T24-1 planning & early confirm: bữa Đợt 1 nấu riêng dùng TOP
   assert.equal(phoBatch.status, "CONFIRMED");
 });
 
-void test("T24-1 COMBINE_LOTS & không có bữa Đợt 1: giữ nguyên luồng cũ (không tạo mẫu TOP_UP cho bữa sáng)", async () => {
+void test("T24-1 COMBINE_LOTS & không có bữa Đợt 1: không tạo mẫu TOP_UP; nấu chung cắt mẫu bữa sáng trong mẻ Đợt 1 (specs/batch1-mid-meal)", async () => {
   const noMealHarness = createRoundFlowHarness({
     hasBatch1Meal: false,
     cookingMode: "SEPARATE_BY_LOT",
@@ -1376,7 +1376,8 @@ void test("T24-1 COMBINE_LOTS & không có bữa Đợt 1: giữ nguyên luồng
     "system",
     "ROUND1",
   );
-  assert.equal(combineHarness.batches[0].sampleStrategy, "ROUND2_ORDER");
+  // Nấu chung: bữa sáng không có Đợt 2 để đặt mẫu nên cắt ngay trong mẻ Đợt 1, không TOP_UP.
+  assert.equal(combineHarness.batches[0].sampleStrategy, "CUT");
 });
 
 void test("T24-1 Đợt 2 bù mẫu: bỏ qua nguyên liệu chỉ thuộc bữa Đợt 1, vẫn giữ bù mẫu cho nguyên liệu dùng chung bữa trưa", async () => {

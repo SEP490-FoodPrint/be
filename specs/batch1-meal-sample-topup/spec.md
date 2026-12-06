@@ -19,6 +19,12 @@
 - Gia vị và đồ khô của món bữa sáng vẫn lấy từ kho.
 - Đợt 2 không bù mẫu cho món bữa sáng.
 
+### Ghép với `specs/batch1-mid-meal` (User quyết định 06/12/2026)
+
+- Trường nấu riêng theo lô: theo spec này (`TOP_UP`, kho duyệt, đơn NCC 4 bước). Món bữa sáng chưa có mẻ sớm khi lập `ROUND1` thì cắt mẫu trong mẻ như `batch1-mid-meal`.
+- Trường nấu chung: theo `batch1-mid-meal` (cắt mẫu bữa sáng trong mẻ Đợt 1, Đợt 2 không đặt hay bù mẫu bữa sáng).
+- Một cơ chế chốt mẻ bữa sáng (`confirmFullMeals`): nấu chung chờ Đợt 1 sẵn sàng và mọi đơn Đợt 1 đã nhận; nấu riêng chốt sớm khi mọi lô của các mẻ bữa đó đã nhận. Một bữa chỉ chốt khi mọi mẻ còn mở của bữa đã duyệt Đợt 1.
+
 ## User Scenarios & Testing _(mandatory)_
 
 ### User Story 1 - Nhà cung cấp hàng bữa sáng có bước lưu mẫu (Priority: P1)
@@ -37,11 +43,11 @@
 
 - **FR-001**: `requiresSupplyRoundSampleStep` quyết định luồng 4 bước: Đợt 2 nấu riêng, hoặc Đợt 1 nấu riêng có nguyên liệu món bữa sáng; dùng ở chi tiết đơn NCC và khi tạo chuyến.
 - **FR-002**: Phase `ROUND1_BATCH1` chỉ lập món bữa sáng, chiến lược `TOP_UP`, gia vị/đồ khô giữ từ kho; `ROUND1` bỏ qua món bữa sáng đã có mẻ.
-- **FR-003**: `finalizeBatch1MealBatches` chốt mẻ bữa sáng khi mọi lô đã nhận; gọi khi nhận hàng, khi kho duyệt và khi lập lại mẻ.
+- **FR-003**: `confirmFullMeals` chốt mẻ bữa sáng (nấu riêng: khi mọi lô của bữa đã nhận; nấu chung: theo `batch1-mid-meal`); gọi khi nhận hàng, khi kho duyệt và khi lập lại mẻ.
 - **FR-004**: `refreshCompensations`, `applySampleCompensation` và đánh giá Đợt 2 loại món/nguyên liệu chỉ thuộc bữa sáng.
 - **FR-005**: `roundLots`: lô đang giao dùng lượng nhận trừ phần lấy thêm lưu mẫu; lô đã nhận dùng tồn hiện tại.
 - **FR-006**: Thông báo kho/NCC ghi đúng số đợt thay vì cố định "Đợt 2".
 
 ## Success Criteria _(mandatory)_
 
-- **SC-001**: `tests/batch1-meal-sample.test.ts`, `tests/cooking-batch-shared-planning.test.ts` qua; `npm run test:unit`, `tsc`, ESLint, Prettier sạch.
+- **SC-001**: `tests/batch1-meal-sample.test.ts`, `tests/batch1-mid-meal.test.ts`, `tests/cooking-batch-shared-planning.test.ts` qua; `npm run test:unit`, `tsc`, ESLint, Prettier sạch.
