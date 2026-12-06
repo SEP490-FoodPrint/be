@@ -784,6 +784,7 @@ export const roundSampleRepository = {
         status: true,
         availableQuantity: true,
         receivedQuantity: true,
+        sampleTopUpQuantity: true,
         sourceFacilityId: true,
         DeliveryItem: {
           select: {
@@ -804,13 +805,21 @@ export const roundSampleRepository = {
       // Lô bị khóa của chuyến đã nhận là lô từ chối/khóa kho: bỏ qua.
       if (incoming && row.DeliveryItem.Delivery.status === "RECEIVED")
         return [];
+      // Lô đang giao: lượng gốc chưa gồm phần NCC lấy thêm để lưu mẫu (TASK-24 D4). Lô đã nhận: tồn hiện tại,
+      // vì mẻ bữa Đợt 1 có thể đã nấu (tiêu hao lô) trước khi lập mẻ Đợt 2.
+      const quantity = incoming
+        ? Prisma.Decimal.max(
+            0,
+            row.receivedQuantity.sub(row.sampleTopUpQuantity),
+          )
+        : row.availableQuantity;
       return [
         {
           id: row.id,
           ingredientEntryId,
           unit: row.unit,
           incoming,
-          quantity: incoming ? row.receivedQuantity : row.availableQuantity,
+          quantity,
           sourceFacilityId:
             row.sourceFacilityId ?? row.DeliveryItem.sourceFacilityId ?? null,
         },
@@ -1060,6 +1069,7 @@ export const roundSampleRepository = {
         ingredientLotId: true,
         sampleQuantity: true,
         unit: true,
+        CookingBatch: { select: { ...mealCodeSelect } },
         IngredientLot: {
           select: {
             DeliveryItem: {
@@ -1133,6 +1143,66 @@ export const roundSampleRepository = {
     return tx.school
       .findUnique({ where: { id: schoolId }, select: { cookingMode: true } })
       .then((row) => row?.cookingMode ?? null);
+  },
+  async hasRoundDishBatch(tx: Tx, supplyRoundId: string, dishId: string) {
+    if (!tx.cookingBatch?.findFirst) return false;
+    const row = await tx.cookingBatch.findFirst({
+      where: {
+        dishId,
+        BatchGroup: { supplyRoundId },
+        status: { not: "CANCELLED" },
+      },
+      select: { id: true },
+    });
+    return row !== null;
+  },
+  async receivedBatchLotIds(
+    tx: Tx,
+    schoolId: string,
+    lotIds: readonly string[],
+  ) {
+    if (!lotIds.length) return new Set<string>();
+    const rows = await tx.ingredientLot.findMany({
+      where: {
+        id: { in: [...new Set(lotIds)] },
+        status: "AVAILABLE",
+        DeliveryItem: { Delivery: { schoolId, status: "RECEIVED" } },
+      },
+      select: { id: true },
+    });
+    return new Set(rows.map((row) => row.id));
+  },
+  /** Lập lại món bữa Đợt 1 trước khi nhận hàng: xóa mẻ chờ duyệt / đã duyệt của Đợt 1 (giữ mẻ đã chính thức). */
+  async resetRound1Dish(tx: Tx, round1Id: string, dishId: string) {
+    const batches = await tx.cookingBatch.findMany({
+      where: {
+        dishId,
+        BatchGroup: { supplyRoundId: round1Id },
+        status: { in: ["PENDING_APPROVAL", "ROUND1_APPROVED"] },
+      },
+      select: { id: true, batchGroupId: true },
+    });
+    const ids = batches.map(({ id }) => id);
+    if (ids.length) {
+      await tx.cookingBatchLot.deleteMany({
+        where: { cookingBatchId: { in: ids } },
+      });
+      await tx.cookingBatchDish.deleteMany({
+        where: { cookingBatchId: { in: ids } },
+      });
+      await tx.cookingBatch.deleteMany({ where: { id: { in: ids } } });
+      const groups = [
+        ...new Set(
+          batches
+            .map(({ batchGroupId }) => batchGroupId)
+            .filter((id): id is string => Boolean(id)),
+        ),
+      ];
+      if (groups.length)
+        await tx.cookingBatchGroup.deleteMany({
+          where: { id: { in: groups }, cookingBatches: { none: {} } },
+        });
+    }
   },
   /** Đợt 2 nấu riêng lập lại một món: xóa phần/mẻ Đợt 2 còn lại của món và trả phần dư Đợt 1 (V35). */
   async resetRound2Dish(

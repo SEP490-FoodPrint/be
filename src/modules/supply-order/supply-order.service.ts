@@ -17,6 +17,7 @@ import {
   databaseOperation,
 } from "../../utils/authorization";
 import { HttpError } from "../../utils/http-error";
+import { requiresSupplyRoundSampleStep } from "../school-time-window/batch1-meal";
 import { createIntakeAccessService } from "../account-lifecycle/intake-access.service";
 import {
   createSupplyOrderRepository,
@@ -280,13 +281,33 @@ export function createSupplyOrderService(
         },
       );
       if (!order) throw new HttpError(404, "Không tìm thấy đơn đặt hàng");
+      const checkBatch1Sample =
+        order.orderType === "DIRECT_USE" &&
+        order.batchNo === 1 &&
+        order.School.cookingMode === "SEPARATE_BY_LOT" &&
+        Boolean(order.requestedDeliveryDate) &&
+        (order.supplyRequestItems?.length ?? 0) > 0;
+      const batch1MealIngredientEntryIds = checkBatch1Sample
+        ? ((await databaseOperation(async () =>
+            repository.findBatch1MealIngredientIds?.(
+              order.schoolId,
+              order.requestedDeliveryDate!,
+            ),
+          )) ?? new Set<string>())
+        : new Set<string>();
       return {
         ...mapSupplierList(order, principal),
-        // TASK-10 v8: chỉ Đợt 2 của trường nấu riêng có bước NCC xác nhận bổ sung lưu mẫu (4 bước).
-        requiresSampleStep:
-          order.orderType === "DIRECT_USE" &&
-          order.batchNo === 2 &&
-          order.School.cookingMode === "SEPARATE_BY_LOT",
+        // Đợt 2 nấu riêng hoặc Đợt 1 nấu riêng có nguyên liệu thuộc món bữa Đợt 1 đi luồng 4 bước (D1, D2).
+        requiresSampleStep: requiresSupplyRoundSampleStep({
+          orderType: order.orderType,
+          batchNo: order.batchNo,
+          cookingMode: order.School.cookingMode,
+          requestedDeliveryDate: order.requestedDeliveryDate,
+          requestIngredientEntryIds: (order.supplyRequestItems ?? []).map(
+            (item) => item.ingredientEntryId,
+          ),
+          batch1MealIngredientEntryIds,
+        }),
         note: order.note,
         acceptedByUserId: order.acceptedByUserId,
         items: (order.supplyRequestItems ?? []).map((item) => ({

@@ -54,12 +54,17 @@ import {
  * Lập mẻ theo đợt giao (TASK-10 v8, `.task_specs/TASK-10-v8-sample-cut-batch2-compensation.plan.md`).
  *
  * - ROUND1: sau khi mọi chuyến Đợt 1 đã nhận; nấu riêng cắt mẫu trong mẻ, nấu chung chưa lấy mẫu.
+ * - ROUND1_BATCH1: nấu riêng khi NCC khai báo lô đơn Đợt 1 có hàng cho bữa Đợt 1; chỉ lập món bữa Đợt 1 (TOP_UP, chờ kho duyệt).
  * - ROUND1_NO_FRESH: ngày không có đồ tươi; mỗi món mỗi bữa một mẻ, mẫu giữ thẳng từ kho (V34).
  * - ROUND2_SEPARATE: khi đủ NCC của món khai báo lô; trùng mẻ Đợt 1 thì gộp, khác thì mẻ mới + lấy thêm.
  * - ROUND2_COMBINE: sau khi mọi chuyến Đợt 2 đã nhận; gộp vào mẻ Đợt 1, mẫu cắt khi gộp (V14).
  */
 export type RoundPhase =
-  "ROUND1" | "ROUND1_NO_FRESH" | "ROUND2_SEPARATE" | "ROUND2_COMBINE";
+  | "ROUND1"
+  | "ROUND1_BATCH1"
+  | "ROUND1_NO_FRESH"
+  | "ROUND2_SEPARATE"
+  | "ROUND2_COMBINE";
 
 type Tx = Prisma.TransactionClient;
 type D = Prisma.Decimal;
@@ -963,10 +968,10 @@ export async function planRoundDish(
     throw new HttpError(409, "Chưa có chế độ nấu. Liên hệ BGH.");
   const mode: CookingMode =
     phase === "ROUND1_NO_FRESH" ? "COMBINE_LOTS" : school.cookingMode;
-  const meals = occurrences.map(mealKey);
+  const allMeals = occurrences.map(mealKey);
   await repository.lockMenus(
     tx,
-    meals.map(({ menuDayId }) => menuDayId),
+    allMeals.map(({ menuDayId }) => menuDayId),
   );
   const context = await demandContext(
     tx,
@@ -974,14 +979,23 @@ export async function planRoundDish(
     schoolId,
     phase === "ROUND1_NO_FRESH",
   );
+  // Khi lập sớm theo khai báo lô Đợt 1, chỉ lập phần xuất hiện ở bữa Đợt 1; phần bữa khác giữ nguyên cho ROUND1.
+  const activeOccurrences =
+    phase === "ROUND1_BATCH1" && context.fullMeals?.codes.size
+      ? occurrences.filter((occ) =>
+          context.fullMeals!.codes.has(mealCodeOf(occ)),
+        )
+      : occurrences;
+  const meals = activeOccurrences.map(mealKey);
   const policy = await organizationRepository.findSamplePolicy(schoolId, tx);
   const unitGroups = await measurementUnitGroups(
     tx,
-    occurrences.map(({ Dish }) => Dish.standardUnit),
+    activeOccurrences.map(({ Dish }) => Dish.standardUnit),
   );
   const plans: MealPlan[] = [];
+  let skippedBatch1Planned = false;
   for (const [index, meal] of meals.entries()) {
-    const occurrence = occurrences[index];
+    const occurrence = activeOccurrences[index];
     const configuredMeal = school.schoolMeals?.find(
       ({ code }) => code === meal.mealType,
     );
@@ -1017,11 +1031,20 @@ export async function planRoundDish(
             batch.status !== "CANCELLED" &&
             batch.dishes.some(({ dishId }) => dishId === occurrence.dishId),
         )
-      )
+      ) {
+        if (
+          phase === "ROUND1" &&
+          mode === "SEPARATE_BY_LOT" &&
+          context.fullMeals?.codes.has(meal.mealType)
+        ) {
+          skippedBatch1Planned = true;
+          continue;
+        }
         throw new HttpError(
           409,
           "Món đã có mẻ trong bữa ăn; cần đối chiếu trước khi lập mẻ theo đợt",
         );
+      }
     }
     const shared = new Set(
       menu.mealSeasonings.map(({ ingredientEntryId }) => ingredientEntryId),
@@ -1129,8 +1152,10 @@ export async function planRoundDish(
     plan.recipe =
       plan.members.length > 1 ? weightedRecipe(plan.members) : primary.recipe;
   }
-  if (!plans.length)
+  if (!plans.length) {
+    if (skippedBatch1Planned) return randomUUID().replaceAll("-", "");
     throw new HttpError(409, "Chưa có số suất của đợt cho món trong thực đơn");
+  }
 
   const entryIds = [
     ...new Set(
@@ -1155,6 +1180,7 @@ export async function planRoundDish(
       : null;
   const cutting =
     (phase === "ROUND1" && mode === "SEPARATE_BY_LOT") ||
+    phase === "ROUND1_BATCH1" ||
     phase === "ROUND2_SEPARATE";
 
   const round1Context =
@@ -1304,16 +1330,20 @@ export async function planRoundDish(
           }),
         )
       : undefined;
+    const isBatch1Separate =
+      round.batchNo === 1 &&
+      mode === "SEPARATE_BY_LOT" &&
+      Boolean(context.fullMeals?.codes.has(plan.meal.mealType));
     const result = planBatchesByLots({
       portions: new Decimal(plan.portions),
       mode,
       fresh,
       stock,
       minimumPerBatch: minimum,
-      absorbLeftovers: round.batchNo === 2,
+      absorbLeftovers: round.batchNo === 2 || isBatch1Separate,
     });
     const primaryMeal = plan.members[0].writeMeal;
-    if (phase === "ROUND1" && result.leftovers.length)
+    if (phase === "ROUND1" && !isBatch1Separate && result.leftovers.length)
       await samples.createLeftovers(
         tx,
         result.leftovers.map((lot) => ({
@@ -1460,13 +1490,15 @@ export async function planRoundDish(
       const strategy =
         phase === "ROUND1_NO_FRESH"
           ? "STOCK"
-          : phase === "ROUND1"
-            ? mode === "SEPARATE_BY_LOT"
-              ? "CUT"
-              : "ROUND2_ORDER"
-            : phase === "ROUND2_COMBINE" || usesLeftover
-              ? "CUT"
-              : "TOP_UP";
+          : isBatch1Separate
+            ? "TOP_UP"
+            : phase === "ROUND1"
+              ? mode === "SEPARATE_BY_LOT"
+                ? "CUT"
+                : "ROUND2_ORDER"
+              : phase === "ROUND2_COMBINE" || usesLeftover
+                ? "CUT"
+                : "TOP_UP";
       const samplePolicy: { fresh: SamplePolicy; stock: SamplePolicy } | null =
         strategy === "ROUND2_ORDER"
           ? null
@@ -1542,7 +1574,9 @@ export async function planRoundDish(
     await applyMealSeasoningSample(
       tx,
       plan.meal,
-      phase === "ROUND1" ? stockBatches : [...stockBatches, ...cutBatches],
+      phase === "ROUND1" || phase === "ROUND1_BATCH1"
+        ? stockBatches
+        : [...stockBatches, ...cutBatches],
       "STOCK",
     );
   }
@@ -1557,14 +1591,19 @@ export async function refreshCompensations(
   tx: Tx,
   round1: RoundKey & { id: string },
 ) {
+  const batch1Meals = await loadFullBatch1Meals(tx, round1.schoolId);
   const totals: CutTotals = new Map();
   for (const row of await samples.cutSampleRows(tx, round1.id)) {
+    if (row.CookingBatch && batch1Meals.has(mealCodeOf(row.CookingBatch)))
+      continue;
     const entryId =
       row.IngredientLot.DeliveryItem.ingredientEntryId ??
       row.IngredientLot.DeliveryItem.SupplyRequestItem?.ingredientEntryId;
     if (entryId) addCut(totals, entryId, row.sampleQuantity, row.unit);
   }
-  const occurrences = await repository.occurrences(tx, round1);
+  const occurrences = (await repository.occurrences(tx, round1)).filter(
+    (row) => !batch1Meals.has(mealCodeOf(row)),
+  );
   const meals = [
     ...new Map(
       occurrences.map((row) => [
