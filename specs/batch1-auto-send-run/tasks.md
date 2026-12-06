@@ -9,3 +9,4 @@
 - [x] T005 Chặn tạo tay trùng (FR-008).
 - [x] T006 Test (SC-001, SC-002).
 - [x] T007 FE: nhãn "Hệ thống tự gửi" ở danh sách đơn.
+- [x] T008 Báo BGH khi thiếu mốc: API cấu hình, email, FE cảnh báo (FR-009).

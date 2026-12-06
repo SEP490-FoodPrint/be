@@ -12,6 +12,8 @@
 - `supply-order` repository/service/DTO: `autoSent` ở danh sách phía trường (FR-007).
 - `supplier-onboarding.service.ts` `createOrderDraft`: chặn tạo tay (FR-008).
 
+- `src/modules/supply-order/auto-send-milestones.ts` (thuần) dùng chung cho `organization.service.ts` và job (FR-009).
+
 ## Constitution Check
 
 - Không đổi API phía NCC; cột mới có mặc định, đơn cũ không đổi.

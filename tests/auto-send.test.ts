@@ -93,6 +93,8 @@ function fakeRepository(overrides: Partial<AutoSendRepository>) {
     hasRequest: () => Promise.resolve(false),
     round2Status: () => Promise.resolve(null),
     actor: () => Promise.resolve(null),
+    boardMembers: () =>
+      Promise.resolve([{ email: "bgh@example.com", fullName: "BGH" }]),
     ingredientManagers: () =>
       Promise.resolve([{ email: "bqlnl@example.com", fullName: "BQL NL" }]),
     queueEmail: (_db: unknown, data: (typeof emails)[number]) => {
@@ -193,4 +195,41 @@ void test("runtime does not overlap runs and stop waits for the active run", asy
   await stopped;
   tick();
   assert.equal(runs, 1);
+});
+
+void test("missing milestones: BGH is emailed once per school day, weekly mode only needs Đợt 2", async () => {
+  const onlyBatch2 = (mode: "DAILY_MANUAL" | "WEEKLY_AUTO") => {
+    const row = school(mode);
+    return {
+      ...row,
+      processWindows: row.processWindows.filter(
+        (window) => window.process === "SUPPLY_REQUEST_BATCH_2",
+      ),
+    };
+  };
+  const run = async (mode: "DAILY_MANUAL" | "WEEKLY_AUTO", at: Date) => {
+    const { repository, emails } = fakeRepository({
+      schools: (() => Promise.resolve([onlyBatch2(mode)])) as never,
+      hasRequest: () => Promise.resolve(true),
+    });
+    const service = createAutoSendService({
+      connect: () => Promise.resolve({} as PrismaClient),
+      now: () => at,
+      repository,
+    });
+    await service.runDue();
+    return emails;
+  };
+  // Thứ Hai: theo ngày thiếu mốc Đợt 1 → báo BGH.
+  const monday = await run("DAILY_MANUAL", vn("2026-12-14", "09:00"));
+  assert.equal(monday.length, 1);
+  assert.equal(monday[0].recipientEmail, "bgh@example.com");
+  assert.match(monday[0].menuEventKey, /^auto-send-milestone:.*:2026-12-14:/);
+  // Thứ Bảy (ngày mai Chủ nhật cũng nghỉ): không báo.
+  assert.equal(
+    (await run("DAILY_MANUAL", vn("2026-12-12", "09:00"))).length,
+    0,
+  );
+  // Theo tuần chỉ cần mốc Đợt 2: đủ, không báo.
+  assert.equal((await run("WEEKLY_AUTO", vn("2026-12-14", "09:00"))).length, 0);
 });

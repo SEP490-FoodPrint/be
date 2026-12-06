@@ -5,20 +5,13 @@ type Db = PrismaClient | Prisma.TransactionClient;
 
 /** Truy vấn cho nhập tự động (specs/batch1-auto-send-run). */
 export const autoSendRepository = {
-  /** Trường đang hoạt động bật "Nhập tự động", kèm mốc tạo yêu cầu và năm học quanh khoảng ngày xét. */
+  /**
+   * Trường đang hoạt động bật "Nhập tự động", kèm mốc tạo yêu cầu và năm học quanh khoảng ngày xét.
+   * Gồm cả trường chưa đặt mốc để báo BGH (FR-009).
+   */
   schools(db: Db, range: { from: Date; to: Date }) {
     return db.school.findMany({
-      where: {
-        status: "ACTIVE",
-        supplyAutoSend: true,
-        processWindows: {
-          some: {
-            process: {
-              in: ["SUPPLY_REQUEST_BATCH_1", "SUPPLY_REQUEST_BATCH_2"],
-            },
-          },
-        },
-      },
+      where: { status: "ACTIVE", supplyAutoSend: true },
       select: {
         id: true,
         name: true,
@@ -91,10 +84,27 @@ export const autoSendRepository = {
 
   /** BQL NL đang hoạt động có email: nhận thông báo khi không tự gửi được. */
   ingredientManagers(db: Db, schoolId: string) {
+    return autoSendRepository.recipients(
+      db,
+      schoolId,
+      ROLES.INGREDIENT_MANAGEMENT,
+    );
+  },
+
+  /** BGH đang hoạt động có email: nhận thông báo thiếu mốc (FR-009). */
+  boardMembers(db: Db, schoolId: string) {
+    return autoSendRepository.recipients(
+      db,
+      schoolId,
+      ROLES.SCHOOL_MANAGEMENT_BOARD,
+    );
+  },
+
+  recipients(db: Db, schoolId: string, roleCode: string) {
     return db.user.findMany({
       where: {
         schoolId,
-        roleCode: ROLES.INGREDIENT_MANAGEMENT,
+        roleCode,
         status: "ACTIVE",
         email: { not: null },
       },

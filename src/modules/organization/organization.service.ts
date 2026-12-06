@@ -1,3 +1,4 @@
+import { missingAutoSendMilestones } from "../supply-order/auto-send-milestones";
 import type { AuthPrincipal } from "../../types/auth";
 import { ROLES, ORG_TYPES, ROLE_LABELS } from "../../constants/roles";
 import {
@@ -170,11 +171,13 @@ function mapBatch1OrderSettings(
     supplyAutoSend: boolean;
   },
   weeklyLocked: boolean,
+  milestones: readonly string[],
 ): Batch1OrderModeResponseDTO {
   return {
     batch1OrderMode: settings.batch1OrderMode,
     supplyAutoSend: settings.supplyAutoSend,
     weeklyLocked,
+    autoSendMissingMilestones: missingAutoSendMilestones(settings, milestones),
   };
 }
 
@@ -375,11 +378,12 @@ export function createOrganizationService(
       );
       if (principal.orgType !== "SCHOOL" || !principal.schoolId)
         throw new HttpError(403, "Bạn không có quyền thực hiện thao tác này");
-      const [settings, weeklyLocked] = await Promise.all([
+      const [settings, weeklyLocked, milestones] = await Promise.all([
         data.findBatch1OrderMode(principal.schoolId),
         data.hasBatch1Meal(principal.schoolId),
+        data.findSupplyRequestMilestones(principal.schoolId),
       ]);
-      return mapBatch1OrderSettings(settings, weeklyLocked);
+      return mapBatch1OrderSettings(settings, weeklyLocked, milestones);
     },
 
     // Chỉ áp dụng cho ngày chưa có đơn Đợt 1; yêu cầu tuần đã tạo vẫn chạy đến hết tuần.
@@ -415,7 +419,11 @@ export function createOrganizationService(
           const saved = Object.keys(changes).length
             ? await data.updateBatch1OrderMode(tx, schoolId, changes)
             : current;
-          return mapBatch1OrderSettings(saved, weeklyLocked);
+          return mapBatch1OrderSettings(
+            saved,
+            weeklyLocked,
+            await data.findSupplyRequestMilestones(schoolId, tx),
+          );
         },
       );
     },
