@@ -1,21 +1,26 @@
 import type {
+  Batch1OrderMode,
   CookingMode,
   DeliveryInspectionTier,
   Prisma,
   PrismaClient,
 } from "../../generated/prisma/client";
+import { loadFullBatch1Meals } from "../supply-order/batch1-full-meals";
+
+/** Cấu hình nhập hàng Đợt 1 của trường. */
+export type Batch1OrderSettings = {
+  batch1OrderMode: Batch1OrderMode;
+  supplyAutoSend: boolean;
+};
 import type { AuthPrincipal } from "../../types/auth";
 import { getPrisma } from "../../utils/database";
 import { wardLocationSelect } from "../../utils/ward-location";
 import { listWindow, type ListQuery } from "../../utils/list-query";
 import { listScopes } from "../../utils/resource-access";
 import {
-  defaultMealTimesOf,
   mealCodeSelect,
   schoolMealCatalogSelect,
-  type DefaultMealTimes,
 } from "../../utils/school-meal-code";
-import { defaultMealTimesSelect } from "../school-meal/school-meal.repository";
 
 export const schoolListSelect = {
   id: true,
@@ -60,7 +65,6 @@ interface DirectoryFilter {
   hasLocation?: boolean;
 }
 export const publicSchoolInclude = {
-  schoolMeals: defaultMealTimesSelect,
   location: {
     include: {
       parent: true,
@@ -166,7 +170,8 @@ export const publicMenuDayInclude = {
       },
     },
     orderBy: [
-      { mealType: "asc" as const },
+      { schoolMeal: { sortOrder: "asc" as const } },
+      { schoolMeal: { code: "asc" as const } },
       { displayOrder: "asc" as const },
       { dishId: "asc" as const },
     ],
@@ -205,7 +210,8 @@ export const publicWeeklyMenuInclude = {
           },
         },
         orderBy: [
-          { mealType: "asc" as const },
+          { schoolMeal: { sortOrder: "asc" as const } },
+          { schoolMeal: { code: "asc" as const } },
           { displayOrder: "asc" as const },
           { dishId: "asc" as const },
         ],
@@ -311,12 +317,25 @@ export interface OrganizationRepository {
     schoolId: string,
     cookingMode: CookingMode,
   ): Promise<{ cookingMode: CookingMode | null }>;
-  findMealTimes(schoolId: string): Promise<DefaultMealTimes>;
-  updateMealTimes(
+  findBatch1OrderMode(
+    schoolId: string,
+    tx?: Prisma.TransactionClient,
+  ): Promise<Batch1OrderSettings>;
+  updateBatch1OrderMode(
     tx: Prisma.TransactionClient,
     schoolId: string,
-    data: DefaultMealTimes,
-  ): Promise<DefaultMealTimes>;
+    data: Partial<Batch1OrderSettings>,
+  ): Promise<Batch1OrderSettings>;
+  /** Trường có bữa giữa Đợt 1 và Đợt 2 (specs/batch1-auto-send). */
+  hasBatch1Meal(
+    schoolId: string,
+    tx?: Prisma.TransactionClient,
+  ): Promise<boolean>;
+  /** Mã các mốc tạo yêu cầu nhập hàng BGH đã đặt (specs/batch1-auto-send-run). */
+  findSupplyRequestMilestones(
+    schoolId: string,
+    tx?: Prisma.TransactionClient,
+  ): Promise<string[]>;
   /** null nghĩa là trường chưa lưu cấu hình mẫu. */
   findSamplePolicy(
     schoolId: string,
@@ -475,22 +494,37 @@ export function createOrganizationRepository(
       });
     },
 
-    async findMealTimes(schoolId) {
-      const prisma = await getClient();
-      const school = await prisma.school.findUniqueOrThrow({
+    async findBatch1OrderMode(schoolId, tx) {
+      const prisma = tx ?? (await getClient());
+      return prisma.school.findUniqueOrThrow({
         where: { id: schoolId },
-        select: { schoolMeals: defaultMealTimesSelect },
+        select: { batch1OrderMode: true, supplyAutoSend: true },
       });
-      return defaultMealTimesOf(school.schoolMeals);
     },
 
-    async updateMealTimes(tx, schoolId, data) {
-      const school = await tx.school.update({
+    updateBatch1OrderMode(tx, schoolId, data) {
+      return tx.school.update({
         where: { id: schoolId },
         data,
-        select: { schoolMeals: defaultMealTimesSelect },
+        select: { batch1OrderMode: true, supplyAutoSend: true },
       });
-      return defaultMealTimesOf(school.schoolMeals);
+    },
+
+    async hasBatch1Meal(schoolId, tx) {
+      const prisma = tx ?? (await getClient());
+      return (await loadFullBatch1Meals(prisma, schoolId)).size > 0;
+    },
+
+    async findSupplyRequestMilestones(schoolId, tx) {
+      const prisma = tx ?? (await getClient());
+      const rows = await prisma.schoolProcessWindow.findMany({
+        where: {
+          schoolId,
+          process: { in: ["SUPPLY_REQUEST_BATCH_1", "SUPPLY_REQUEST_BATCH_2"] },
+        },
+        select: { process: true },
+      });
+      return rows.map((row) => row.process);
     },
 
     async findSamplePolicy(schoolId, tx) {

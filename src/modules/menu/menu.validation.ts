@@ -272,7 +272,7 @@ const writeDaySchema = z.strictObject({
   meals: z
     .array(writeMealSchema, { error: "Danh sách bữa ăn không hợp lệ" })
     .min(1, { error: "Ngày thực đơn cần ít nhất một bữa" })
-    .max(2, { error: "Tối đa hai bữa ăn mỗi ngày" })
+    .max(32767, { error: "Số bữa ăn trong ngày không hợp lệ" })
     .superRefine((meals, context) =>
       uniqueIssues(
         meals.map((meal) => meal.mealType),
@@ -285,6 +285,13 @@ const writeDaySchema = z.strictObject({
 export const menuWriteSchema = z
   .strictObject({
     weekStartDate: calendarDateSchema,
+    optionalMealIds: z
+      .array(requestUuidSchema)
+      .max(32767, { error: "Số bữa tùy chọn không hợp lệ" })
+      .refine((ids) => new Set(ids).size === ids.length, {
+        error: "Bữa tùy chọn bị trùng",
+      })
+      .optional(),
     gradeIds: z
       .array(requestUuidSchema)
       .min(1)

@@ -4,6 +4,8 @@ import type {
   SchoolProcess,
   SupplyRequestStatus,
 } from "../../generated/prisma/client";
+import { ROLES } from "../../constants/roles";
+import { classesWithApprovedMeal } from "../../utils/menu-meals";
 import {
   DELIVERY_RECEIPT_REMINDER_ROLES,
   SCHOOL_PROCESSES,
@@ -60,6 +62,16 @@ export interface ProcessReminderOutboxRow {
   html: string;
 }
 
+/** Đơn Đợt 1 thuộc yêu cầu tuần: có giờ giao riêng, nhắc NCC theo giờ đó (specs/batch1-order-mode FR-008). */
+export interface WeeklyDeliveryOrderRow {
+  id: string;
+  schoolId: string;
+  requestedDeliveryDate: Date | null;
+  requestedDeliveryTime: Date | null;
+  School: { name: string };
+  Supplier: { users: ProcessReminderRecipientRow[] };
+}
+
 export interface ProcessReminderRuleRow {
   process: SchoolProcess;
   minutesBefore: number;
@@ -73,6 +85,8 @@ export interface ProcessReminderRoleRow {
 export interface ProcessReminderSchoolRow {
   id: string;
   name: string;
+  /** Thiếu = WEEKLY_AUTO (không nhắc Đợt 1 hằng ngày). */
+  batch1OrderMode?: "WEEKLY_AUTO" | "DAILY_MANUAL";
   schoolMeals: {
     id: string;
     name: string;
@@ -107,6 +121,7 @@ export interface ProcessReminderRepository {
     db: ProcessReminderDb,
     schoolId: string,
     roleCodes: readonly string[],
+    meal?: { schoolMealId: string; date: Date },
   ): Promise<ProcessReminderRecipientRow[]>;
   supplierRecipients(
     db: ProcessReminderDb,
@@ -120,6 +135,20 @@ export interface ProcessReminderRepository {
     tx: Prisma.TransactionClient,
     rows: readonly ProcessReminderOutboxRow[],
   ): Promise<number>;
+  /**
+   * Trường tự động theo tuần cần nhắc tạo yêu cầu Đợt 1 của tuần `weekStart`: tuần đó có thực đơn và mọi
+   * thực đơn đã duyệt, nhưng chưa có yêu cầu tuần nào (specs/batch1-order-mode FR-009).
+   */
+  weeklyRequestMissing(
+    db: ProcessReminderDb,
+    schoolId: string,
+    weekStart: Date,
+  ): Promise<boolean>;
+  /** Đơn Đợt 1 theo tuần còn hiệu lực có ngày giao trong khoảng xét. */
+  weeklyDeliveryOrders(
+    db: ProcessReminderDb,
+    filter: { from: Date; to: Date },
+  ): Promise<WeeklyDeliveryOrderRow[]>;
 }
 
 export function createProcessReminderRepository(): ProcessReminderRepository {
@@ -145,9 +174,27 @@ export function createProcessReminderRepository(): ProcessReminderRepository {
         endDate: { gte: filter.from },
       } satisfies Prisma.SchoolAcademicYearWhereInput;
       const mealEnabled = processes.includes("MEAL");
+      // Điểm danh bữa sáng hôm sau: cần mốc tạo yêu cầu Đợt 1, hai mốc nhận hàng và thực đơn tới hai ngày sau.
+      const batch1Attendance = processes.includes("BATCH1_MEAL_ATTENDANCE");
       const menuDishesInRange = {
-        MenuDay: { menuDate: { gte: filter.from, lte: filter.to } },
+        MenuDay: {
+          menuDate: {
+            gte: filter.from,
+            lte: batch1Attendance
+              ? new Date(filter.to.getTime() + 2 * 24 * 60 * 60 * 1000)
+              : filter.to,
+          },
+          approvalStatus: "APPROVED",
+        },
       } satisfies Prisma.MenuDayDishWhereInput;
+      const windowProcesses: SchoolProcess[] = batch1Attendance
+        ? [
+            ...processes,
+            "SUPPLY_REQUEST_BATCH_1",
+            "DELIVERY_RECEIPT_BATCH_1",
+            "DELIVERY_RECEIPT_BATCH_2",
+          ]
+        : processes;
       const mealInRange = {
         isActive: true,
         deletedAt: null,
@@ -156,6 +203,15 @@ export function createProcessReminderRepository(): ProcessReminderRepository {
       } satisfies Prisma.SchoolMealWhereInput;
       const hasMilestone: Prisma.SchoolWhereInput[] = [
         { processWindows: { some: { process: { in: processes } } } },
+        ...(batch1Attendance
+          ? [
+              {
+                processWindows: {
+                  some: { process: "SUPPLY_REQUEST_BATCH_1" as const },
+                },
+              },
+            ]
+          : []),
         ...(mealEnabled ? [{ schoolMeals: { some: mealInRange } }] : []),
       ];
       return db.school.findMany({
@@ -167,8 +223,12 @@ export function createProcessReminderRepository(): ProcessReminderRepository {
         select: {
           id: true,
           name: true,
+          batch1OrderMode: true,
           schoolMeals: {
-            where: mealEnabled ? mealInRange : { id: { in: [] } },
+            where:
+              mealEnabled || batch1Attendance
+                ? mealInRange
+                : { id: { in: [] } },
             select: {
               id: true,
               name: true,
@@ -181,7 +241,7 @@ export function createProcessReminderRepository(): ProcessReminderRepository {
             },
           },
           processWindows: {
-            where: { process: { in: processes } },
+            where: { process: { in: windowProcesses } },
             select: { process: true, dayOfWeek: true, timeOfDay: true },
           },
           academicYears: {
@@ -208,8 +268,8 @@ export function createProcessReminderRepository(): ProcessReminderRepository {
         },
       });
     },
-    /** FR-009: tài khoản `ACTIVE` của trường, có email, thuộc các vai trò nhận. */
-    schoolRoleRecipients(db, schoolId, roleCodes) {
+    /** FR-009: nhắc MEAL cho GVCN đang phụ trách lớp có bữa; vai trò cấp trường nhận theo cấu hình. */
+    schoolRoleRecipients(db, schoolId, roleCodes, meal) {
       if (!roleCodes.length) return Promise.resolve([]);
       return db.user.findMany({
         where: {
@@ -217,6 +277,22 @@ export function createProcessReminderRepository(): ProcessReminderRepository {
           status: "ACTIVE",
           email: { not: null },
           roleCode: { in: [...roleCodes] },
+          ...(meal &&
+            roleCodes.includes(ROLES.HOMEROOM_TEACHER) && {
+              OR: [
+                { roleCode: { not: ROLES.HOMEROOM_TEACHER } },
+                {
+                  homeroomAssignments: {
+                    some: {
+                      endedAt: null,
+                      Class: classesWithApprovedMeal(schoolId, meal.date, {
+                        schoolMealId: meal.schoolMealId,
+                      }),
+                    },
+                  },
+                },
+              ],
+            }),
         },
         select: recipientSelect,
         orderBy: { id: "asc" },
@@ -240,6 +316,9 @@ export function createProcessReminderRepository(): ProcessReminderRepository {
                 batchNo: order.batchNo,
                 requestedDeliveryDate: order.deliveryDate,
                 status: { in: [...DELIVERY_RECEIPT_ORDER_STATUSES] },
+                weekId: null,
+                // Hàng đã đến (giao sớm) thì không nhắc nữa.
+                deliveries: { none: { arrivedAt: { not: null } } },
               },
             },
           },
@@ -258,6 +337,58 @@ export function createProcessReminderRepository(): ProcessReminderRepository {
         skipDuplicates: true,
       });
       return count === 1;
+    },
+    async weeklyRequestMissing(db, schoolId, weekStart) {
+      const [menus, notApproved, weeks] = await Promise.all([
+        db.weeklyMenu.count({ where: { schoolId, weekStartDate: weekStart } }),
+        db.weeklyMenu.count({
+          where: {
+            schoolId,
+            weekStartDate: weekStart,
+            status: { not: "APPROVED" },
+          },
+        }),
+        db.supplyRequestWeek.count({
+          where: { schoolId, weekStartDate: weekStart },
+        }),
+      ]);
+      return menus > 0 && notApproved === 0 && weeks === 0;
+    },
+    weeklyDeliveryOrders(db, filter) {
+      return db.supplyRequest.findMany({
+        where: {
+          weekId: { not: null },
+          orderType: "DIRECT_USE",
+          batchNo: 1,
+          status: { in: [...DELIVERY_RECEIPT_ORDER_STATUSES] },
+          requestedDeliveryDate: { gte: filter.from, lte: filter.to },
+          requestedDeliveryTime: { not: null },
+          // Hàng đã đến (giao sớm) thì không nhắc nữa.
+          deliveries: { none: { arrivedAt: { not: null } } },
+          School: { status: "ACTIVE" },
+        },
+        select: {
+          id: true,
+          schoolId: true,
+          requestedDeliveryDate: true,
+          requestedDeliveryTime: true,
+          School: { select: { name: true } },
+          Supplier: {
+            select: {
+              users: {
+                where: {
+                  status: "ACTIVE",
+                  email: { not: null },
+                  roleCode: { in: [...DELIVERY_RECEIPT_REMINDER_ROLES] },
+                },
+                select: recipientSelect,
+                orderBy: { id: "asc" },
+              },
+            },
+          },
+        },
+        orderBy: { id: "asc" },
+      });
     },
     async queueEmails(tx, rows) {
       if (!rows.length) return 0;

@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { batchOrderIssues, batchTimes } from "../../utils/meal-timeline";
 import { parseRequest } from "../../utils/request-validation";
 import {
   MAX_DRY_STOCK_MIN_SHELF_DAYS,
@@ -93,6 +94,22 @@ export const schoolTimeWindowsBodySchema = z
         });
       }
     });
+    const times = batchTimes(
+      value.windows.filter(
+        ({ time }) => time === null || TIME_REGEX.test(time),
+      ),
+    );
+    for (const { process, message } of batchOrderIssues(times)) {
+      context.addIssue({
+        code: "custom",
+        path: [
+          "windows",
+          value.windows.findIndex((window) => window.process === process),
+          "time",
+        ],
+        message,
+      });
+    }
   });
 
 const minutesBeforeMessage = `Số phút trước mốc phải là số nguyên từ ${MIN_REMINDER_MINUTES_BEFORE} đến ${MAX_REMINDER_MINUTES_BEFORE}`;

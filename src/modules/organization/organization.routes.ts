@@ -67,16 +67,19 @@ export function createOrganizationRouter(
     controller.updateCookingMode,
   );
   router.get(
-    "/me/meal-times",
+    "/me/batch1-order-mode",
     authHandler,
-    requirePermission("school_meal_times.manage"),
-    controller.getMealTimes,
+    requirePermission(
+      "school_batch1_order_mode.manage",
+      "supply_request.create",
+    ),
+    controller.getBatch1OrderMode,
   );
   router.patch(
-    "/me/meal-times",
+    "/me/batch1-order-mode",
     authHandler,
-    requirePermission("school_meal_times.manage"),
-    controller.updateMealTimes,
+    requirePermission("school_batch1_order_mode.manage"),
+    controller.updateBatch1OrderMode,
   );
   router.get(
     "/me/sample-policy",

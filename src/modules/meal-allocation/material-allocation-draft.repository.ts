@@ -50,11 +50,10 @@ export function findQueuedDraft(tx: Prisma.TransactionClient, key: DraftKey) {
 export function enqueueDraft(
   tx: Prisma.TransactionClient,
   key: DraftKey,
-  mealType: Prisma.MealAllocationDraftUncheckedCreateInput["mealType"],
   revision: string,
 ) {
   return tx.mealAllocationDraft.createMany({
-    data: { ...key, mealType, state: "PENDING", revision },
+    data: { ...key, state: "PENDING", revision },
     skipDuplicates: true,
   });
 }
@@ -63,18 +62,16 @@ export function saveDraft(
   tx: Prisma.TransactionClient,
   key: DraftKey,
   draft: {
-    mealType: Prisma.MealAllocationDraftUncheckedCreateInput["mealType"];
     revision: string;
     sourceRevision: string;
     plan: Prisma.InputJsonValue;
   },
 ) {
-  const { mealType, ...contents } = draft;
-  const values = { ...contents, state: "DRAFT", error: null };
+  const values = { ...draft, state: "DRAFT", error: null };
   return tx.mealAllocationDraft.upsert({
     where: { schoolId_mealDate_schoolMealId: key },
     update: values,
-    create: { ...key, mealType, ...values },
+    create: { ...key, ...values },
   });
 }
 

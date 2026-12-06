@@ -114,15 +114,14 @@ export interface SchoolContextResponseDTO {
   id: string;
   name: string;
   cookingMode: CookingMode | null;
-  lunchTime: string | null;
-  afternoonMealTime: string | null;
   meals: {
+    id: string;
     code: string;
     name: string;
     sortOrder: number;
+    isRequired: boolean;
     servingStart: string | null;
     servingEnd: string | null;
-    cookCutoff: string | null;
   }[];
   academicYears: {
     id: string;

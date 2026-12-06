@@ -1,4 +1,5 @@
 import type { PrismaClient } from "../../generated/prisma/client";
+import { enforceDailyForBatch1Meal } from "../supply-order/batch1-full-meals";
 import { ORG_TYPES, ROLES } from "../../constants/roles";
 import type { AuthPrincipal } from "../../types/auth";
 import {
@@ -9,6 +10,11 @@ import {
 } from "../../utils/authorization";
 import { getPrisma } from "../../utils/database";
 import { HttpError } from "../../utils/http-error";
+import {
+  batchTimes,
+  earlyCookPointMessage,
+  timelineViolations,
+} from "../../utils/meal-timeline";
 import { withReadTransaction } from "../../utils/read-transaction";
 import { RequestValidationError } from "../../utils/request-validation";
 import { formatMealTime, parseMealTime } from "../../utils/school-meal-code";
@@ -168,6 +174,26 @@ export function createSchoolTimeWindowService(
         SCHOOL_TIME_WINDOWS_MANAGE_PERMISSION,
         async (tx, actor, schoolId) => {
           requireBoard(actor);
+          const meals = await repository.listActiveMeals(tx, schoolId);
+          const violations = timelineViolations(
+            meals,
+            batchTimes(input.windows),
+          );
+          if (violations.length)
+            throw new RequestValidationError(
+              violations.map((violation) => {
+                const index = input.windows.findIndex(
+                  ({ process }) => process === violation.process,
+                );
+                return {
+                  field: `windows.${index}.time`,
+                  message:
+                    violation.process === "DELIVERY_RECEIPT_BATCH_1"
+                      ? earlyCookPointMessage(violation, "windows")
+                      : violation.message,
+                };
+              }),
+            );
           await repository.replaceWindows(
             tx,
             schoolId,
@@ -177,6 +203,7 @@ export function createSchoolTimeWindowService(
           const school = await repository.updateSchoolSettings(tx, schoolId, {
             dryStockMinShelfDays: input.dryStockMinShelfDays,
           });
+          await enforceDailyForBatch1Meal(tx, schoolId);
           return mapWindows(school, await repository.listWindows(tx, schoolId));
         },
       );

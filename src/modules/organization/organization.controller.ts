@@ -8,7 +8,7 @@ import {
 } from "./organization.service";
 import {
   validateCookingMode,
-  validateMealTimes,
+  validateBatch1OrderMode,
   validateSamplePolicy,
   validateDeliveryInspectionRoles,
   validateOrganizationSummaryQuery,
@@ -55,17 +55,18 @@ export function createOrganizationController(
       sendSuccess(res, result, "Cập nhật chế độ nấu thành công");
     }),
 
-    getMealTimes: asyncHandler(async (req, res) => {
-      const result = await service.getMealTimes(requirePrincipal(req));
-      sendSuccess(res, result, "Lấy giờ phục vụ bữa ăn thành công");
+    getBatch1OrderMode: asyncHandler(async (req, res) => {
+      const result = await service.getBatch1OrderMode(requirePrincipal(req));
+      sendSuccess(res, result, "Lấy cách nhập hàng Đợt 1 thành công");
     }),
 
-    updateMealTimes: asyncHandler(async (req, res) => {
-      const result = await service.updateMealTimes(
-        validateMealTimes(req.body),
+    updateBatch1OrderMode: asyncHandler(async (req, res) => {
+      const input = validateBatch1OrderMode(req.body);
+      const result = await service.updateBatch1OrderMode(
+        input,
         requirePrincipal(req),
       );
-      sendSuccess(res, result, "Cập nhật giờ phục vụ bữa ăn thành công");
+      sendSuccess(res, result, "Cập nhật cách nhập hàng Đợt 1 thành công");
     }),
 
     getSamplePolicy: asyncHandler(async (req, res) => {

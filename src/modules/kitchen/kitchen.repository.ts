@@ -588,7 +588,6 @@ export const kitchenRepository = {
     menuDishes?: {
       dishId: string;
       menuDayId: string;
-      mealType: Prisma.CookingBatchMenuDishCreateManyInput["mealType"];
       schoolMealId: string;
       plannedPortions: Prisma.Decimal | string | number;
     }[],
@@ -612,7 +611,6 @@ export const kitchenRepository = {
             cookingBatchId: child.id,
             dishId: dish.dishId,
             menuDayId: child.menuDayId,
-            mealType: input.mealType,
             schoolMealId: input.schoolMealId,
             plannedPortions: dish.plannedPortions ?? child.plannedPortions ?? 0,
           })),
@@ -701,12 +699,14 @@ export const kitchenRepository = {
           select: { id: true, name: true },
           orderBy: [{ name: "asc" }, { id: "asc" }],
         },
-        lunchTime: true,
-        afternoonMealTime: true,
         schoolMeals: {
           where: { deletedAt: null, isActive: true },
           orderBy: [{ sortOrder: "asc" }, { code: "asc" }],
-          select: { ...schoolMealSelect, servingEnd: true, cookCutoff: true },
+          select: {
+            ...schoolMealSelect,
+            isRequired: true,
+            servingEnd: true,
+          },
         },
         academicYears: {
           select: {

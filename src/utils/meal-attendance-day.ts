@@ -29,21 +29,16 @@ export interface AttendanceSummary {
 /**
  * Điểm danh theo từng bữa (UC 22, BR-IMD-06): lớp phải chốt mọi bữa
  * có thực đơn đã duyệt cho khối của lớp; sĩ số thực tế tính riêng từng bữa.
- * `skipMeals`: bữa giữa Đợt 1 và Đợt 2 (specs/batch1-mid-meal) không tính vào Đợt 2.
  */
 export function summarizeAttendance(
   classes: AttendanceClassRow[],
   menus: AttendanceMenuRow[],
   schoolMeals: readonly SchoolMealOrder[] = [],
-  skipMeals: ReadonlySet<string> = new Set(),
 ): AttendanceSummary {
   const rows = menus.flatMap((menu) =>
     menu.menuDays.flatMap((day) => day.menuDayDishes),
   );
-  const orderedMeals = orderedMealCodes(
-    rows.map(mealCodeOf),
-    schoolMeals,
-  ).filter((code) => !skipMeals.has(code));
+  const orderedMeals = orderedMealCodes(rows.map(mealCodeOf), schoolMeals);
   const cache = new Map<string, Set<string>>();
   const mealsFor = (gradeId: string | null) => {
     const key = gradeId ?? "";

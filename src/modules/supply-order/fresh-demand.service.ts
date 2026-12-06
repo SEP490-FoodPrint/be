@@ -6,6 +6,8 @@
  * - Đợt 1 = floor(suất kế hoạch / 2) từng khối, lưu mốc khi tạo đơn. Đợt 2 = max(0, thực tế − mốc Đợt 1).
  * - Suất kế hoạch của khối áp cho các bữa trong thực đơn. Suất thực tế tính theo từng bữa.
  * - TASK-09: định lượng công thức là thành phẩm; lượng đặt là lượng sống = thành phẩm / (1 − tỷ lệ hao hụt).
+ * - specs/batch1-meal-full-order: bữa giữa Đợt 1 và Đợt 2 ("bữa sáng") nấu bằng hàng Đợt 1 nên Đợt 1 đặt đủ
+ *   (lớp đã chốt theo sĩ số chốt, lớp chưa chốt theo sĩ số bán trú), không làm tròn xuống; Đợt 2 không đặt bữa này.
  */
 import { shortList } from "../../utils/short-list";
 import type { Prisma } from "../../generated/prisma/client";
@@ -31,13 +33,7 @@ import {
   type SchoolMealOrder,
 } from "../../utils/school-meal-code";
 import { kitchenRepository } from "../kitchen/kitchen.repository";
-import {
-  currentMidMealCodes,
-  midMealPortionsFor,
-  savedMidMealPortions,
-  saveMidMealPortions,
-  type MidMealPortions,
-} from "./mid-meal";
+import { loadFullBatch1Meals } from "./batch1-full-meals";
 
 type Tx = Prisma.TransactionClient;
 
@@ -108,19 +104,10 @@ export type CarryOverRow = {
   quantity: number;
 };
 
-/** Bữa giữa Đợt 1 và Đợt 2 (specs/batch1-mid-meal): đặt đủ 100% ở Đợt 1. */
-export type MidMealDemand = {
-  mealType: string;
-  mealName: string;
-  grades: { gradeId: string; gradeName: string; portions: number }[];
-};
-
 export type FreshDemandResult = {
   date: string;
   batchNo: 1 | 2;
   batch1Saved: boolean;
-  /** Đợt 1: bữa giữa đặt đủ suất; Đợt 2: bữa giữa đã chốt (không có phần Đợt 2). */
-  midMeals?: MidMealDemand[];
   /** Mọi thực đơn áp dụng trong ngày đều là toàn trường. */
   schoolWide: boolean;
   batch2NotNeeded?: boolean;
@@ -150,10 +137,10 @@ export type CalcInput = {
   /** Suất thực tế đã chốt theo bữa → khối (Đợt 2, mỗi bữa tính riêng). */
   actualByMeal?: Map<string, Map<string, number>> | null;
   schoolMeals?: readonly (SchoolMealOrder & { name: string })[];
-  /** Suất bữa giữa đã chốt khi tạo Đợt 1 (mã bữa → khối → suất); null nếu chưa chốt. */
-  savedMidMeals?: MidMealPortions | null;
-  /** Bữa giữa theo cấu hình hiện tại; chỉ dùng cho Đợt 1 khi ngày chưa có mốc. */
-  midMealCodes?: ReadonlySet<string>;
+  /** Bữa giữa Đợt 1 và Đợt 2: Đợt 1 đặt đủ, Đợt 2 không đặt (specs/batch1-meal-full-order). */
+  fullBatch1Meals?: ReadonlySet<string>;
+  /** Đợt 1: suất đặt đủ của bữa giữa Đợt 1 và Đợt 2 theo bữa → khối; thiếu thì lấy suất kế hoạch. */
+  fullMealPortions?: Map<string, Map<string, number>> | null;
   menus: {
     id: string;
     title: string | null;
@@ -293,31 +280,14 @@ export function computeFreshDemand(
       errors.push(`${grade.name} chưa có thực đơn đã duyệt cho ngày này`);
   }
 
-  // 2a. Bữa giữa Đợt 1 và Đợt 2 (specs/batch1-mid-meal): Đợt 1 đặt đủ 100% suất kế hoạch,
-  // không có phần ở Đợt 2. Ngày đã có mốc Đợt 1 thì dùng đúng mốc bữa giữa đã chốt.
-  const midMeals: MidMealPortions =
-    input.savedMidMeals ??
-    (input.batchNo === 1 && !input.savedBatch1?.size
-      ? midMealPortionsFor(
-          input.midMealCodes ?? new Set(),
-          new Map(
-            activeGrades.map((g) => [g.id, input.planned.get(g.id) ?? 0]),
-          ),
-          (gradeId) =>
-            new Set(
-              mealCodes.filter((mealType) =>
-                assigned.has(`${gradeId}:${mealType}`),
-              ),
-            ),
-        )
-      : new Map<string, Map<string, number>>());
-
   // 2. Số suất của đợt theo khối; Đợt 2 tính riêng từng bữa (UC 22, BR-IMD-06).
   const actualFor = (gradeId: string, mealType: string) =>
     input.actualByMeal?.get(mealType)?.get(gradeId) ??
     input.actual?.get(gradeId) ??
     0;
   const mealPortions = new Map<string, number>();
+  const isFull = (mealType: string) =>
+    input.fullBatch1Meals?.has(mealType) ?? false;
   const grades: GradePortion[] = activeGrades.map((g) => {
     const planned = input.planned.get(g.id) ?? 0;
     const batch1 = input.savedBatch1?.get(g.id) ?? Math.floor(planned / 2);
@@ -328,13 +298,12 @@ export function computeFreshDemand(
       if (!input.savedBatch1?.has(g.id) && !input.legacyBatch1)
         errors.push(`${g.name} chưa có mốc suất Đợt 1 đã lưu`);
       meals = mealCodes
-        .filter(
-          (mealType) =>
-            assigned.has(`${g.id}:${mealType}`) && !midMeals.has(mealType),
-        )
+        .filter((mealType) => assigned.has(`${g.id}:${mealType}`))
         .map((mealType) => {
           const mealActual = actualFor(g.id, mealType);
-          const portions = Math.max(0, mealActual - batch1);
+          const portions = isFull(mealType)
+            ? 0
+            : Math.max(0, mealActual - batch1);
           mealPortions.set(`${g.id}:${mealType}`, portions);
           return {
             mealType,
@@ -342,7 +311,12 @@ export function computeFreshDemand(
             batchPortions: portions,
           };
         });
-      actual = Math.max(0, ...meals.map((meal) => meal.actualPortions));
+      actual = Math.max(
+        0,
+        ...meals
+          .filter((meal) => !isFull(meal.mealType))
+          .map((meal) => meal.actualPortions),
+      );
       batchPortions = Math.max(0, ...meals.map((meal) => meal.batchPortions));
     }
     return {
@@ -358,6 +332,8 @@ export function computeFreshDemand(
 
   // 3. Nhân định lượng × suất, quy đổi đơn vị, cộng theo ingredient_entry_id.
   const items = new Map<string, DemandItem>();
+  /** Đợt 1: phần lượng của bữa đặt đủ theo nguyên liệu (không làm tròn xuống). */
+  const fullQuantity = new Map<string, number>();
   const missingRecipes = new Set<string>();
   for (const g of grades) {
     for (const mealType of mealCodes) {
@@ -394,10 +370,16 @@ export function computeFreshDemand(
           const portions =
             input.batchNo === 2
               ? (mealPortions.get(`${g.gradeId}:${mealType}`) ?? 0)
-              : midMeals.has(mealType)
-                ? (midMeals.get(mealType)?.get(g.gradeId) ?? 0)
+              : isFull(mealType)
+                ? (input.fullMealPortions?.get(mealType)?.get(g.gradeId) ??
+                  g.plannedPortions)
                 : g.batchPortions;
           const quantity = mul(perPortion, portions);
+          if (input.batchNo === 1 && isFull(mealType))
+            fullQuantity.set(
+              line.ingredientEntryId,
+              add(fullQuantity.get(line.ingredientEntryId) ?? 0, quantity),
+            );
           const item = items.get(line.ingredientEntryId) ?? {
             ingredientEntryId: line.ingredientEntryId,
             ingredientId: line.ingredientId,
@@ -435,12 +417,15 @@ export function computeFreshDemand(
   for (const item of items.values()) {
     if (input.batchNo === 1) {
       // Đợt 1 làm tròn xuống số nguyên của đơn vị đặt; phần lẻ để dành cho Đợt 2.
-      const whole = Math.floor(item.quantity + 1e-9);
-      item.orderQuantity = whole;
-      item.carryOverQuantity = Math.max(
-        0,
-        Number((item.quantity - whole).toFixed(3)),
-      );
+      // Phần bữa đặt đủ giữ nguyên (đơn vị đếm làm tròn lên) vì nấu trước khi hàng Đợt 2 về.
+      const full = fullQuantity.get(item.ingredientEntryId) ?? 0;
+      const half = Math.max(0, add(item.quantity, -full));
+      const whole = Math.floor(half + 1e-9);
+      const fullOrder = isCountUnit(item.unit)
+        ? Math.ceil(Math.max(0, full - 1e-9))
+        : full;
+      item.orderQuantity = add(whole, fullOrder);
+      item.carryOverQuantity = Math.max(0, Number((half - whole).toFixed(3)));
     } else {
       item.orderQuantity = item.quantity;
     }
@@ -455,19 +440,6 @@ export function computeFreshDemand(
   return {
     batchNo: input.batchNo,
     batch1Saved: input.savedBatch1 !== null && input.savedBatch1.size > 0,
-    midMeals: mealCodes
-      .filter((mealType) => midMeals.has(mealType))
-      .map((mealType) => ({
-        mealType,
-        mealName: mealNames.get(mealType) ?? mealType,
-        grades: [...(midMeals.get(mealType) ?? [])].map(
-          ([gradeId, portions]) => ({
-            gradeId,
-            gradeName: gradeName.get(gradeId) ?? gradeId,
-            portions,
-          }),
-        ),
-      })),
     grades,
     items: [...items.values()].sort((a, b) => a.name.localeCompare(b.name)),
   };
@@ -573,6 +545,53 @@ async function freshCompensations(tx: Tx, schoolId: string, day: Date) {
 
 const dateOnly = (date: string) => new Date(`${date}T00:00:00.000Z`);
 
+/**
+ * Đợt 1: suất đặt đủ của bữa giữa Đợt 1 và Đợt 2 theo khối = lớp đã chốt lấy số đã chốt,
+ * lớp chưa chốt lấy sĩ số bán trú (quá hạn điểm danh mặc định đủ sĩ số).
+ */
+async function loadFullMealPortions(
+  tx: Tx,
+  day: Date,
+  meals: ReadonlySet<string>,
+  classes: readonly {
+    id: string;
+    gradeId: string | null;
+    registeredMealPortions: number;
+  }[],
+) {
+  if (!meals.size) return null;
+  const finalized = await tx.dailyMealPortion.findMany({
+    where: {
+      classId: { in: classes.map((c) => c.id) },
+      mealDate: day,
+      status: "FINALIZED",
+      schoolMeal: { code: { in: [...meals] } },
+    },
+    select: {
+      classId: true,
+      totalPortions: true,
+      schoolMeal: { select: { code: true } },
+    },
+  });
+  const result = new Map<string, Map<string, number>>();
+  for (const meal of meals) {
+    const byGrade = new Map<string, number>();
+    for (const c of classes) {
+      if (!c.gradeId) continue;
+      const row = finalized.find(
+        (r) => r.classId === c.id && r.schoolMeal.code === meal,
+      );
+      byGrade.set(
+        c.gradeId,
+        (byGrade.get(c.gradeId) ?? 0) +
+          (row ? row.totalPortions : c.registeredMealPortions),
+      );
+    }
+    result.set(meal, byGrade);
+  }
+  return result;
+}
+
 export async function loadFreshDemand(
   tx: Tx,
   schoolId: string,
@@ -585,6 +604,7 @@ export async function loadFreshDemand(
     tx.class.findMany({
       where: { schoolId, status: "ACTIVE", registeredMealPortions: { gt: 0 } },
       select: {
+        id: true,
         name: true,
         gradeId: true,
         registeredMealPortions: true,
@@ -790,12 +810,15 @@ export async function loadFreshDemand(
     recipes.set(key, list);
   }
 
-  // Bữa giữa (specs/batch1-mid-meal): ngày đã có mốc Đợt 1 dùng đúng mốc; chưa có thì theo giờ hiện tại.
-  const savedMidMeals = saved.length
-    ? await savedMidMealPortions(tx, schoolId, day)
-    : null;
+  const fullBatch1Meals = await loadFullBatch1Meals(tx, schoolId);
+  const fullMealPortions =
+    batchNo === 1
+      ? await loadFullMealPortions(tx, day, fullBatch1Meals, classes)
+      : null;
   const result = computeFreshDemand({
     batchNo,
+    fullBatch1Meals,
+    fullMealPortions,
     grades: gradeRows,
     planned,
     savedBatch1: saved.length
@@ -806,11 +829,6 @@ export async function loadFreshDemand(
     actualByMeal: attendance?.actualByMeal ?? null,
     menus: menuInputs,
     schoolMeals,
-    savedMidMeals,
-    midMealCodes:
-      batchNo === 1 && !savedMidMeals
-        ? await currentMidMealCodes(tx, schoolId)
-        : undefined,
     recipes,
   });
   if (batchNo === 2) {
@@ -854,7 +872,6 @@ export async function loadFreshDemand(
         recipes,
         attendance?.actualByMeal ?? null,
         schoolMeals,
-        savedMidMeals ?? new Map<string, Map<string, number>>(),
       ),
     ]);
     result.items = applyCarryOver(
@@ -916,7 +933,6 @@ async function evaluateBatch2DecisionFromLoaded(
   recipes: CalcInput["recipes"],
   actualByMeal: Map<string, Map<string, number>> | null,
   schoolMeals: readonly SchoolMealOrder[],
-  midMeals: MidMealPortions,
 ) {
   const mealCodes = orderedMealCodes(
     menus.flatMap((menu) => menu.dishes.map((dish) => dish.mealType)),
@@ -926,17 +942,11 @@ async function evaluateBatch2DecisionFromLoaded(
     string,
     { ingredientEntryId: string; name: string; unit: string; needed: number }
   >();
-  // Lượng Đợt 1 đã đặt riêng cho bữa giữa: trừ khỏi lượng đã đặt khi xét Đợt 2 (specs/batch1-mid-meal).
-  const midOrdered = new Map<string, number>();
   for (const g of grades) {
     for (const mealType of mealCodes) {
-      const mid = midMeals.has(mealType);
-      // Mỗi bữa cần đủ cho sĩ số đã chốt của chính bữa đó (UC 22); bữa giữa đã đặt đủ ở Đợt 1.
-      const actualPortions = mid
-        ? (midMeals.get(mealType)?.get(g.gradeId) ?? 0)
-        : (actualByMeal?.get(mealType)?.get(g.gradeId) ??
-          g.actualPortions ??
-          0);
+      // Mỗi bữa cần đủ cho sĩ số đã chốt của chính bữa đó (UC 22).
+      const actualPortions =
+        actualByMeal?.get(mealType)?.get(g.gradeId) ?? g.actualPortions ?? 0;
       const covering = menus.filter(
         (m) =>
           (m.isSchoolWide || m.gradeIds.includes(g.gradeId)) &&
@@ -957,13 +967,6 @@ async function evaluateBatch2DecisionFromLoaded(
               line.wasteRate ?? 0,
             ).toNumber() * factor;
           const qty = mul(perPortion, actualPortions);
-          if (mid) {
-            midOrdered.set(
-              line.ingredientEntryId,
-              add(midOrdered.get(line.ingredientEntryId) ?? 0, qty),
-            );
-            continue;
-          }
           const cur = needed.get(line.ingredientEntryId) ?? {
             ingredientEntryId: line.ingredientEntryId,
             name: line.name,
@@ -998,12 +1001,6 @@ async function evaluateBatch2DecisionFromLoaded(
       ),
     );
   }
-  for (const [entryId, quantity] of midOrdered)
-    if (orderedByEntry.has(entryId))
-      orderedByEntry.set(
-        entryId,
-        Math.max(0, add(orderedByEntry.get(entryId)!, -quantity)),
-      );
   // TASK-10 v8 (V13, V19): phần mẫu đã cắt (nấu riêng) hoặc cần lấy (nấu chung) trừ vào lượng đã đặt.
   for (const row of await freshCompensations(tx, schoolId, day)) {
     const target =
@@ -1176,13 +1173,14 @@ export async function evaluateBatch2Skip(
       recipes.set(key, list);
     }
   }
+  const fullBatch1Meals = await loadFullBatch1Meals(tx, schoolId);
   const grades: GradePortion[] = activeGrades.map((g) => {
     const b1 = savedMap.get(g.id) ?? 0;
     const act = Math.max(
       0,
-      ...[...attendance.actualByMeal.values()].map(
-        (byGrade) => byGrade.get(g.id) ?? 0,
-      ),
+      ...[...attendance.actualByMeal.entries()]
+        .filter(([mealType]) => !fullBatch1Meals.has(mealType))
+        .map(([, byGrade]) => byGrade.get(g.id) ?? 0),
     );
     return {
       gradeId: g.id,
@@ -1202,7 +1200,6 @@ export async function evaluateBatch2Skip(
     recipes,
     attendance.actualByMeal,
     schoolMeals,
-    await savedMidMealPortions(tx, schoolId, day),
   );
 }
 
@@ -1216,14 +1213,7 @@ export async function saveBatch1Snapshot(
   date: string,
   grades: GradePortion[],
   items: DemandItem[] = [],
-  midMeals: MidMealDemand[] = [],
 ) {
-  // Bữa giữa chỉ lưu cùng lần lưu mốc khối đầu tiên của ngày (mốc đã có thì giữ nguyên).
-  const firstSnapshot =
-    midMeals.length > 0 &&
-    (await tx.supplyBatch1GradePortion.count({
-      where: { schoolId, deliveryDate: dateOnly(date) },
-    })) === 0;
   const carry = items.filter((i) => i.carryOverQuantity > 0);
   if (carry.length)
     await tx.supplyBatch1Carryover.createMany({
@@ -1245,23 +1235,6 @@ export async function saveBatch1Snapshot(
     })),
     skipDuplicates: true,
   });
-  if (!firstSnapshot) return;
-  const meals = await tx.schoolMeal.findMany({
-    where: { schoolId, code: { in: midMeals.map((meal) => meal.mealType) } },
-    select: { id: true, code: true },
-  });
-  await saveMidMealPortions(
-    tx,
-    schoolId,
-    dateOnly(date),
-    new Map(
-      midMeals.map((meal) => [
-        meal.mealType,
-        new Map(meal.grades.map((g) => [g.gradeId, g.portions])),
-      ]),
-    ),
-    new Map(meals.map((meal) => [meal.code, meal.id])),
-  );
 }
 
 export async function getFreshDemand(

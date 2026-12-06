@@ -1,14 +1,6 @@
 import type { Prisma } from "../../generated/prisma/client";
 import type { schoolMealOverdueScope } from "../../utils/resource-access";
-import {
-  mealNameKey,
-  type DefaultMealTimes,
-} from "../../utils/school-meal-code";
-
-export const defaultMealTimesSelect = {
-  where: { code: { in: ["LUNCH", "AFTERNOON"] }, deletedAt: null },
-  select: { code: true, servingStart: true },
-} satisfies Prisma.School$schoolMealsArgs;
+import { mealNameKey } from "../../utils/school-meal-code";
 
 const mealSelect = {
   id: true,
@@ -16,9 +8,9 @@ const mealSelect = {
   name: true,
   servingStart: true,
   servingEnd: true,
-  cookCutoff: true,
   sortOrder: true,
   isActive: true,
+  isRequired: true,
 } as const satisfies Prisma.SchoolMealSelect;
 
 export type SchoolMealRow = Prisma.SchoolMealGetPayload<{
@@ -57,6 +49,11 @@ function selectWithUsage(schoolId: string, earliestWeekStart: Date) {
         },
       },
       select: { schoolMealId: true },
+      take: 1,
+    },
+    weeklyMenuOptionalMeals: {
+      where: { schoolId, weekStartDate: { gte: earliestWeekStart } },
+      select: { weeklyMenuId: true },
       take: 1,
     },
   } as const satisfies Prisma.SchoolMealSelect;
@@ -206,7 +203,7 @@ export const schoolMealRepository = {
     tx: Prisma.TransactionClient,
     schoolId: string,
     id: string,
-    fields: SchoolMealFields,
+    fields: Omit<SchoolMealFields, "sortOrder">,
   ) {
     return tx.schoolMeal.update({
       where: { id, schoolId, deletedAt: null },
@@ -214,26 +211,15 @@ export const schoolMealRepository = {
       select: mealSelect,
     });
   },
-  async updateServingStart(
+  async updateSortOrder(
     tx: Prisma.TransactionClient,
     schoolId: string,
     id: string,
-    servingStart: Date | null,
+    sortOrder: number,
   ) {
     await tx.schoolMeal.update({
       where: { id, schoolId, deletedAt: null },
-      data: { servingStart },
-      select: { id: true },
-    });
-  },
-  async updateSchoolMealTimes(
-    tx: Prisma.TransactionClient,
-    schoolId: string,
-    times: Partial<DefaultMealTimes>,
-  ) {
-    await tx.school.update({
-      where: { id: schoolId },
-      data: times,
+      data: { sortOrder },
       select: { id: true },
     });
   },

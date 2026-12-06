@@ -187,6 +187,8 @@ export function createSupplyOrderService(
             supplierId: row.supplierId,
             status: row.status,
             ...mapOrderTypeBatch(row),
+            // specs/batch1-auto-send-run: đơn hệ thống tự gửi, trường không sửa/hủy.
+            autoSent: row.autoSent,
             acceptedAt: row.acceptedAt?.toISOString() ?? null,
             createdAt: row.createdAt.toISOString(),
             updatedAt: row.updatedAt.toISOString(),
@@ -234,6 +236,8 @@ export function createSupplyOrderService(
           supplierId: row.supplierId,
           status: row.status,
           ...mapOrderTypeBatch(row),
+          // specs/batch1-auto-send-run: đơn hệ thống tự gửi, trường không sửa/hủy.
+          autoSent: row.autoSent,
           acceptedAt: row.acceptedAt?.toISOString() ?? null,
           createdAt: row.createdAt.toISOString(),
           updatedAt: row.updatedAt.toISOString(),

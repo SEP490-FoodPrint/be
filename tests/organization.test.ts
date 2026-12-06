@@ -11,6 +11,7 @@ import {
   validateSchoolCode,
   validateSchoolId,
   OrganizationValidationError,
+  validateBatch1OrderMode,
 } from "../src/modules/organization/organization.validation";
 import { createOrganizationService } from "../src/modules/organization/organization.service";
 import type {
@@ -137,12 +138,8 @@ void test("organization service maps school rows correctly and respects paginati
     logoUrl: null,
     coverImageUrl: null,
     cookingMode: "SEPARATE_BY_LOT",
-    lunchTime: new Date("1970-01-01T10:45:00.000Z"),
-    afternoonMealTime: new Date("1970-01-01T14:30:00.000Z"),
-    schoolMeals: [
-      { code: "LUNCH", servingStart: new Date("1970-01-01T10:45:00.000Z") },
-      { code: "AFTERNOON", servingStart: new Date("1970-01-01T14:30:00.000Z") },
-    ],
+    batch1OrderMode: "WEEKLY_AUTO",
+    supplyAutoSend: false,
     dryStockMinShelfDays: null,
     boardingScale: "1000",
     status: "ACTIVE",
@@ -178,9 +175,19 @@ void test("organization service maps school rows correctly and respects paginati
     findCookingMode: () => Promise.resolve({ cookingMode: "SEPARATE_BY_LOT" }),
     updateCookingMode: (_tx, _schoolId, cookingMode) =>
       Promise.resolve({ cookingMode }),
-    findMealTimes: () =>
-      Promise.resolve({ lunchTime: dummyDate, afternoonMealTime: dummyDate }),
-    updateMealTimes: (_tx, _schoolId, data) => Promise.resolve(data),
+    findBatch1OrderMode: () =>
+      Promise.resolve({
+        batch1OrderMode: "WEEKLY_AUTO",
+        supplyAutoSend: false,
+      }),
+    updateBatch1OrderMode: (_tx, _schoolId, data) =>
+      Promise.resolve({
+        batch1OrderMode: "WEEKLY_AUTO",
+        supplyAutoSend: false,
+        ...data,
+      }),
+    hasBatch1Meal: () => Promise.resolve(false),
+    findSupplyRequestMilestones: () => Promise.resolve([]),
     findSamplePolicy: () => Promise.resolve(null),
     saveSamplePolicy: () =>
       Promise.reject(new Error("Unexpected sample policy write")),
@@ -433,8 +440,6 @@ void test("public daily menu resolves per-grade portions, ingredients and allerg
     findSchoolForMenu: () =>
       Promise.resolve({
         id: "school-1",
-        lunchTime: null,
-        afternoonMealTime: null,
         schoolMeals: [
           {
             code: "LUNCH",
@@ -615,8 +620,6 @@ void test("public school suppliers returns suppliers and their contracted and av
         code === "SCH-01"
           ? {
               id: "sch-1",
-              lunchTime: null,
-              afternoonMealTime: null,
               coverImageUrl: null,
             }
           : null,
@@ -647,46 +650,22 @@ void test("public school suppliers returns suppliers and their contracted and av
   assert.equal(sup.availableIngredients.length, 2);
 });
 
-void test("TC19-26: organization reads canonical meal times and can update or clear a used meal in one transaction", async () => {
+// ---------------------------------------------------------------------------
+// specs/batch1-auto-send: "Nhập tự động" và khóa theo tuần khi trường có bữa sáng
+// ---------------------------------------------------------------------------
+void test("batch1-auto-send: trường có bữa sáng bị khóa theo tuần; bật/tắt nhập tự động", async () => {
   const board: AuthPrincipal = {
-    id: "10000000-0000-4000-8000-000000000001",
-    username: "board",
+    id: "board-id",
+    username: "bgh",
     fullName: "BGH",
-    roleId: "role",
+    roleId: "role-bgh",
     role: "SCHOOL_MANAGEMENT_BOARD",
     orgType: "SCHOOL",
-    schoolId: "10000000-0000-4000-8000-000000000002",
+    schoolId: "school-1",
     supplierId: null,
     communeFoodSafetyUnitId: null,
-    permissions: ["school_meal_times.manage"],
+    permissions: ["school_batch1_order_mode.manage"],
   };
-  const time = (value: string) => new Date(`1970-01-01T${value}:00.000Z`);
-  const meals = [
-    {
-      id: "lunch",
-      code: "LUNCH",
-      name: "Bữa trưa",
-      isActive: true,
-      servingStart: time("10:45") as Date | null,
-      servingEnd: time("12:00"),
-      cookCutoff: time("10:00"),
-      menuDayDishs: [{ schoolMealId: "lunch" }],
-    },
-    {
-      id: "afternoon",
-      code: "AFTERNOON",
-      name: "Bữa xế",
-      isActive: true,
-      servingStart: time("14:30"),
-      servingEnd: null,
-      cookCutoff: null,
-      menuDayDishs: [],
-    },
-  ];
-  let inTransaction = false;
-  let transactionCount = 0;
-  const schoolWrites: unknown[] = [];
-  const mealWrites: unknown[] = [];
   const tx = {
     $queryRaw: () => Promise.resolve([]),
     user: {
@@ -704,75 +683,76 @@ void test("TC19-26: organization reads canonical meal times and can update or cl
           permissionDenials: [],
         }),
     },
-    school: {
-      findUnique: () => Promise.resolve({ status: "ACTIVE" }),
-      update: ({ where, data }: { where: { id: string }; data: unknown }) => {
-        assert.ok(inTransaction);
-        assert.equal(where.id, board.schoolId);
-        schoolWrites.push(data);
-        return Promise.resolve({ schoolMeals: meals });
-      },
-    },
-    schoolMeal: {
-      findMany: () => {
-        assert.ok(inTransaction);
-        return Promise.resolve(meals);
-      },
-      update: ({
-        where,
-        data,
-      }: {
-        where: { schoolId: string; id: string };
-        data: { servingStart: Date | null };
-      }) => {
-        assert.ok(inTransaction);
-        assert.equal(where.schoolId, board.schoolId);
-        const meal = meals.find((row) => row.id === where.id);
-        assert.ok(meal);
-        meal.servingStart = data.servingStart;
-        mealWrites.push({ id: where.id, ...data });
-        return Promise.resolve({ id: where.id });
-      },
-    },
+    school: { findUnique: () => Promise.resolve({ status: "ACTIVE" }) },
   };
-  const db = {
-    school: {
-      findUniqueOrThrow: ({ where }: { where: { id: string } }) => {
-        assert.equal(where.id, board.schoolId);
-        return Promise.resolve({
-          schoolMeals: meals,
-          lunchTime: time("09:00"),
-          afternoonMealTime: null,
-        });
-      },
-    },
-    $transaction: async (
-      operation: (client: typeof tx) => Promise<unknown>,
-    ) => {
-      transactionCount++;
-      inTransaction = true;
-      try {
-        return await operation(tx);
-      } finally {
-        inTransaction = false;
-      }
-    },
+  const client = {
+    $transaction: <T>(op: (inner: unknown) => Promise<T>) => op(tx),
   } as unknown as PrismaClient;
-  const service = createOrganizationService(undefined, () =>
-    Promise.resolve(db),
+  let locked = false;
+  let milestones: string[] = [];
+  let stored = {
+    batch1OrderMode: "DAILY_MANUAL" as const,
+    supplyAutoSend: false,
+  };
+  const writes: unknown[] = [];
+  const repo = {
+    findBatch1OrderMode: () => Promise.resolve({ ...stored }),
+    hasBatch1Meal: () => Promise.resolve(locked),
+    findSupplyRequestMilestones: () => Promise.resolve(milestones),
+    updateBatch1OrderMode: (
+      _tx: unknown,
+      _schoolId: string,
+      data: Partial<typeof stored>,
+    ) => {
+      writes.push(data);
+      stored = { ...stored, ...data };
+      return Promise.resolve({ ...stored });
+    },
+  } as unknown as OrganizationRepository;
+  const service = createOrganizationService(repo, () =>
+    Promise.resolve(client),
   );
-  assert.deepEqual(await service.getMealTimes(board), {
-    lunchTime: "10:45",
-    afternoonMealTime: "14:30",
-  });
-  const request = { lunchTime: "11:20", afternoonMealTime: null };
-  assert.deepEqual(await service.updateMealTimes(request, board), request);
-  assert.equal(transactionCount, 1);
-  assert.deepEqual(schoolWrites, [
-    { lunchTime: time("11:20"), afternoonMealTime: null },
-  ]);
-  assert.deepEqual(mealWrites, [
-    { id: "lunch", servingStart: time("11:20") },
-    { id: "afternoon", servingStart: null },
-  ]);
+
+  assert.deepEqual(
+    await service.updateBatch1OrderMode(
+      validateBatch1OrderMode({ supplyAutoSend: true }),
+      board,
+    ),
+    {
+      batch1OrderMode: "DAILY_MANUAL",
+      supplyAutoSend: true,
+      weeklyLocked: false,
+      // specs/batch1-auto-send-run FR-009: bật được nhưng báo BGH mốc còn thiếu.
+      autoSendMissingMilestones: [
+        "Tạo yêu cầu nhập hàng đợt 1",
+        "Tạo yêu cầu nhập hàng đợt 2",
+      ],
+    },
+  );
+  assert.deepEqual(writes, [{ supplyAutoSend: true }]);
+  milestones = ["SUPPLY_REQUEST_BATCH_2"];
+  assert.deepEqual(
+    (await service.getBatch1OrderMode(board)).autoSendMissingMilestones,
+    ["Tạo yêu cầu nhập hàng đợt 1"],
+  );
+  milestones = ["SUPPLY_REQUEST_BATCH_1", "SUPPLY_REQUEST_BATCH_2"];
+  assert.deepEqual(
+    (await service.getBatch1OrderMode(board)).autoSendMissingMilestones,
+    [],
+  );
+
+  locked = true;
+  await assert.rejects(
+    service.updateBatch1OrderMode(
+      validateBatch1OrderMode({ batch1OrderMode: "WEEKLY_AUTO" }),
+      board,
+    ),
+    { statusCode: 409, message: /phải nhập hàng Đợt 1 theo ngày/ },
+  );
+  assert.equal((await service.getBatch1OrderMode(board)).weeklyLocked, true);
+  assert.throws(() => validateBatch1OrderMode({}), OrganizationValidationError);
+  assert.throws(
+    () => validateBatch1OrderMode({ supplyAutoSend: "yes" }),
+    OrganizationValidationError,
+  );
 });

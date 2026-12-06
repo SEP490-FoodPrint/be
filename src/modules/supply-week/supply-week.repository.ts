@@ -14,6 +14,8 @@ export const supplyWeekSelect = {
   weekStartDate: true,
   note: true,
   vehiclePlate: true,
+  driverName: true,
+  driverPhone: true,
   acceptedAt: true,
   createdAt: true,
   school: { select: { id: true, name: true } },
@@ -132,16 +134,6 @@ export const supplyWeekRepository = {
           : [],
       ),
     );
-  },
-
-  async defaultDeliveryTime(tx: Tx, schoolId: string) {
-    const row = await tx.schoolProcessWindow.findUnique({
-      where: {
-        schoolId_process: { schoolId, process: "DELIVERY_RECEIPT_BATCH_1" },
-      },
-      select: { timeOfDay: true },
-    });
-    return row?.timeOfDay ?? null;
   },
 
   countSchoolWeeks(tx: Tx, schoolId: string, weekStart: Date) {
@@ -277,17 +269,25 @@ export const supplyWeekRepository = {
     });
   },
 
+  /** Mốc "Nhận đơn hàng đợt 1" của trường (BGH cấu hình ở Khung giờ vận hành); null nếu chưa cấu hình. */
+  async deliveryReceiptTime(tx: Tx, schoolId: string) {
+    const row = await tx.schoolProcessWindow.findUnique({
+      where: {
+        schoolId_process: { schoolId, process: "DELIVERY_RECEIPT_BATCH_1" },
+      },
+      select: { timeOfDay: true },
+    });
+    return row?.timeOfDay ?? null;
+  },
+
   updateDayRequest(
     tx: Tx,
     id: string,
-    data: { deliveryTime?: Date; note?: string | null; reopen: boolean },
+    data: { note?: string | null; reopen: boolean },
   ) {
     return tx.supplyRequest.update({
       where: { id },
       data: {
-        ...(data.deliveryTime
-          ? { requestedDeliveryTime: data.deliveryTime }
-          : {}),
         ...(data.note !== undefined ? { note: data.note } : {}),
         ...(data.reopen
           ? { status: "SENT", acceptedByUserId: null, acceptedAt: null }
@@ -373,7 +373,13 @@ export const supplyWeekRepository = {
   markWeekAccepted(
     tx: Tx,
     id: string,
-    data: { vehiclePlate: string; acceptedByUserId: string; acceptedAt: Date },
+    data: {
+      vehiclePlate: string;
+      driverName: string;
+      driverPhone: string;
+      acceptedByUserId: string;
+      acceptedAt: Date;
+    },
   ) {
     return tx.supplyRequestWeek.update({
       where: { id },

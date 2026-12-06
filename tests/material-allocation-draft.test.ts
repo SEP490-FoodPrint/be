@@ -19,7 +19,6 @@ const lunchKey = `school|${+mealDate}|school-LUNCH`;
 interface Row {
   schoolId: string;
   mealDate: Date;
-  mealType: string | null;
   schoolMealId: string;
   schoolMeal: { code: string };
   state: string;
@@ -145,12 +144,12 @@ void test("lunch and afternoon jobs are independent", async () => {
   const f = fakeDb(fixture());
   await queueAllocationDraft(f.tx, "school", mealDate, "LUNCH");
   assert.deepEqual(
-    [...f.rows.values()].map((r) => r.mealType),
+    [...f.rows.values()].map((r) => r.schoolMeal.code),
     ["LUNCH"],
   );
   f.state.current = asMeal(fixture(), "AFTERNOON");
   await queueAllocationDraft(f.tx, "school", mealDate, "AFTERNOON");
-  assert.deepEqual([...f.rows.values()].map((r) => r.mealType).sort(), [
+  assert.deepEqual([...f.rows.values()].map((r) => r.schoolMeal.code).sort(), [
     "AFTERNOON",
     "LUNCH",
   ]);
@@ -308,7 +307,7 @@ void test("TC19-39 validates, queues and processes drafts for MEAL_3", async () 
   const rows = [...f.rows.values()];
   assert.equal(rows.length, 1);
   assert.equal(rows[0].schoolMealId, "school-MEAL_3");
-  assert.equal(rows[0].mealType, null);
+  assert.equal("mealType" in rows[0], false);
   const job = worker(f, () => Promise.resolve({ allocations: [] }));
   assert.equal(await job.run(), true);
   assert.equal(job.solved(), 1);

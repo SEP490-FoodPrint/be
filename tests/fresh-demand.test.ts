@@ -127,6 +127,89 @@ void test("Thực đơn tách khối cho kết quả giống thực đơn toàn 
   assert.equal(qty(r, "mushroom"), 3.3);
 });
 
+void test("T21-5: cả hai đợt chỉ tính nguyên liệu bữa tùy chọn cho khối có món", () => {
+  const c = { dishId: "dish-c", dishName: "Món c", mealType: "MEAL_3" };
+  const d = { dishId: "dish-d", dishName: "Món d", mealType: "MEAL_4" };
+  const optionalRecipes = recipes();
+  // Có định mức ở cả hai khối, nhưng chỉ khối có món mới phát sinh nhu cầu.
+  for (const gradeId of [G1, G2]) {
+    optionalRecipes.set(`${c.dishId}:${gradeId}`, [
+      line("c", "Nguyên liệu c", 100),
+    ]);
+    optionalRecipes.set(`${d.dishId}:${gradeId}`, [
+      line("d", "Nguyên liệu d", 100),
+    ]);
+  }
+  for (const batchNo of [1, 2] as const) {
+    const input = base({
+      batchNo,
+      schoolMeals: [
+        ...schoolMeals,
+        { code: c.mealType, name: "Bữa c", sortOrder: 3 },
+        { code: d.mealType, name: "Bữa d", sortOrder: 4 },
+      ],
+      recipes: optionalRecipes,
+      savedBatch1: new Map([
+        [G1, 50],
+        [G2, 40],
+      ]),
+      actualByMeal: new Map(
+        [...dishes, c, d].map(({ mealType }) => [
+          mealType,
+          new Map([
+            [G1, 95],
+            [G2, 75],
+          ]),
+        ]),
+      ),
+      menus: [
+        {
+          id: "m1",
+          title: "Khối 1",
+          isSchoolWide: false,
+          gradeIds: [G1],
+          dishes: [...dishes, c],
+        },
+        {
+          id: "m2",
+          title: "Khối 2",
+          isSchoolWide: false,
+          gradeIds: [G2],
+          dishes: [...dishes, d],
+        },
+      ],
+    });
+    const split = computeFreshDemand(input);
+    assert.equal(qty(split, "c"), batchNo === 1 ? 5 : 4.5);
+    assert.equal(qty(split, "d"), batchNo === 1 ? 4 : 3.5);
+    if (batchNo === 2) {
+      assert.deepEqual(
+        split.grades.map((grade) =>
+          grade.meals?.map(({ mealType }) => mealType),
+        ),
+        [
+          ["LUNCH", "AFTERNOON", c.mealType],
+          ["LUNCH", "AFTERNOON", d.mealType],
+        ],
+      );
+    }
+    const wholeSchool = computeFreshDemand({
+      ...input,
+      menus: [
+        {
+          id: "m",
+          title: "Toàn trường",
+          isSchoolWide: true,
+          gradeIds: [],
+          dishes: [...dishes, c],
+        },
+      ],
+    });
+    assert.equal(qty(wholeSchool, "c"), batchNo === 1 ? 9 : 8);
+    assert.equal(qty(wholeSchool, "d"), undefined);
+  }
+});
+
 void test("Đợt 2 trừ theo mốc Đợt 1 đã lưu, không làm tròn", () => {
   const r = computeFreshDemand(
     base({
@@ -346,12 +429,10 @@ void test("Điểm danh theo bữa: lớp phải chốt mọi bữa có thực �
         gradeId: G1,
         dailyMealPortions: [
           {
-            mealType: "LUNCH",
             schoolMeal: { code: "LUNCH" },
             totalPortions: 30,
           },
           {
-            mealType: "AFTERNOON",
             schoolMeal: { code: "AFTERNOON" },
             totalPortions: 31,
           },
@@ -362,7 +443,6 @@ void test("Điểm danh theo bữa: lớp phải chốt mọi bữa có thực �
         gradeId: G1,
         dailyMealPortions: [
           {
-            mealType: "LUNCH",
             schoolMeal: { code: "LUNCH" },
             totalPortions: 28,
           },
@@ -373,7 +453,6 @@ void test("Điểm danh theo bữa: lớp phải chốt mọi bữa có thực �
         gradeId: G2,
         dailyMealPortions: [
           {
-            mealType: "LUNCH",
             schoolMeal: { code: "LUNCH" },
             totalPortions: 25,
           },
@@ -387,8 +466,8 @@ void test("Điểm danh theo bữa: lớp phải chốt mọi bữa có thực �
         menuDays: [
           {
             menuDayDishes: [
-              { mealType: "LUNCH", schoolMeal: { code: "LUNCH" } },
-              { mealType: "AFTERNOON", schoolMeal: { code: "AFTERNOON" } },
+              { schoolMeal: { code: "LUNCH" } },
+              { schoolMeal: { code: "AFTERNOON" } },
             ],
           },
         ],
@@ -398,9 +477,7 @@ void test("Điểm danh theo bữa: lớp phải chốt mọi bữa có thực �
         grades: [{ gradeId: G2 }],
         menuDays: [
           {
-            menuDayDishes: [
-              { mealType: "LUNCH", schoolMeal: { code: "LUNCH" } },
-            ],
+            menuDayDishes: [{ schoolMeal: { code: "LUNCH" } }],
           },
         ],
       },
@@ -505,4 +582,82 @@ void test("TC19-21 | nhu cầu đồ tươi xếp bữa theo trường, dùng t�
     () => computeFreshDemand({ ...overlapping, schoolMeals }),
     /\(MEAL_3\)/,
   );
+});
+
+// specs/batch1-meal-full-order: bữa giữa Đợt 1 và Đợt 2 (ở đây coi bữa xế là bữa đó).
+void test("Đợt 1 đặt đủ suất đã chốt của bữa giữa Đợt 1 và Đợt 2, phần bữa này không làm tròn xuống", () => {
+  const r = computeFreshDemand(
+    base({
+      fullBatch1Meals: new Set(["AFTERNOON"]),
+      // Khối 1 chốt 95, khối 2 chưa chốt nên lấy đủ sĩ số 81.
+      fullMealPortions: new Map([
+        [
+          "AFTERNOON",
+          new Map([
+            [G1, 95],
+            [G2, 81],
+          ]),
+        ],
+      ]),
+    }),
+  );
+  // Thịt gà chỉ có bữa trưa: vẫn 50% và làm tròn xuống.
+  assert.equal(item(r, "chicken").orderQuantity, 5);
+  assert.equal(item(r, "chicken").carryOverQuantity, 0.3);
+  // Nấm: trưa 50% = 2.2 kg (đặt 2, lẻ 0.2) + bữa xế đủ 0.95 + 1.215 = 2.165 kg.
+  const mushroom = item(r, "mushroom");
+  assert.equal(mushroom.quantity, 4.365);
+  assert.equal(mushroom.orderQuantity, 4.165);
+  assert.equal(mushroom.carryOverQuantity, 0.2);
+  assert.deepEqual(
+    mushroom.details
+      .filter((d) => d.mealType === "AFTERNOON")
+      .map((d) => d.portions),
+    [95, 81],
+  );
+});
+
+void test("Đợt 2 không đặt bữa giữa Đợt 1 và Đợt 2 và không tính sĩ số bữa này vào phần thiếu", () => {
+  const r = computeFreshDemand(
+    base({
+      batchNo: 2,
+      fullBatch1Meals: new Set(["AFTERNOON"]),
+      savedBatch1: new Map([
+        [G1, 50],
+        [G2, 40],
+      ]),
+      actualByMeal: new Map([
+        [
+          "LUNCH",
+          new Map([
+            [G1, 98],
+            [G2, 79],
+          ]),
+        ],
+        [
+          "AFTERNOON",
+          new Map([
+            [G1, 120],
+            [G2, 90],
+          ]),
+        ],
+      ]),
+    }),
+  );
+  assert.deepEqual(
+    r.grades.map((g) => [g.actualPortions, g.batchPortions]),
+    [
+      [98, 48],
+      [79, 39],
+    ],
+  );
+  assert.deepEqual(
+    r.grades[0].meals?.map((m) => [m.mealType, m.batchPortions]),
+    [
+      ["LUNCH", 48],
+      ["AFTERNOON", 0],
+    ],
+  );
+  // Nấm chỉ còn phần bữa trưa: 48 × 20 g + 39 × 30 g = 2.13 kg.
+  assert.equal(qty(r, "mushroom"), 2.13);
 });

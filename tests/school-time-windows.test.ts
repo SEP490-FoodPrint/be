@@ -17,7 +17,10 @@ import {
   SCHOOL_PROCESSES,
   SCHOOL_WINDOW_PROCESSES,
 } from "../src/modules/school-time-window/school-process";
-import type { SchoolTimeWindowRepository } from "../src/modules/school-time-window/school-time-window.repository";
+import {
+  schoolTimeWindowRepository,
+  type SchoolTimeWindowRepository,
+} from "../src/modules/school-time-window/school-time-window.repository";
 import {
   createProcessReminderRouter,
   createSchoolTimeWindowRouter,
@@ -33,6 +36,11 @@ import {
 import { createApiRouter } from "../src/routes";
 import type { AuthPrincipal } from "../src/types/auth";
 import { HttpError } from "../src/utils/http-error";
+import {
+  batchOrderMessage,
+  earlyCookPointMessage,
+  missingSecondBatchMealMessage,
+} from "../src/utils/meal-timeline";
 import { RequestValidationError } from "../src/utils/request-validation";
 
 const schoolId = "10000000-0000-4000-8000-000000000001";
@@ -89,11 +97,11 @@ function fieldsOf(fn: () => unknown) {
 function validWindows() {
   return [
     { process: "MENU_SUBMISSION", dayOfWeek: 5, time: "16:00" },
-    { process: "SUPPLY_REQUEST_BATCH_1", time: "06:30" },
-    { process: "DELIVERY_RECEIPT_BATCH_1", time: "06:00" },
+    { process: "SUPPLY_REQUEST_BATCH_1", time: "05:30" },
+    { process: "DELIVERY_RECEIPT_BATCH_1", time: "07:00" },
     { process: "MEAL_ATTENDANCE", time: "07:30" },
-    { process: "SUPPLY_REQUEST_BATCH_2", time: null },
-    { process: "DELIVERY_RECEIPT_BATCH_2", dayOfWeek: null, time: "09:00" },
+    { process: "SUPPLY_REQUEST_BATCH_2", time: "09:00" },
+    { process: "DELIVERY_RECEIPT_BATCH_2", dayOfWeek: null, time: "10:30" },
   ];
 }
 
@@ -102,12 +110,73 @@ const withWindow = (index: number, patch: Record<string, unknown>) =>
     i === index ? { ...window, ...patch } : window,
   );
 
+void test("D10: checks consecutive populated batch points and reports the original body index", () => {
+  const batchIndexes = [1, 2, 4, 5];
+  const validate = (clocks: (string | null)[]) =>
+    validateSchoolTimeWindows({
+      windows: validWindows()
+        .map((window, index) => {
+          const batchIndex = batchIndexes.indexOf(index);
+          return batchIndex === -1
+            ? window
+            : { ...window, time: clocks[batchIndex] };
+        })
+        .reverse(),
+      dryStockMinShelfDays: 7,
+    });
+  for (const clocks of [
+    ["05:30", "07:00", "07:00", "10:30"],
+    ["05:30", "07:00", null, "10:30"],
+    [null, null, "09:00", null],
+  ])
+    assert.doesNotThrow(() => validate(clocks));
+
+  assert.deepEqual(
+    fieldsOf(() => validate(["07:00", "07:00", "09:00", "10:30"])),
+    [
+      {
+        field: "windows.3.time",
+        message: batchOrderMessage("SUPPLY_REQUEST_BATCH_1", "07:00", false),
+      },
+    ],
+  );
+  assert.deepEqual(
+    fieldsOf(() => validate(["05:30", "07:00", "06:59", "10:30"])),
+    [
+      {
+        field: "windows.1.time",
+        message: batchOrderMessage("DELIVERY_RECEIPT_BATCH_1", "07:00", true),
+      },
+    ],
+  );
+  for (const clocks of [
+    ["05:30", "07:00", "10:30", "10:30"],
+    ["05:30", "07:00", "10:30", "10:29"],
+  ])
+    assert.deepEqual(
+      fieldsOf(() => validate(clocks)),
+      [
+        {
+          field: "windows.0.time",
+          message: batchOrderMessage("SUPPLY_REQUEST_BATCH_2", "10:30", false),
+        },
+      ],
+    );
+  assert.deepEqual(
+    fieldsOf(() => validate(["05:30", "07:00", null, "07:00"])),
+    [
+      {
+        field: "windows.0.time",
+        message: batchOrderMessage("DELIVERY_RECEIPT_BATCH_1", "07:00", false),
+      },
+    ],
+  );
+});
+
 void test("school-process constants match the Prisma enum and the role catalog", () => {
   assert.deepEqual(
     [...SCHOOL_PROCESSES].sort(),
-    Object.values(SchoolProcess)
-      .filter((process) => process !== "LUNCH" && process !== "AFTERNOON_MEAL")
-      .sort(),
+    Object.values(SchoolProcess).sort(),
   );
   const schoolRoles = new Set<string>(
     INITIAL_ROLES.filter((role) => role.type === "SCHOOL").map(
@@ -351,9 +420,9 @@ const lunch = {
   name: "Bữa trưa",
   servingStart: time("10:30"),
   servingEnd: time("12:00"),
-  cookCutoff: time("10:00"),
   sortOrder: 1,
   isActive: true,
+  isRequired: true,
   menuDayDishs: [{ schoolMealId: "lunch-id" }],
 };
 const afternoon = {
@@ -363,13 +432,15 @@ const afternoon = {
   name: "Bữa xế",
   servingStart: null,
   servingEnd: null,
-  cookCutoff: null,
   sortOrder: 2,
 };
 
 function fakeDatabase(
   identities: Record<string, AuthPrincipal>,
-  initialMeals = [lunch, afternoon],
+  initialMeals: ((typeof lunch | typeof afternoon) & { deletedAt?: Date })[] = [
+    lunch,
+    afternoon,
+  ],
 ) {
   const transactions: unknown[] = [];
   const meals = initialMeals.map((meal) => ({ ...meal }));
@@ -404,9 +475,18 @@ function fakeDatabase(
     },
     school: { findUnique: () => Promise.resolve({ status: "ACTIVE" }) },
     schoolMeal: {
-      findMany: ({ where }: { where: { schoolId: string } }) => {
-        assert.equal(where.schoolId, schoolId);
-        return Promise.resolve(meals);
+      findMany: ({
+        where,
+        select,
+      }: {
+        where: { schoolId: string; isActive: boolean; deletedAt: null };
+        select: { isRequired: boolean };
+      }) => {
+        assert.deepEqual(where, { schoolId, isActive: true, deletedAt: null });
+        assert.equal(select.isRequired, true);
+        return Promise.resolve(
+          meals.filter((meal) => meal.isActive && !meal.deletedAt),
+        );
       },
       update: ({
         where,
@@ -510,6 +590,7 @@ void test("TC19-26: time-window replace writes windows and shelf life in one tra
       return Promise.resolve(value);
     };
   const repository = {
+    ...schoolTimeWindowRepository,
     replaceWindows: record("replaceWindows"),
     updateSchoolSettings: record("updateSchoolSettings", {
       schoolMeals: meals,
@@ -521,7 +602,7 @@ void test("TC19-26: time-window replace writes windows and shelf life in one tra
     Promise.resolve(db),
   );
   const input = validateSchoolTimeWindows({
-    windows: validWindows(),
+    windows: withWindow(4, { time: null }),
     dryStockMinShelfDays: 30,
   });
   const result = await service.replaceMine(input, board);
@@ -548,12 +629,12 @@ void test("TC19-26: time-window replace writes windows and shelf life in one tra
     {
       process: "SUPPLY_REQUEST_BATCH_1",
       dayOfWeek: null,
-      timeOfDay: new Date("1970-01-01T06:30:00.000Z"),
+      timeOfDay: time("05:30"),
     },
     {
       process: "DELIVERY_RECEIPT_BATCH_1",
       dayOfWeek: null,
-      timeOfDay: new Date("1970-01-01T06:00:00.000Z"),
+      timeOfDay: time("07:00"),
     },
     {
       process: "MEAL_ATTENDANCE",
@@ -563,7 +644,7 @@ void test("TC19-26: time-window replace writes windows and shelf life in one tra
     {
       process: "DELIVERY_RECEIPT_BATCH_2",
       dayOfWeek: null,
-      timeOfDay: new Date("1970-01-01T09:00:00.000Z"),
+      timeOfDay: time("10:30"),
     },
   ]);
   assert.deepEqual(calls[1].args[2], {
@@ -591,6 +672,135 @@ void test("TC19-26: time-window replace writes windows and shelf life in one tra
     isHttp(403),
   );
   assert.equal(calls.length, 0);
+});
+
+void test("D4/D13/D15: replacing windows rechecks the whole timeline before writing", async () => {
+  const early = {
+    ...lunch,
+    name: "Bữa sáng",
+    id: "early-id",
+    servingStart: time("07:30"),
+    servingEnd: time("08:00"),
+  };
+  const deleted = {
+    ...lunch,
+    id: "deleted-id",
+    servingStart: time("12:30"),
+    servingEnd: time("13:00"),
+    deletedAt: new Date("2026-12-01"),
+  };
+  const hidden = {
+    ...early,
+    id: "hidden-id",
+    servingStart: time("05:30"),
+    isActive: false,
+  };
+  const writes: string[] = [];
+  const repository = {
+    ...schoolTimeWindowRepository,
+    replaceWindows: () => {
+      writes.push("windows");
+      return Promise.resolve();
+    },
+    updateSchoolSettings: (
+      _tx: unknown,
+      _schoolId: string,
+      data: { dryStockMinShelfDays: number | null },
+    ) => {
+      writes.push("settings");
+      return Promise.resolve(data);
+    },
+    listWindows: () => Promise.resolve([]),
+  } as unknown as SchoolTimeWindowRepository;
+  const withMeals = (...earlyMeals: (typeof early)[]) => {
+    const { db } = fakeDatabase({ [board.id]: board }, [
+      lunch,
+      afternoon,
+      ...earlyMeals,
+      deleted,
+      hidden,
+    ]);
+    const service = createSchoolTimeWindowService(repository, () =>
+      Promise.resolve(db),
+    );
+    return (windows = validWindows(), dryStockMinShelfDays = 30) =>
+      service.replaceMine(
+        validateSchoolTimeWindows({
+          windows: [...windows].reverse(),
+          dryStockMinShelfDays,
+        }),
+        board,
+      );
+  };
+  const replace = withMeals(early);
+  const dr1Error = (
+    meal: typeof early,
+    cookPoint: string,
+    receiptTime: string,
+  ) => ({
+    statusCode: 400,
+    fields: [
+      {
+        field: "windows.3.time",
+        message: earlyCookPointMessage(
+          { meal, cookPoint, receiptTime },
+          "windows",
+        ),
+      },
+    ],
+  });
+  await assert.rejects(
+    replace(
+      validWindows().map((window, index) =>
+        index === 2 ? { ...window, time: "08:00" } : window,
+      ),
+    ),
+    dr1Error(early, "07:30", "08:00"),
+  );
+  await assert.rejects(
+    replace(
+      validWindows().map((window, index) =>
+        index === 5 ? { ...window, time: "12:00" } : window,
+      ),
+    ),
+    {
+      statusCode: 400,
+      fields: [
+        {
+          field: "windows.0.time",
+          message: missingSecondBatchMealMessage("12:00"),
+        },
+      ],
+    },
+  );
+
+  const legacy = { ...early, servingStart: time("06:45") };
+  const replaceLegacy = withMeals(legacy);
+  await assert.rejects(
+    replaceLegacy(validWindows(), 31),
+    dr1Error(legacy, "06:45", "07:00"),
+  );
+  assert.deepEqual(writes, []);
+  const earlierReceipt = validWindows().map((window, index) =>
+    index === 2 ? { ...window, time: "06:30" } : window,
+  );
+  assert.equal(
+    (await replaceLegacy(earlierReceipt, 31)).dryStockMinShelfDays,
+    31,
+  );
+  assert.deepEqual(writes, ["windows", "settings"]);
+
+  const secondLegacy = {
+    ...legacy,
+    id: "second-early-id",
+    name: "Bữa sáng thứ hai",
+    servingStart: time("06:35"),
+  };
+  const replaceTwoLegacy = withMeals(legacy, secondLegacy);
+  assert.equal(
+    (await replaceTwoLegacy(earlierReceipt, 32)).dryStockMinShelfDays,
+    32,
+  );
 });
 
 void test("TC19-26: time-window validation rejects all meal codes and reminder validation accepts MEAL", () => {
@@ -742,6 +952,68 @@ const json = (method: string, body: unknown): RequestInit => ({
   method,
   headers: { "Content-Type": "application/json" },
   body: JSON.stringify(body),
+});
+
+void test("D3: PUT requires a required meal at or after the new DR2 cutoff", async (context) => {
+  const late = {
+    ...lunch,
+    id: "late-id",
+    code: "MEAL_3",
+    name: "Bữa muộn",
+    servingStart: time("12:00"),
+    servingEnd: time("13:00"),
+    isRequired: false,
+  };
+  const { db, meals } = fakeDatabase({ [board.id]: board }, [lunch, late]);
+  const writes: string[] = [];
+  const repository = {
+    ...schoolTimeWindowRepository,
+    replaceWindows: () => {
+      writes.push("windows");
+      return Promise.resolve();
+    },
+    updateSchoolSettings: () => {
+      writes.push("settings");
+      return Promise.resolve({ dryStockMinShelfDays: 30 });
+    },
+    listWindows: () => Promise.resolve([]),
+  } as unknown as SchoolTimeWindowRepository;
+  const service = createSchoolTimeWindowService(repository, () =>
+    Promise.resolve(db),
+  );
+  const app = express();
+  app.use(express.json());
+  app.use(
+    "/school-time-windows",
+    createSchoolTimeWindowRouter(service, (req, _res, next) => {
+      req.auth = board;
+      next();
+    }),
+  );
+  app.use(globalErrorHandler);
+  const url = `${await listen(context, app)}/school-time-windows/me`;
+  const body = {
+    windows: withWindow(5, { time: "12:00" }),
+    dryStockMinShelfDays: 30,
+  };
+  const rejected = await fetch(url, json("PUT", body));
+  assert.equal(rejected.status, 400);
+  const rejectedBody = (await rejected.json()) as {
+    error: { fields: unknown[] };
+  };
+  assert.deepEqual(rejectedBody.error.fields, [
+    {
+      field: "windows.5.time",
+      message:
+        "Cần ít nhất một bữa bắt buộc đang hoạt động có giờ bắt đầu từ 12:00 (giờ nhận hàng đợt 2) trở đi.",
+    },
+  ]);
+  assert.deepEqual(writes, []);
+
+  meals[1].isRequired = true;
+  const accepted = await fetch(url, json("PUT", body));
+  assert.equal(accepted.status, 200);
+  assert.deepEqual(writes, ["windows", "settings"]);
 });
 
 void test("HTTP routes enforce permissions and validate before the service", async (context) => {

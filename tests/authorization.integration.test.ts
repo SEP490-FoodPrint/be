@@ -801,8 +801,6 @@ void test("authorization with real PostgreSQL, scoped HTTP APIs and concurrent a
         data: {
           name: "Cooking API school",
           cookingMode: "COMBINE_LOTS",
-          lunchTime: new Date("1970-01-01T11:30:00Z"),
-          afternoonMealTime: new Date("1970-01-01T15:00:00Z"),
         },
       });
       await db.schoolMeal.updateMany({
@@ -1060,7 +1058,6 @@ void test("authorization with real PostgreSQL, scoped HTTP APIs and concurrent a
             classId: classroom.id,
             confirmedByUserId: teacher.id,
             mealDate: day.menuDate,
-            mealType,
             schoolMealId: await fixtureSchoolMealId(db, school.id, mealType),
             totalPortions: 120,
             status: "FINALIZED",
@@ -1179,7 +1176,10 @@ void test("authorization with real PostgreSQL, scoped HTTP APIs and concurrent a
       assert.equal(lunchBatches.length, 1);
       assert.equal(
         await db.cookingBatch.count({
-          where: { menuDayId: key.menuDayId, mealType: key.mealType },
+          where: {
+            menuDayId: key.menuDayId,
+            schoolMeal: { code: key.mealType },
+          },
         }),
         1,
       );
@@ -1206,7 +1206,10 @@ void test("authorization with real PostgreSQL, scoped HTTP APIs and concurrent a
       assert.equal(sidePlan.batches.length, 2);
       assert.equal(
         await db.cookingBatch.count({
-          where: { menuDayId: key.menuDayId, mealType: key.mealType },
+          where: {
+            menuDayId: key.menuDayId,
+            schoolMeal: { code: key.mealType },
+          },
         }),
         2,
       );
@@ -1236,7 +1239,7 @@ void test("authorization with real PostgreSQL, scoped HTTP APIs and concurrent a
       assert.equal(side.id, sideBatch.id);
       assert.equal(
         await db.menuMealSeasoningLot.count({
-          where: { menuDayId: day.id, mealType: "LUNCH" },
+          where: { menuDayId: day.id, schoolMeal: { code: "LUNCH" } },
         }),
         1,
       );
@@ -1293,7 +1296,7 @@ void test("authorization with real PostgreSQL, scoped HTTP APIs and concurrent a
         );
       }
       const shared = await db.menuMealSeasoningLot.findMany({
-        where: { menuDayId: day.id, mealType: "LUNCH" },
+        where: { menuDayId: day.id, schoolMeal: { code: "LUNCH" } },
       });
       assert.equal(
         await db.inventoryTransaction.count({
@@ -1491,7 +1494,6 @@ void test("authorization with real PostgreSQL, scoped HTTP APIs and concurrent a
           classId: grClass.id,
           confirmedByUserId: teacher.id,
           mealDate: grDay.menuDate,
-          mealType: "LUNCH",
           schoolMealId: await fixtureSchoolMealId(db, school.id, "LUNCH"),
           totalPortions: 120,
           status: "FINALIZED",
@@ -1640,7 +1642,11 @@ void test("authorization with real PostgreSQL, scoped HTTP APIs and concurrent a
       }
       assert.equal(
         await db.menuMealSeasoningLot.count({
-          where: { ...grKey, usedAt: { not: null } },
+          where: {
+            menuDayId: grKey.menuDayId,
+            schoolMeal: { code: grKey.mealType },
+            usedAt: { not: null },
+          },
         }),
         1,
       );
@@ -11810,7 +11816,6 @@ void test("authorization with real PostgreSQL, scoped HTTP APIs and concurrent a
           classId: classroom.id,
           confirmedByUserId: parent,
           mealDate: new Date("2026-11-20T00:00:00.000Z"),
-          mealType: "LUNCH",
           schoolMealId: await fixtureSchoolMealId(db, school.id, "LUNCH"),
           totalPortions: 30,
         },
@@ -11881,7 +11886,6 @@ void test("authorization with real PostgreSQL, scoped HTTP APIs and concurrent a
           classId: unmappedClass.id,
           confirmedByUserId: unmappedParent,
           mealDate: new Date("2026-11-20T00:00:00.000Z"),
-          mealType: "LUNCH",
           schoolMealId: await fixtureSchoolMealId(
             db,
             unmappedSchool.id,
@@ -12176,7 +12180,6 @@ void test("authorization with real PostgreSQL, scoped HTTP APIs and concurrent a
             classId,
             confirmedByUserId: by,
             mealDate: new Date("2026-11-20T00:00:00.000Z"),
-            mealType,
             schoolMealId: await fixtureSchoolMealId(
               db,
               (

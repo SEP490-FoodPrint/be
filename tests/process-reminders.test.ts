@@ -6,6 +6,7 @@ import {
   PROCESS_REMINDER_INTERVAL_MS,
   PROCESS_REMINDER_WINDOW_MINUTES,
   buildProcessReminderEmail,
+  dueProcessReminders,
   dispatchKey,
   dueOccurrenceDate,
   formatLeadTime,
@@ -16,14 +17,16 @@ import {
   type DueProcessReminder,
   type ReminderAcademicYear,
 } from "../src/modules/school-time-window/process-reminder";
-import type {
-  ProcessReminderDispatchClaim,
-  ProcessReminderOutboxRow,
-  ProcessReminderRecipientRow,
-  ProcessReminderRepository,
-  ProcessReminderRoleRow,
-  ProcessReminderRuleRow,
-  ProcessReminderSchoolRow,
+import {
+  createProcessReminderRepository,
+  type ProcessReminderDispatchClaim,
+  type ProcessReminderOutboxRow,
+  type ProcessReminderRecipientRow,
+  type ProcessReminderRepository,
+  type ProcessReminderRoleRow,
+  type ProcessReminderRuleRow,
+  type ProcessReminderSchoolRow,
+  type WeeklyDeliveryOrderRow,
 } from "../src/modules/school-time-window/process-reminder.repository";
 import {
   runProcessReminders,
@@ -85,6 +88,7 @@ interface FakeState {
   roles?: ProcessReminderRoleRow[];
   schools?: ProcessReminderSchoolRow[];
   schoolUsers?: ProcessReminderRecipientRow[];
+  findUsers?: (query: Prisma.UserFindManyArgs) => ProcessReminderRecipientRow[];
   supplierUsers?: (order: {
     schoolId: string;
     deliveryDate: Date;
@@ -94,6 +98,8 @@ interface FakeState {
   hideExistingDispatches?: boolean;
   claimError?: Error;
   queueError?: Error;
+  weeklyOrders?: WeeklyDeliveryOrderRow[];
+  weeklyRequestMissing?: boolean;
 }
 
 /** Repository giả + transaction giả có rollback, ghi lại lời gọi để kiểm tra. */
@@ -109,6 +115,7 @@ function fakeJob(state: FakeState) {
       batchNo: number;
     }[],
     claims: 0,
+    weeklyRequestMissing: [] as { schoolId: string; weekStart: Date }[],
   };
   const repository: ProcessReminderRepository = {
     activeRules: () => Promise.resolve(state.rules),
@@ -119,8 +126,15 @@ function fakeJob(state: FakeState) {
     },
     existingDispatches: () =>
       Promise.resolve(state.hideExistingDispatches ? [] : [...dispatches]),
-    schoolRoleRecipients: (_db, schoolId, roleCodes) => {
+    schoolRoleRecipients: (db, schoolId, roleCodes, meal) => {
       calls.schoolRoleRecipients.push({ schoolId, roleCodes: [...roleCodes] });
+      if (state.findUsers)
+        return createProcessReminderRepository().schoolRoleRecipients(
+          db,
+          schoolId,
+          roleCodes,
+          meal,
+        );
       return Promise.resolve(state.schoolUsers ?? []);
     },
     supplierRecipients: (_db, order) => {
@@ -135,6 +149,11 @@ function fakeJob(state: FakeState) {
       dispatches.push(claim);
       return Promise.resolve(true);
     },
+    weeklyDeliveryOrders: () => Promise.resolve(state.weeklyOrders ?? []),
+    weeklyRequestMissing: (_db, schoolId, weekStart) => {
+      calls.weeklyRequestMissing.push({ schoolId, weekStart });
+      return Promise.resolve(state.weeklyRequestMissing ?? false);
+    },
     queueEmails: (_tx, rows) => {
       if (state.queueError) return Promise.reject(state.queueError);
       const fresh = rows.filter(
@@ -145,6 +164,10 @@ function fakeJob(state: FakeState) {
     },
   };
   const db = {
+    user: {
+      findMany: (query: Prisma.UserFindManyArgs) =>
+        Promise.resolve(state.findUsers?.(query) ?? []),
+    },
     async $transaction<T>(
       fn: (tx: Prisma.TransactionClient) => Promise<T>,
     ): Promise<T> {
@@ -340,7 +363,11 @@ void test("email tiếng Việt: tên quy trình, giờ bắt đầu, tên trư�
   );
   const receiptText = renderLetterEmail(receipt.letter, { logoUrl: null }).text;
   assert.ok(receiptText.includes("Nhận đơn hàng đợt 2"));
-  assert.ok(receiptText.includes("đợt 2 bắt đầu lúc 09:30"));
+  assert.ok(receiptText.includes("đợt 2 cho"));
+  assert.ok(receiptText.includes("là 09:30"));
+  assert.ok(receiptText.includes("quá hạn trường không nhận hàng"));
+  assert.match(receipt.subject, /Nhận đơn hàng đợt 2 hạn giao 09:30/);
+  assert.ok(receiptText.includes("Hạn giao 09:30"));
 });
 
 // ---------------------------------------------------------------------------
@@ -580,11 +607,7 @@ void test("TC6: mốc MEAL theo serving_start từng bữa, ngày thực đơn v
     ],
   );
   const job = fakeJob({
-    rules: [
-      { process: "MEAL", minutesBefore: 30 },
-      { process: "LUNCH", minutesBefore: 30 },
-      { process: "AFTERNOON_MEAL", minutesBefore: 30 },
-    ],
+    rules: [{ process: "MEAL", minutesBefore: 30 }],
     schools: [mealSchool],
     schoolUsers: [teacher],
     hideExistingDispatches: true,
@@ -619,6 +642,160 @@ void test("TC6: nhắc MEAL từ hôm trước dựa vào thực đơn đúng ng
   });
   assert.deepEqual(job.dispatches[0].occurrenceDate, day(MONDAY));
   assert.equal(job.dispatches[0].schoolMealId, lunch.id);
+});
+
+void test("T21-5: nhắc MEAL chỉ gửi cho GVCN có lớp ăn bữa đó", async () => {
+  const date = day(MONDAY);
+  const a = lunch.id,
+    b = "meal-afternoon",
+    c = "meal-3",
+    d = "meal-4";
+  const codes = [a, b, c, d];
+  const teachers = [
+    { email: "khoi1@example.com", fullName: "GVCN 1A", grade: "g1" },
+    { email: "khoi2@example.com", fullName: "GVCN 2A", grade: "g2" },
+  ];
+  const kitchen = { email: "bep@example.com", fullName: "Bếp" };
+  const roles = [ROLES.HOMEROOM_TEACHER, ROLES.SCHOOL_KITCHEN_STAFF];
+  for (const schoolWide of [false, true]) {
+    const menus = schoolWide
+      ? [{ grades: ["g1", "g2"], meals: [a, b, c] }]
+      : [
+          { grades: ["g1"], meals: [a, b, c] },
+          { grades: ["g2"], meals: [a, b, d] },
+        ];
+    const job = fakeJob({
+      rules: [{ process: "MEAL", minutesBefore: 30 }],
+      roles: roles.map((roleCode) => ({ process: "MEAL", roleCode })),
+      schools: [
+        school({
+          schoolMeals: codes.map((id) => ({
+            ...lunch,
+            id,
+            name: id,
+            menuDayDishs: menus.some((menu) => menu.meals.includes(id))
+              ? lunch.menuDayDishs
+              : [],
+          })),
+        }),
+      ],
+      findUsers({ where }) {
+        const classScope = where?.OR?.[1].homeroomAssignments?.some
+          ?.Class as Prisma.ClassWhereInput;
+        const gradeMenu = classScope.OR?.[1]
+          .grade as Prisma.SchoolGradeWhereInput;
+        const menu = gradeMenu.weeklyMenus?.some
+          ?.weeklyMenu as Prisma.WeeklyMenuWhereInput;
+        const mealId = menu.menuDays?.some?.menuDayDishes?.some?.schoolMealId;
+        assert.equal(typeof mealId, "string");
+        const matchesMenu = {
+          schoolId: SCHOOL_ID,
+          menuDays: {
+            some: {
+              menuDate: date,
+              approvalStatus: "APPROVED",
+              menuDayDishes: { some: { schoolMealId: mealId } },
+            },
+          },
+        };
+        assert.deepEqual(where, {
+          schoolId: SCHOOL_ID,
+          status: "ACTIVE",
+          email: { not: null },
+          roleCode: { in: roles },
+          OR: [
+            { roleCode: { not: ROLES.HOMEROOM_TEACHER } },
+            {
+              homeroomAssignments: {
+                some: {
+                  endedAt: null,
+                  Class: {
+                    schoolId: SCHOOL_ID,
+                    status: "ACTIVE",
+                    OR: [
+                      {
+                        School: {
+                          weeklyMenus: {
+                            some: { ...matchesMenu, isSchoolWide: true },
+                          },
+                        },
+                      },
+                      {
+                        grade: {
+                          weeklyMenus: { some: { weeklyMenu: matchesMenu } },
+                        },
+                      },
+                    ],
+                  },
+                },
+              },
+            },
+          ],
+        });
+        return [
+          kitchen,
+          ...teachers.filter(({ grade }) =>
+            menus.some(
+              (row) =>
+                row.grades.includes(grade) &&
+                row.meals.includes(mealId as string),
+            ),
+          ),
+        ];
+      },
+    });
+    assert.deepEqual(await job.run(vn("2026-12-06", "23:00")), {
+      dispatched: 0,
+      emails: 0,
+    });
+    assert.deepEqual(
+      await job.run(vn(MONDAY, "10:30")),
+      schoolWide ? { dispatched: 3, emails: 9 } : { dispatched: 4, emails: 10 },
+    );
+    const recipients = (id: string) =>
+      job.outbox
+        .filter(({ menuEventKey }) => menuEventKey.includes(`/MEAL/${id}/`))
+        .map(({ recipientEmail }) => recipientEmail);
+    assert.deepEqual(recipients(a), [
+      kitchen.email,
+      teachers[0].email,
+      teachers[1].email,
+    ]);
+    assert.deepEqual(recipients(b), recipients(a));
+    assert.deepEqual(recipients(c), [
+      kitchen.email,
+      ...teachers.slice(0, schoolWide ? 2 : 1).map(({ email }) => email),
+    ]);
+    assert.deepEqual(
+      recipients(d),
+      schoolWide ? [] : [kitchen.email, teachers[1].email],
+    );
+  }
+});
+
+void test("T21-5: mốc MEAL chỉ đọc món từ ngày thực đơn đã duyệt", async () => {
+  const db = {
+    school: {
+      findMany({ select }: Prisma.SchoolFindManyArgs) {
+        const meals = select?.schoolMeals as Prisma.School$schoolMealsArgs;
+        const dishes = meals.select
+          ?.menuDayDishs as Prisma.SchoolMeal$menuDayDishsArgs;
+        assert.deepEqual(dishes.where, {
+          MenuDay: {
+            menuDate: { gte: day(MONDAY), lte: day(MONDAY) },
+            approvalStatus: "APPROVED",
+          },
+        });
+        assert.deepEqual(meals.where?.menuDayDishs?.some, dishes.where);
+        return Promise.resolve([]);
+      },
+    },
+  } as unknown as PrismaClient;
+  await createProcessReminderRepository().activeSchools(db, {
+    processes: ["MEAL"],
+    from: day(MONDAY),
+    to: day(MONDAY),
+  });
 });
 
 void test("FR-014: lỗi ghi outbox rollback nhật ký, chỉ ghi log không chứa email, lượt sau gửi lại", async () => {
@@ -682,4 +859,159 @@ void test("runtime: tick mỗi phút, không chạy chồng, lỗi chỉ ghi log
   assert.equal(cancelled, true);
   tick();
   assert.equal(runs, 2);
+});
+
+void test("specs/batch1-order-mode FR-008: đơn Đợt 1 theo tuần nhắc nhà cung cấp trước giờ giao riêng của đơn, không gửi trùng", async () => {
+  const supplier = { email: "ncc@anphat.vn", fullName: "NCC An Phát" };
+  const order: WeeklyDeliveryOrderRow = {
+    id: "20000000-0000-4000-8000-000000000001",
+    schoolId: SCHOOL_ID,
+    requestedDeliveryDate: day(MONDAY),
+    requestedDeliveryTime: time("05:00"),
+    School: { name: SCHOOL_NAME },
+    Supplier: { users: [supplier] },
+  };
+  const job = fakeJob({
+    rules: [{ process: "DELIVERY_RECEIPT_BATCH_1", minutesBefore: 30 }],
+    supplierUsers: () => [],
+    weeklyOrders: [order],
+  });
+  // Mốc chung của trường là 06:00, nhưng đơn tuần giao 05:00: nhắc lúc 04:30.
+  assert.deepEqual(await job.run(vn(MONDAY, "04:30")), {
+    dispatched: 1,
+    emails: 1,
+  });
+  assert.equal(job.outbox[0].recipientEmail, "ncc@anphat.vn");
+  assert.match(job.outbox[0].subject, /05:00/);
+  assert.match(
+    job.outbox[0].menuEventKey,
+    new RegExp(`^process-reminder/order/${order.id}/30/`),
+  );
+  // Lượt sau trong cửa sổ 10 phút không gửi lại.
+  assert.deepEqual(await job.run(vn(MONDAY, "04:35")), {
+    dispatched: 0,
+    emails: 0,
+  });
+  // Chưa tới giờ nhắc của đơn thì không gửi.
+  const early = fakeJob({
+    rules: [{ process: "DELIVERY_RECEIPT_BATCH_1", minutesBefore: 30 }],
+    weeklyOrders: [order],
+  });
+  assert.deepEqual(await early.run(vn(MONDAY, "04:00")), {
+    dispatched: 0,
+    emails: 0,
+  });
+});
+
+void test("specs/batch1-order-mode FR-009: trường tự động theo tuần chỉ nhắc tạo yêu cầu khi tuần sau đã duyệt thực đơn mà chưa có yêu cầu", async () => {
+  const ingredientStaff = { email: "bqlnl@hoasen.edu.vn", fullName: "BQL NL" };
+  const withWindow = school({
+    processWindows: [
+      {
+        process: "SUPPLY_REQUEST_BATCH_1",
+        dayOfWeek: null,
+        timeOfDay: time("08:00"),
+      },
+    ],
+  });
+  const missing = fakeJob({
+    rules: [{ process: "SUPPLY_REQUEST_BATCH_1", minutesBefore: 30 }],
+    schools: [withWindow],
+    schoolUsers: [ingredientStaff],
+    weeklyRequestMissing: true,
+  });
+  assert.deepEqual(await missing.run(vn(MONDAY, "07:30")), {
+    dispatched: 1,
+    emails: 1,
+  });
+  assert.deepEqual(missing.calls.weeklyRequestMissing, [
+    { schoolId: SCHOOL_ID, weekStart: day("2026-12-14") },
+  ]);
+  assert.match(
+    missing.outbox[0].subject,
+    /Nhắc tạo yêu cầu nhập hàng Đợt 1 tuần 14\/12\/2026 – 18\/12\/2026/,
+  );
+
+  const created = fakeJob({
+    rules: [{ process: "SUPPLY_REQUEST_BATCH_1", minutesBefore: 30 }],
+    schools: [withWindow],
+    schoolUsers: [ingredientStaff],
+    weeklyRequestMissing: false,
+  });
+  assert.deepEqual(await created.run(vn(MONDAY, "07:30")), {
+    dispatched: 0,
+    emails: 0,
+  });
+
+  // Trường xác nhận từng ngày: nhắc tạo đơn mỗi ngày, không cần kiểm tra yêu cầu tuần.
+  const daily = fakeJob({
+    rules: [{ process: "SUPPLY_REQUEST_BATCH_1", minutesBefore: 30 }],
+    schools: [{ ...withWindow, batch1OrderMode: "DAILY_MANUAL" }],
+    schoolUsers: [ingredientStaff],
+  });
+  assert.deepEqual(await daily.run(vn(MONDAY, "07:30")), {
+    dispatched: 1,
+    emails: 1,
+  });
+  assert.equal(daily.calls.weeklyRequestMissing.length, 0);
+  assert.match(daily.outbox[0].subject, /Tạo yêu cầu nhập hàng đợt 1/);
+});
+
+void test("specs/batch1-meal-attendance: nhắc GVCN điểm danh bữa sáng hôm sau trước hạn (mốc tạo yêu cầu Đợt 1 − 60 phút)", () => {
+  const breakfast = {
+    id: "meal-breakfast",
+    name: "Bữa sáng",
+    servingStart: time("07:00"),
+    // Ăn Thứ Ba 08/12 và Thứ Hai 14/12.
+    menuDayDishs: [
+      { MenuDay: { menuDate: day("2026-12-08") } },
+      { MenuDay: { menuDate: day("2026-12-14") } },
+    ],
+  };
+  const withBreakfast = school({
+    schoolMeals: [breakfast],
+    processWindows: [
+      {
+        process: "SUPPLY_REQUEST_BATCH_1",
+        dayOfWeek: null,
+        timeOfDay: time("14:00"),
+      },
+      {
+        process: "DELIVERY_RECEIPT_BATCH_1",
+        dayOfWeek: null,
+        timeOfDay: time("06:00"),
+      },
+      {
+        process: "DELIVERY_RECEIPT_BATCH_2",
+        dayOfWeek: null,
+        timeOfDay: time("09:00"),
+      },
+    ],
+  });
+  const rules = [
+    { process: "BATCH1_MEAL_ATTENDANCE" as const, minutesBefore: 30 },
+  ];
+  // Hạn ăn Thứ Ba là 13:00 Thứ Hai; nhắc trước 30 phút -> 12:30 Thứ Hai.
+  const due = dueProcessReminders(withBreakfast, rules, vn(MONDAY, "12:30"));
+  assert.equal(due.length, 1);
+  assert.equal(due[0].schoolMealId, "meal-breakfast");
+  assert.equal(
+    due[0].attendanceMealDate?.toISOString(),
+    "2026-12-08T00:00:00.000Z",
+  );
+  const email = buildProcessReminderEmail(due[0], "Cô Lan");
+  assert.match(
+    email.subject,
+    /Nhắc điểm danh Bữa sáng Thứ Ba 08\/12\/2026: hạn 13:00/,
+  );
+  // Ăn Thứ Hai 14/12: hạn 13:00 Chủ nhật 13/12, vẫn nhắc dù Chủ nhật không phải ngày học.
+  assert.equal(
+    dueProcessReminders(withBreakfast, rules, vn("2026-12-13", "12:30")).length,
+    1,
+  );
+  // Không có thực đơn bữa sáng Thứ Tư 09/12 -> Thứ Ba không nhắc.
+  assert.equal(
+    dueProcessReminders(withBreakfast, rules, vn("2026-12-08", "12:30")).length,
+    0,
+  );
 });

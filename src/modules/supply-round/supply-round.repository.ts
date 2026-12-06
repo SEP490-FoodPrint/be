@@ -13,7 +13,6 @@ import { splitPortionsMatrix } from "../../utils/portion-split";
 import { sealedError } from "../blockchain-proof/sealed-record";
 import { summarizeAttendance } from "../../utils/meal-attendance-day";
 import { kitchenDetailSelect } from "../kitchen/kitchen.repository";
-import { savedMidMealPortions } from "../supply-order/mid-meal";
 import {
   TOP_UP_PREVIEW_STATUSES,
   incomingLotWhere,
@@ -165,18 +164,6 @@ export const supplyRoundRepository = {
       mealType: mealCodeOf(row),
     }));
   },
-  /** Mẻ Đợt 1 của các bữa giữa (chưa hủy/chưa nấu xong) — specs/batch1-mid-meal. */
-  midMealBatches(tx: Tx, round1Id: string, schoolMealIds: readonly string[]) {
-    return tx.cookingBatch.findMany({
-      where: {
-        BatchGroup: { supplyRoundId: round1Id },
-        schoolMealId: { in: [...schoolMealIds] },
-        status: { notIn: ["CANCELLED", "COMPLETED"] },
-      },
-      select: kitchenDetailSelect,
-      orderBy: { id: "asc" },
-    });
-  },
   confirmBatches(tx: Tx, ids: string[], at: Date) {
     return tx.cookingBatch.updateMany({
       where: {
@@ -286,7 +273,8 @@ export const supplyRoundRepository = {
       orderBy: [
         { displayOrder: "asc" },
         { dishId: "asc" },
-        { mealType: "asc" },
+        { schoolMeal: { sortOrder: "asc" } },
+        { schoolMeal: { code: "asc" } },
         { menuDayId: "asc" },
       ],
       select: {
@@ -1056,12 +1044,7 @@ export const roundSampleRepository = {
     });
   },
   /** Mẻ Đợt 1 đã cắt mẫu: dòng lô có phần mẫu, kèm loại xử lý của nguyên liệu. */
-  /** `excludeMealIds`: bữa giữa Đợt 1 và Đợt 2 (specs/batch1-mid-meal), mẫu cắt không bù/hoàn ở Đợt 2. */
-  cutSampleRows(
-    tx: Tx,
-    supplyRoundId: string,
-    excludeMealIds: readonly string[] = [],
-  ) {
+  cutSampleRows(tx: Tx, supplyRoundId: string) {
     return tx.cookingBatchLot.findMany({
       where: {
         sampleQuantity: { gt: 0 },
@@ -1069,9 +1052,6 @@ export const roundSampleRepository = {
           BatchGroup: { supplyRoundId },
           sampleStrategy: "CUT",
           status: { notIn: ["CANCELLED", "COMPLETED"] },
-          ...(excludeMealIds.length
-            ? { schoolMealId: { notIn: [...excludeMealIds] } }
-            : {}),
         },
       },
       select: {
@@ -1142,14 +1122,7 @@ export const roundSampleRepository = {
         select: { code: true, sortOrder: true },
       }),
     ]);
-    // Bữa giữa Đợt 1 và Đợt 2 đã đặt đủ ở Đợt 1: không chờ chốt, không tính vào Đợt 2 (specs/batch1-mid-meal).
-    const midMeals = await savedMidMealPortions(tx, schoolId, deliveryDate);
-    return summarizeAttendance(
-      classes,
-      menus,
-      schoolMeals,
-      new Set(midMeals.keys()),
-    );
+    return summarizeAttendance(classes, menus, schoolMeals);
   },
   async attendancePending(tx: Tx, schoolId: string, deliveryDate: Date) {
     return (

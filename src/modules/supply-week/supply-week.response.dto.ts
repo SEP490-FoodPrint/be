@@ -17,12 +17,6 @@ export interface SupplyWeekDemandDayDTO {
     plannedPortions: number;
     batch1Portions: number;
   }[];
-  /** Bữa giữa Đợt 1 và Đợt 2: đặt đủ 100% suất ở Đợt 1 (specs/batch1-mid-meal). */
-  midMeals: {
-    mealType: string;
-    mealName: string;
-    grades: { gradeId: string; gradeName: string; portions: number }[];
-  }[];
   items: SupplyWeekDemandItemDTO[];
 }
 
@@ -41,8 +35,8 @@ export interface SupplyWeekSupplierTotalDTO {
 export interface SupplyWeekDemandResponseDTO {
   weekStart: string;
   weekEnd: string;
-  /** Giờ giao mặc định (HH:mm): mốc "Nhận đơn hàng đợt 1" của trường, chưa cấu hình thì 06:30. */
-  defaultDeliveryTime: string;
+  /** Giờ giao chung (HH:mm) cho mọi ngày: mốc "Nhận đơn hàng đợt 1" của BGH; null nếu BGH chưa cấu hình (không tạo được). */
+  deliveryTime: string | null;
   /** Tuần đã có yêu cầu Đợt 1. */
   created: boolean;
   /** Ngày có thực đơn nhưng không tạo được: đã qua/hôm nay hoặc đã có đơn Đợt 1 cũ. */
@@ -87,6 +81,9 @@ export interface SupplyWeekResponseDTO {
   weekEnd: string;
   note: string | null;
   vehiclePlate: string | null;
+  /** Tài xế NCC nhập khi tiếp nhận tuần; null khi chưa tiếp nhận hoặc tiếp nhận trước khi có thông tin này. */
+  driverName: string | null;
+  driverPhone: string | null;
   acceptedAt: string | null;
   acceptedByName: string | null;
   status: SupplyWeekStatus;

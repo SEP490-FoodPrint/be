@@ -22,10 +22,6 @@ import {
 import { HttpError } from "../../utils/http-error";
 import { evaluateBatch2Skip } from "../supply-order/fresh-demand.service";
 import {
-  savedMidMealIds,
-  savedMidMealPortions,
-} from "../supply-order/mid-meal";
-import {
   applyBatchSample,
   applyMealSeasoningSample,
   planRoundDish,
@@ -475,20 +471,8 @@ async function restoreStockCompensations(tx: Tx, round1: Round) {
     (row) => row.kind === "STOCK",
   );
   if (!compensations.length) return;
-  // Mẻ bữa giữa (specs/batch1-mid-meal) không được bù mẫu: không trả lại vào mẻ đó.
-  const midMeals = await savedMidMealPortions(
-    tx,
-    round1.schoolId,
-    round1.deliveryDate,
-  );
-  const rows = await samples.cutSampleRows(
-    tx,
-    round1.id,
-    await savedMidMealIds(tx, round1.schoolId, round1.deliveryDate),
-  );
-  const occurrences = (await repository.occurrences(tx, round1)).filter(
-    (row) => !midMeals.has(mealCodeOf(row)),
-  );
+  const rows = await samples.cutSampleRows(tx, round1.id);
+  const occurrences = await repository.occurrences(tx, round1);
   const meals = [
     ...new Map(
       occurrences.map((row) => {
@@ -650,7 +634,6 @@ async function restoreStockCompensations(tx: Tx, round1: Round) {
                 round1.schoolId,
               );
             const writeMeal = schoolMealForWrite(
-              meal.mealType,
               row.schoolMealId ??
                 schoolMeals?.find(({ code }) => code === meal.mealType)?.id,
             );
@@ -1040,7 +1023,6 @@ export const supplyRoundService = {
         );
       await repository.lock(tx, first);
       await repository.lock(tx, second);
-      await supplyRoundService.confirmMidMeals(tx, schoolId, deliveryDate, now);
       await supplyRoundService.finalizeReceivedDay(
         tx,
         schoolId,
@@ -1076,57 +1058,6 @@ export const supplyRoundService = {
     }
     // V37: phần dư Đợt 1 không vào mẻ, hiển thị thừa.
     await samples.releaseRoundLeftovers(tx, round1.id, at);
-  },
-  /**
-   * Bữa giữa Đợt 1 và Đợt 2 (specs/batch1-mid-meal): khi mọi đơn Đợt 1 đã nhận và mẻ Đợt 1 của bữa
-   * đã duyệt hết, mẻ của bữa đó chuyển chính thức ngay, không chờ Đợt 2. Người gọi giữ khóa đợt.
-   */
-  async confirmMidMeals(
-    tx: Tx,
-    schoolId: string,
-    deliveryDate: Date,
-    at: Date,
-  ) {
-    const firstKey = { schoolId, deliveryDate, batchNo: 1 };
-    const first = await repository.findByKey(tx, firstKey);
-    if (!first || !["READY", "CLOSED"].includes(first.status)) return;
-    const requests = await repository.requests(tx, firstKey);
-    if (!requests.length || !allReceived(requests)) return;
-    const mealIds = await savedMidMealIds(tx, schoolId, deliveryDate);
-    if (!mealIds.length) return;
-    const byMeal = new Map<
-      string,
-      Awaited<ReturnType<typeof repository.midMealBatches>>
-    >();
-    for (const batch of await repository.midMealBatches(
-      tx,
-      first.id,
-      mealIds,
-    )) {
-      const key = `${batch.menuDayId}|${mealCodeOf(batch)}`;
-      byMeal.set(key, [...(byMeal.get(key) ?? []), batch]);
-    }
-    const ready = [...byMeal.values()].flatMap((batches) => {
-      const open = batches.filter(({ status }) => status !== "CONFIRMED");
-      return open.length &&
-        open.every(({ status }) => status === "ROUND1_APPROVED")
-        ? open
-        : [];
-    });
-    if (!ready.length) return;
-    for (const batch of ready) {
-      await checkReservedStock(tx, batch, schoolId);
-      await checkMealSeasoningStock(
-        tx,
-        { menuDayId: batch.menuDayId, mealType: mealCodeOf(batch) },
-        schoolId,
-      );
-    }
-    await repository.confirmBatches(
-      tx,
-      ready.map(({ id }) => id),
-      at,
-    );
   },
   async finalizeReceivedDay(
     tx: Tx,

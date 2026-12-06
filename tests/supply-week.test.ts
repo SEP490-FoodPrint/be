@@ -11,6 +11,7 @@ import {
 } from "../src/modules/supply-week/supply-week.service";
 import type { SupplyWeekRepository } from "../src/modules/supply-week/supply-week.repository";
 import {
+  validateSupplyWeekAcceptBody,
   validateSupplyWeekCreateBody,
   validateSupplyWeekDayUpdateBody,
 } from "../src/modules/supply-week/supply-week.validation";
@@ -161,7 +162,15 @@ function fakeStore(
   ],
 ) {
   const state = {
-    weeks: [] as { id: string; code: string; vehiclePlate: string | null }[],
+    /** Mốc "Nhận đơn hàng đợt 1" của BGH; null = chưa cấu hình. */
+    receiptTime: timeValue("06:15") as Date | null,
+    weeks: [] as {
+      id: string;
+      code: string;
+      vehiclePlate: string | null;
+      driverName?: string | null;
+      driverPhone?: string | null;
+    }[],
     requests: [] as Request[],
     sources: [] as { ingredientEntryId: string; sourceFacilityId: string }[],
     savedDays: [] as string[],
@@ -176,6 +185,8 @@ function fakeStore(
     weekStartDate: new Date("2026-12-07T00:00:00.000Z"),
     note: null,
     vehiclePlate: state.weeks[0]?.vehiclePlate ?? null,
+    driverName: state.weeks[0]?.driverName ?? null,
+    driverPhone: state.weeks[0]?.driverPhone ?? null,
     acceptedAt: null,
     createdAt: NOW,
     school: { id: SCHOOL, name: "TH A" },
@@ -226,7 +237,7 @@ function fakeStore(
         })),
       ),
     batch1Dates: () => Promise.resolve(new Set<string>()),
-    defaultDeliveryTime: () => Promise.resolve(timeValue("06:15")),
+    deliveryReceiptTime: () => Promise.resolve(state.receiptTime),
     countSchoolWeeks: () => Promise.resolve(state.weeks.length),
     activeContracts: () => Promise.resolve([contract]),
     allocateCode: () => Promise.resolve("FP-WR-00001"),
@@ -282,10 +293,9 @@ function fakeStore(
     updateDayRequest: (
       _tx: unknown,
       id: string,
-      data: { deliveryTime?: Date; note?: string | null; reopen: boolean },
+      data: { note?: string | null; reopen: boolean },
     ) => {
       const r = state.requests.find((request) => request.id === id)!;
-      if (data.deliveryTime) r.requestedDeliveryTime = data.deliveryTime;
       if (data.note !== undefined) r.note = data.note;
       if (data.reopen) r.status = "SENT";
       return Promise.resolve({ id });
@@ -334,9 +344,11 @@ function fakeStore(
     markWeekAccepted: (
       _tx: unknown,
       _id: string,
-      data: { vehiclePlate: string },
+      data: { vehiclePlate: string; driverName: string; driverPhone: string },
     ) => {
       state.weeks[0].vehiclePlate = data.vehiclePlate;
+      state.weeks[0].driverName = data.driverName;
+      state.weeks[0].driverPhone = data.driverPhone;
       return Promise.resolve({ id: WEEK_ID });
     },
     dueDeliveries: () => Promise.resolve([]),
@@ -413,9 +425,9 @@ const createBody = {
   weekStart: "2026-12-07",
   note: null,
   days: [
-    { date: "2026-12-07", deliveryTime: "06:15" },
-    { date: "2026-12-08", deliveryTime: "06:45" },
-    { date: "2026-12-09", deliveryTime: "06:15" },
+    { date: "2026-12-07" },
+    { date: "2026-12-08" },
+    { date: "2026-12-09" },
   ],
 };
 
@@ -449,7 +461,7 @@ void test("chọn hợp đồng còn hiệu lực mọi ngày giao và phủ đ�
   assert.equal(expired.contract, null);
 });
 
-void test("validation: tuần bắt đầu Thứ Hai, giờ HH:mm, ngày không trùng", () => {
+void test("validation: tuần bắt đầu Thứ Hai, không nhận giờ giao từ form, ngày không trùng", () => {
   assert.throws(
     () =>
       validateSupplyWeekCreateBody({ ...createBody, weekStart: "2026-12-08" }),
@@ -459,7 +471,7 @@ void test("validation: tuần bắt đầu Thứ Hai, giờ HH:mm, ngày không 
     () =>
       validateSupplyWeekCreateBody({
         ...createBody,
-        days: [{ date: "2026-12-07", deliveryTime: "6h" }],
+        days: [{ date: "2026-12-07", deliveryTime: "07:00" }],
       }),
     { statusCode: 400 },
   );
@@ -471,11 +483,14 @@ void test("validation: tuần bắt đầu Thứ Hai, giờ HH:mm, ngày không 
       }),
     { statusCode: 400 },
   );
-  // Không gửi ghi chú thì không đổi ghi chú; gửi chuỗi rỗng là xóa.
-  assert.equal(
-    validateSupplyWeekDayUpdateBody({ deliveryTime: "07:00" }).note,
-    undefined,
+  // Sửa ngày chỉ đổi ghi chú (giờ giao theo mốc của BGH); gửi chuỗi rỗng là xóa.
+  assert.throws(
+    () => validateSupplyWeekDayUpdateBody({ deliveryTime: "07:00" }),
+    {
+      statusCode: 400,
+    },
   );
+  assert.throws(() => validateSupplyWeekDayUpdateBody({}), { statusCode: 400 });
   assert.equal(validateSupplyWeekDayUpdateBody({ note: "" }).note, null);
 });
 
@@ -497,14 +512,20 @@ void test("nhu cầu tuần: chặn khi còn thực đơn chưa duyệt", async 
   assert.equal(store.state.requests.length, 0);
 });
 
-void test("nhu cầu tuần: bỏ ngày đã qua, tổng theo NCC, giờ mặc định của trường", async () => {
+void test("nhu cầu tuần: bỏ ngày đã qua, tổng theo NCC, giờ giao là mốc của BGH", async () => {
   const store = fakeStore([
     { status: "APPROVED", dates: ["2026-12-02", "2026-12-07", "2026-12-08"] },
   ]);
   const result = await service(store).demand(staff, {
     weekStart: "2026-12-07",
   });
-  assert.equal(result.defaultDeliveryTime, "06:15");
+  assert.equal(result.deliveryTime, "06:15");
+  store.state.receiptTime = null;
+  assert.equal(
+    (await service(store).demand(staff, { weekStart: "2026-12-07" }))
+      .deliveryTime,
+    null,
+  );
   assert.deepEqual(
     result.days.map((day) => day.date),
     ["2026-12-07", "2026-12-08"],
@@ -531,7 +552,7 @@ void test("tạo tuần: lưu mốc Đợt 1 từng ngày, mỗi ngày một đ�
     week.days.map((day) => [day.date, day.deliveryTime, day.items[0].quantity]),
     [
       ["2026-12-07", "06:15", "5"],
-      ["2026-12-08", "06:45", "3"],
+      ["2026-12-08", "06:15", "3"],
       ["2026-12-09", "06:15", "5"],
     ],
   );
@@ -542,21 +563,31 @@ void test("tạo tuần: lưu mốc Đợt 1 từng ngày, mỗi ngày một đ�
   });
 });
 
-void test("tạo tuần: thiếu hoặc thừa giờ giao của ngày thì 400", async () => {
+void test("tạo tuần: thiếu hoặc thừa ngày giao thì 400", async () => {
   await assert.rejects(
     service(fakeStore()).create(staff, {
       ...createBody,
       days: createBody.days.slice(0, 2),
     }),
-    { statusCode: 400, message: /Thiếu giờ giao/ },
+    { statusCode: 400, message: /Thiếu ngày giao/ },
   );
   await assert.rejects(
     service(fakeStore()).create(staff, {
       ...createBody,
-      days: [...createBody.days, { date: "2026-12-10", deliveryTime: "06:00" }],
+      days: [...createBody.days, { date: "2026-12-10" }],
     }),
     { statusCode: 400, message: /không cần tạo đơn/ },
   );
+});
+
+void test("tạo tuần: BGH chưa cấu hình mốc Nhận đơn hàng đợt 1 thì không tạo được", async () => {
+  const store = fakeStore();
+  store.state.receiptTime = null;
+  await assert.rejects(service(store).create(staff, createBody), {
+    statusCode: 409,
+    message: /chưa cấu hình mốc "Nhận đơn hàng đợt 1"/,
+  });
+  assert.equal(store.state.requests.length, 0);
 });
 
 void test("NCC tiếp nhận cả tuần: phiếu giao từng ngày đúng lượng đặt, hạn dùng là ngày giao", async () => {
@@ -568,6 +599,8 @@ void test("NCC tiếp nhận cả tuần: phiếu giao từng ngày đúng lư�
       { id: WEEK_ID },
       {
         vehiclePlate: "51C-123.45",
+        driverName: "Nguyễn Văn Tài",
+        driverPhone: "0912345678",
         sources: [],
       },
     ),
@@ -579,11 +612,15 @@ void test("NCC tiếp nhận cả tuần: phiếu giao từng ngày đúng lư�
     { id: WEEK_ID },
     {
       vehiclePlate: "51C-123.45",
+      driverName: "Nguyễn Văn Tài",
+      driverPhone: "0912345678",
       sources: [{ ingredientEntryId: ENTRY, sourceFacilityId: FACILITY }],
     },
   );
   assert.equal(week.status, "ACCEPTED");
   assert.equal(week.vehiclePlate, "51C-123.45");
+  assert.equal(week.driverName, "Nguyễn Văn Tài");
+  assert.equal(week.driverPhone, "0912345678");
   assert.equal(store.state.deliveries.length, 3);
   const first = store.state.deliveries[0] as {
     status: string;
@@ -609,6 +646,8 @@ void test("NCC tiếp nhận cả tuần: phiếu giao từng ngày đúng lư�
     { id: WEEK_ID },
     {
       vehiclePlate: "51C-123.45",
+      driverName: "Nguyễn Văn Tài",
+      driverPhone: "0912345678",
       sources: [{ ingredientEntryId: ENTRY, sourceFacilityId: FACILITY }],
     },
   );
@@ -625,6 +664,8 @@ void test("NCC tiếp nhận phải chọn cơ sở cung ứng cho mọi nguyên
       { id: WEEK_ID },
       {
         vehiclePlate: "51C",
+        driverName: "Nguyễn Văn Tài",
+        driverPhone: "0912345678",
         sources: [{ ingredientEntryId: other, sourceFacilityId: FACILITY }],
       },
     ),
@@ -641,24 +682,27 @@ void test("sửa ngày đã tiếp nhận: hủy phiếu giao chưa xuất, ngà
     { id: WEEK_ID },
     {
       vehiclePlate: "51C",
+      driverName: "Nguyễn Văn Tài",
+      driverPhone: "0912345678",
       sources: [{ ingredientEntryId: ENTRY, sourceFacilityId: FACILITY }],
     },
   );
   const week = await service(store).updateDay(
     staff,
     { id: WEEK_ID, date: "2026-12-08" },
-    { deliveryTime: "07:30", note: undefined },
+    { note: "Giao cổng sau" },
   );
   assert.deepEqual(store.state.cancelled, ["d-r2"]);
   const day = week.days.find((d) => d.date === "2026-12-08")!;
   assert.equal(day.status, "SENT");
-  assert.equal(day.deliveryTime, "07:30");
+  assert.equal(day.note, "Giao cổng sau");
+  assert.equal(day.deliveryTime, "06:15");
   assert.equal(week.status, "WAITING_SUPPLIER");
-  // Giữ nguyên giờ: không hủy gì thêm.
+  // Ghi chú giữ nguyên: không hủy gì thêm.
   await service(store).updateDay(
     staff,
     { id: WEEK_ID, date: "2026-12-09" },
-    { deliveryTime: "06:15", note: undefined },
+    { note: null },
   );
   assert.deepEqual(store.state.cancelled, ["d-r2"]);
   // NCC tiếp nhận lại chỉ tạo phiếu giao cho ngày bị sửa.
@@ -667,6 +711,8 @@ void test("sửa ngày đã tiếp nhận: hủy phiếu giao chưa xuất, ngà
     { id: WEEK_ID },
     {
       vehiclePlate: "51C",
+      driverName: "Nguyễn Văn Tài",
+      driverPhone: "0912345678",
       sources: [{ ingredientEntryId: ENTRY, sourceFacilityId: FACILITY }],
     },
   );
@@ -683,7 +729,7 @@ void test("không sửa được ngày giao là hôm nay hoặc đã qua", async
     late.updateDay(
       staff,
       { id: WEEK_ID, date: "2026-12-08" },
-      { deliveryTime: "07:00", note: undefined },
+      { note: "Giao sớm" },
     ),
     { statusCode: 409, message: /chưa tới/ },
   );
@@ -730,4 +776,54 @@ void test("tới ngày giao: phiếu giao tự chuyển đang giao với giờ �
     "2026-12-06T23:15:00.000Z",
   );
   assert.deepEqual(proofs, ["d-r1"]);
+});
+
+void test("tiếp nhận tuần: kiểm tra tên và số điện thoại tài xế", () => {
+  const sources = [{ ingredientEntryId: ENTRY, sourceFacilityId: FACILITY }];
+  const valid = validateSupplyWeekAcceptBody({
+    vehiclePlate: "51C-123.45",
+    driverName: "  Nguyễn   Văn Tài ",
+    driverPhone: "+84 912.345.678",
+    sources,
+  });
+  assert.equal(valid.driverName, "Nguyễn Văn Tài");
+  assert.equal(valid.driverPhone, "0912345678");
+  assert.equal(
+    validateSupplyWeekAcceptBody({
+      vehiclePlate: "51C",
+      driverName: "Trần Thị Ánh",
+      driverPhone: "0387-654-321",
+      sources,
+    }).driverPhone,
+    "0387654321",
+  );
+  const invalid: [Record<string, unknown>, RegExp][] = [
+    [{ driverPhone: "0912345678" }, /Tên tài xế là bắt buộc/],
+    [{ driverName: "A", driverPhone: "0912345678" }, /ít nhất 2 ký tự/],
+    [{ driverName: "Tài 123", driverPhone: "0912345678" }, /chữ cái/],
+    [{ driverName: "Nguyễn Văn Tài" }, /Số điện thoại tài xế là bắt buộc/],
+    [
+      { driverName: "Nguyễn Văn Tài", driverPhone: "091234567" },
+      /không hợp lệ/,
+    ],
+    [
+      { driverName: "Nguyễn Văn Tài", driverPhone: "0212345678" },
+      /không hợp lệ/,
+    ],
+    [
+      { driverName: "Nguyễn Văn Tài", driverPhone: "09123abc78" },
+      /không hợp lệ/,
+    ],
+  ];
+  for (const [driver, message] of invalid)
+    assert.throws(
+      () =>
+        validateSupplyWeekAcceptBody({
+          vehiclePlate: "51C",
+          sources,
+          ...driver,
+        }),
+      (error: { fields?: { message: string }[] }) =>
+        (error.fields ?? []).some((field) => message.test(field.message)),
+    );
 });

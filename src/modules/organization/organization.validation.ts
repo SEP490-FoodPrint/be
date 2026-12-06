@@ -52,26 +52,22 @@ export const cookingModeBodySchema = z.strictObject({
   }),
 });
 
-const TIME_REGEX = /^(?:[01]\d|2[0-3]):[0-5]\d$/;
-
-export const mealTimesBodySchema = z
+export const batch1OrderModeBodySchema = z
   .strictObject({
-    lunchTime: z
-      .string()
-      .regex(TIME_REGEX, "Giờ bữa trưa chưa đúng, ví dụ 10:30")
-      .nullable(),
-    afternoonMealTime: z
-      .string()
-      .regex(TIME_REGEX, "Giờ bữa phụ chưa đúng, ví dụ 14:30")
-      .nullable(),
+    batch1OrderMode: z
+      .enum(["WEEKLY_AUTO", "DAILY_MANUAL"], {
+        error: "Cách nhập hàng Đợt 1 không hợp lệ",
+      })
+      .optional(),
+    // specs/batch1-auto-send: hệ thống tự gửi đơn cho nhà cung cấp đúng mốc của BGH.
+    supplyAutoSend: z
+      .boolean({ error: "Nhập tự động phải là true hoặc false" })
+      .optional(),
   })
   .refine(
-    ({ lunchTime, afternoonMealTime }) =>
-      !lunchTime || !afternoonMealTime || lunchTime < afternoonMealTime,
-    {
-      message: "Giờ bữa trưa phải trước giờ bữa phụ",
-      path: ["afternoonMealTime"],
-    },
+    (body) =>
+      body.batch1OrderMode !== undefined || body.supplyAutoSend !== undefined,
+    { error: "Chọn cách nhập hàng Đợt 1 hoặc bật/tắt nhập tự động" },
   );
 
 function sampleAmount(label: string) {
@@ -300,8 +296,8 @@ export function validateCookingMode(value: unknown) {
   return result.data;
 }
 
-export function validateMealTimes(value: unknown) {
-  const result = mealTimesBodySchema.safeParse(value);
+export function validateBatch1OrderMode(value: unknown) {
+  const result = batch1OrderModeBodySchema.safeParse(value);
   if (!result.success) {
     throw new OrganizationValidationError(mapZodIssues(result.error.issues));
   }

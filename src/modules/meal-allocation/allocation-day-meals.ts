@@ -16,8 +16,14 @@ export function mealCodesForDay(data: AllocationDay): string[] {
   );
 }
 
-function mealRowForRevision<T extends MealCodeSource>(row: T) {
-  return { ...row, schoolMeal: undefined, mealType: mealCodeOf(row) };
+function mealRowForRevision(row: MealCodeSource) {
+  const code = mealCodeOf(row);
+  // Giữ vị trí trường mã bữa trong JSON cũ để bản nháp đã lưu giữ được revision.
+  return Object.fromEntries(
+    Object.entries(row).map(([field, value]): [string, unknown] =>
+      field === "schoolMeal" ? ["mealType", code] : [field, value],
+    ),
+  );
 }
 
 export function allocationDayForRevision(data: AllocationDay) {

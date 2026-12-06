@@ -1,3 +1,4 @@
+import { missingAutoSendMilestones } from "../supply-order/auto-send-milestones";
 import type { AuthPrincipal } from "../../types/auth";
 import { ROLES, ORG_TYPES, ROLE_LABELS } from "../../constants/roles";
 import {
@@ -21,14 +22,11 @@ import { getPrisma } from "../../utils/database";
 import { toWardLocation } from "../../utils/ward-location";
 import { HttpError } from "../../utils/http-error";
 import { assertSchoolMealSettingsUnlocked } from "../supply-round/pipeline-lock";
-import { syncDefaultMealServingStarts } from "../school-meal/school-meal.service";
 import {
-  defaultMealTimesOf,
   formatMealTime,
   isLegacyMealCode,
   mealCodeOf,
   orderedMealCodes,
-  parseMealTime,
 } from "../../utils/school-meal-code";
 import { withReadTransaction } from "../../utils/read-transaction";
 import { listScopes } from "../../utils/resource-access";
@@ -42,8 +40,8 @@ import {
   generateAcademicWeeks,
 } from "../../utils/date-time";
 import type {
+  Batch1OrderModeRequestDTO,
   CookingModeRequestDTO,
-  MealTimesRequestDTO,
   SamplePolicyRequestDTO,
   DeliveryInspectionRolesRequestDTO,
   OrganizationListRequestDTO,
@@ -66,7 +64,7 @@ import type {
   PublicWeeklyMenuDTO,
   AvailableWeekSummaryDTO,
   CookingModeResponseDTO,
-  MealTimesResponseDTO,
+  Batch1OrderModeResponseDTO,
   SamplePolicyResponseDTO,
   DeliveryInspectionRolesResponseDTO,
   DishItemDTO,
@@ -126,9 +124,6 @@ function mapSchoolToDTO(school: PublicSchoolDbRow): PublicSchoolDTO {
     }
   }
 
-  const { lunchTime, afternoonMealTime } = defaultMealTimesOf(
-    school.schoolMeals,
-  );
   const createdAtIso = school.createdAt.toISOString();
   const updatedAtIso = school.updatedAt.toISOString();
 
@@ -147,8 +142,6 @@ function mapSchoolToDTO(school: PublicSchoolDbRow): PublicSchoolDTO {
     logoUrl: school.logoUrl,
     coverImageUrl: school.coverImageUrl,
     cookingMode: school.cookingMode,
-    lunchTime: lunchTime?.toISOString().slice(11, 19) ?? null,
-    afternoonMealTime: afternoonMealTime?.toISOString().slice(11, 19) ?? null,
     boardingScale,
     status: school.status,
     createdAt: createdAtIso,
@@ -170,19 +163,37 @@ function assertCookingModeManager(
     throw new HttpError(403, "Chỉ Ban Giám hiệu được cấu hình chế độ nấu");
 }
 
-const MEAL_TIMES_PERMISSION = "school_meal_times.manage";
+const BATCH1_ORDER_MODE_PERMISSION = "school_batch1_order_mode.manage";
 
-function assertMealTimesManager(
+function mapBatch1OrderSettings(
+  settings: {
+    batch1OrderMode: Batch1OrderModeResponseDTO["batch1OrderMode"];
+    supplyAutoSend: boolean;
+  },
+  weeklyLocked: boolean,
+  milestones: readonly string[],
+): Batch1OrderModeResponseDTO {
+  return {
+    batch1OrderMode: settings.batch1OrderMode,
+    supplyAutoSend: settings.supplyAutoSend,
+    weeklyLocked,
+    autoSendMissingMilestones: missingAutoSendMilestones(settings, milestones),
+  };
+}
+
+function assertBatch1OrderModeManager(
   principal: AuthPrincipal,
 ): asserts principal is AuthPrincipal & { schoolId: string } {
-  assertPermission(principal, MEAL_TIMES_PERMISSION);
+  assertPermission(principal, BATCH1_ORDER_MODE_PERMISSION);
   if (
     principal.role !== ROLES.SCHOOL_MANAGEMENT_BOARD ||
     principal.orgType !== "SCHOOL" ||
     !principal.schoolId
-  ) {
-    throw new HttpError(403, "Chỉ Ban Giám hiệu được cấu hình giờ phục vụ");
-  }
+  )
+    throw new HttpError(
+      403,
+      "Chỉ Ban Giám hiệu được cấu hình cách nhập hàng Đợt 1",
+    );
 }
 
 const SAMPLE_POLICY_PERMISSION = "school_sample_policy.manage";
@@ -356,40 +367,65 @@ export function createOrganizationService(
       );
     },
 
-    async getMealTimes(
+    // BGH cấu hình; BQL NL (người tạo yêu cầu nhập hàng) chỉ đọc để biết luồng tạo Đợt 1.
+    async getBatch1OrderMode(
       principal: AuthPrincipal,
-    ): Promise<MealTimesResponseDTO> {
-      assertMealTimesManager(principal);
-      const value = await data.findMealTimes(principal.schoolId);
-      return {
-        lunchTime: formatMealTime(value.lunchTime),
-        afternoonMealTime: formatMealTime(value.afternoonMealTime),
-      };
+    ): Promise<Batch1OrderModeResponseDTO> {
+      assertPermission(
+        principal,
+        BATCH1_ORDER_MODE_PERMISSION,
+        "supply_request.create",
+      );
+      if (principal.orgType !== "SCHOOL" || !principal.schoolId)
+        throw new HttpError(403, "Bạn không có quyền thực hiện thao tác này");
+      const [settings, weeklyLocked, milestones] = await Promise.all([
+        data.findBatch1OrderMode(principal.schoolId),
+        data.hasBatch1Meal(principal.schoolId),
+        data.findSupplyRequestMilestones(principal.schoolId),
+      ]);
+      return mapBatch1OrderSettings(settings, weeklyLocked, milestones);
     },
 
-    async updateMealTimes(
-      input: MealTimesRequestDTO,
+    // Chỉ áp dụng cho ngày chưa có đơn Đợt 1; yêu cầu tuần đã tạo vẫn chạy đến hết tuần.
+    async updateBatch1OrderMode(
+      input: Batch1OrderModeRequestDTO,
       principal: AuthPrincipal,
-    ): Promise<MealTimesResponseDTO> {
-      assertMealTimesManager(principal);
-      const value = await withSchoolTransaction(
+    ): Promise<Batch1OrderModeResponseDTO> {
+      assertBatch1OrderModeManager(principal);
+      return withSchoolTransaction(
         await getClient(),
         principal,
-        MEAL_TIMES_PERMISSION,
+        BATCH1_ORDER_MODE_PERMISSION,
         async (tx, actor, schoolId) => {
-          assertMealTimesManager(actor);
-          const times = {
-            lunchTime: parseMealTime(input.lunchTime),
-            afternoonMealTime: parseMealTime(input.afternoonMealTime),
-          };
-          await syncDefaultMealServingStarts(tx, schoolId, times);
-          return data.updateMealTimes(tx, schoolId, times);
+          assertBatch1OrderModeManager(actor);
+          const current = await data.findBatch1OrderMode(schoolId, tx);
+          const weeklyLocked = await data.hasBatch1Meal(schoolId, tx);
+          if (weeklyLocked && input.batch1OrderMode === "WEEKLY_AUTO")
+            throw new HttpError(
+              409,
+              "Trường có bữa giữa Đợt 1 và Đợt 2 (bữa sáng) nên phải nhập hàng Đợt 1 theo ngày.",
+            );
+          const changes: Partial<typeof current> = {};
+          if (
+            input.batch1OrderMode !== undefined &&
+            input.batch1OrderMode !== current.batch1OrderMode
+          )
+            changes.batch1OrderMode = input.batch1OrderMode;
+          if (
+            input.supplyAutoSend !== undefined &&
+            input.supplyAutoSend !== current.supplyAutoSend
+          )
+            changes.supplyAutoSend = input.supplyAutoSend;
+          const saved = Object.keys(changes).length
+            ? await data.updateBatch1OrderMode(tx, schoolId, changes)
+            : current;
+          return mapBatch1OrderSettings(
+            saved,
+            weeklyLocked,
+            await data.findSupplyRequestMilestones(schoolId, tx),
+          );
         },
       );
-      return {
-        lunchTime: formatMealTime(value.lunchTime),
-        afternoonMealTime: formatMealTime(value.afternoonMealTime),
-      };
     },
 
     async getSamplePolicy(

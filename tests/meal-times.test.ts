@@ -2,8 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { AuthPrincipal } from "../src/types/auth";
 import { HttpError } from "../src/utils/http-error";
-import { createOrganizationService } from "../src/modules/organization/organization.service";
-import { validateMealTimes } from "../src/modules/organization/organization.validation";
+import { readSchoolContext } from "../src/modules/kitchen/kitchen.service";
 
 const board: AuthPrincipal = {
   id: "10000000-0000-4000-8000-000000000001",
@@ -15,44 +14,38 @@ const board: AuthPrincipal = {
   schoolId: "10000000-0000-4000-8000-000000000002",
   supplierId: null,
   communeFoodSafetyUnitId: null,
-  permissions: ["school_meal_times.manage"],
+  permissions: ["menu.view"],
 };
 
-void test("meal times validate HH:mm, nullable values and ordering", () => {
-  assert.deepEqual(
-    validateMealTimes({ lunchTime: "11:30", afternoonMealTime: "15:00" }),
-    { lunchTime: "11:30", afternoonMealTime: "15:00" },
-  );
-  assert.throws(() =>
-    validateMealTimes({ lunchTime: "15:00", afternoonMealTime: "11:00" }),
-  );
-  assert.throws(() =>
-    validateMealTimes({
-      lunchTime: "11:30",
-      afternoonMealTime: null,
-      schoolId: "x",
-    }),
-  );
-});
-
-void test("meal times read only the authenticated school and require BGH", async () => {
-  let selectedSchool = "";
-  const service = createOrganizationService({
-    findMealTimes: (schoolId: string) => {
-      selectedSchool = schoolId;
-      return Promise.resolve({
-        lunchTime: new Date("1970-01-01T11:30:00.000Z"),
-        afternoonMealTime: new Date("1970-01-01T15:00:00.000Z"),
-      });
+void test("TC8-2 | kitchen context exposes both seeded meals with unset times", async () => {
+  const meals = ["LUNCH", "AFTERNOON"].map((code, index) => ({
+    id: `10000000-0000-4000-8000-00000000000${index + 3}`,
+    code,
+    name: index === 0 ? "Bữa trưa" : "Bữa xế",
+    sortOrder: index + 1,
+    isRequired: true,
+    servingStart: null,
+    servingEnd: null,
+  }));
+  const db = {
+    school: {
+      findFirst: ({ where }: { where: { id: string } }) => {
+        assert.equal(where.id, board.schoolId);
+        return Promise.resolve({
+          id: board.schoolId,
+          name: "Trường A",
+          cookingMode: null,
+          grades: [],
+          academicYears: [],
+          schoolMeals: meals,
+        });
+      },
     },
-  } as never);
-  assert.deepEqual(await service.getMealTimes(board), {
-    lunchTime: "11:30",
-    afternoonMealTime: "15:00",
+  } as never;
+  const context = await readSchoolContext(db, board, "menu.view");
+  assert.deepEqual(context.meals, meals);
+  await assert.rejects(readSchoolContext(db, board, "cooking_batch.view"), {
+    name: HttpError.name,
+    statusCode: 403,
   });
-  assert.equal(selectedSchool, board.schoolId);
-  await assert.rejects(
-    service.getMealTimes({ ...board, role: "SCHOOL_ADMINISTRATION" }),
-    (error: unknown) => error instanceof HttpError && error.statusCode === 403,
-  );
 });

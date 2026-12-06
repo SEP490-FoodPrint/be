@@ -115,10 +115,17 @@ void test("kitchen and nutrition wire contracts use real scoped PostgreSQL data"
     data: {
       name: "Wire school A",
       cookingMode: "COMBINE_LOTS",
-      lunchTime: new Date("1970-01-01T11:15:00.000Z"),
-      afternoonMealTime: new Date("1970-01-01T14:20:00.000Z"),
     },
   });
+  for (const [code, time] of [
+    ["LUNCH", "11:15"],
+    ["AFTERNOON", "14:20"],
+  ]) {
+    await db.schoolMeal.updateMany({
+      where: { schoolId: schoolA.id, code },
+      data: { servingStart: new Date("1970-01-01T" + time + ":00Z") },
+    });
+  }
   const schoolB = await db.school.create({ data: { name: "Wire school B" } });
   const holidays = [{ date: "2026-11-20", reason: "School event" }];
   const academicYear = await db.schoolAcademicYear.create({
@@ -307,18 +314,26 @@ void test("kitchen and nutrition wire contracts use real scoped PostgreSQL data"
         const data = payload(response.body);
         assert.deepEqual(Object.keys(data).sort(), [
           "academicYears",
-          "afternoonMealTime",
           "cookingMode",
+          "grades",
           "id",
-          "lunchTime",
-          ...(url.includes("/kitchen/") ? ["meals"] : []),
+
+          "meals",
           "name",
         ]);
         assert.equal(data.id, schoolA.id);
         assert.equal(data.name, schoolA.name);
         assert.equal(data.cookingMode, "COMBINE_LOTS");
-        assert.equal(data.lunchTime, "11:15");
-        assert.equal(data.afternoonMealTime, "14:20");
+        assert.deepEqual(
+          array(data.meals).map(({ code, servingStart }) => [
+            code,
+            servingStart,
+          ]),
+          [
+            ["LUNCH", "11:15"],
+            ["AFTERNOON", "14:20"],
+          ],
+        );
         const years = array(data.academicYears);
         assert.equal(years.length, 1);
         assert.deepEqual(years[0], {
@@ -338,8 +353,16 @@ void test("kitchen and nutrition wire contracts use real scoped PostgreSQL data"
       const otherContext = payload(other.body);
       assert.equal(otherContext.id, schoolB.id);
       assert.equal(otherContext.cookingMode, null);
-      assert.equal(otherContext.lunchTime, null);
-      assert.equal(otherContext.afternoonMealTime, null);
+      assert.deepEqual(
+        array(otherContext.meals).map(({ code, servingStart }) => [
+          code,
+          servingStart,
+        ]),
+        [
+          ["LUNCH", null],
+          ["AFTERNOON", null],
+        ],
+      );
     },
   );
 
@@ -503,7 +526,6 @@ void test("kitchen and nutrition wire contracts use real scoped PostgreSQL data"
             create: {
               dishId: dishB.id,
               schoolMealId: await fixtureSchoolMealId(db, schoolB.id, "LUNCH"),
-              mealType: "LUNCH",
             },
           },
         },
@@ -690,7 +712,6 @@ void test("kitchen and nutrition wire contracts use real scoped PostgreSQL data"
       data: {
         batchCode: `B-${code}`,
         menuDayId: batchMenuDayId,
-        mealType,
         schoolMealId,
         schoolId: foreign ? schoolB.id : schoolA.id,
         serviceDate: monday,
@@ -704,12 +725,10 @@ void test("kitchen and nutrition wire contracts use real scoped PostgreSQL data"
         dishes: {
           create: {
             dishId: batchDishId,
-            mealType,
             plannedPortions: 25,
             menuDishes: {
               create: {
                 menuDayId: batchMenuDayId,
-                mealType,
                 schoolMealId,
                 plannedPortions: 25,
               },
@@ -724,7 +743,6 @@ void test("kitchen and nutrition wire contracts use real scoped PostgreSQL data"
           : mealType === "AFTERNOON"
             ? sideA.id
             : dishA.id,
-        mealType,
         schoolMealId,
         cookingModeApplied: "COMBINE_LOTS",
         createdByUserId: actor.id,

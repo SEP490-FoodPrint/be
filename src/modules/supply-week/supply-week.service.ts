@@ -63,8 +63,11 @@ import type {
 
 type Tx = Prisma.TransactionClient;
 
-/** Giờ giao mặc định khi trường chưa cấu hình mốc "Nhận đơn hàng đợt 1". */
+/** Giờ dự phòng khi đọc đơn cũ chưa có giờ giao. Yêu cầu tuần mới luôn dùng mốc của BGH. */
 export const DEFAULT_BATCH1_DELIVERY_TIME = "06:30";
+/** Yêu cầu tuần: mọi ngày giao dùng chung mốc "Nhận đơn hàng đợt 1" của BGH (specs/batch1-weekly-shared-time). */
+export const RECEIPT_TIME_MISSING =
+  'Ban Giám hiệu chưa cấu hình mốc "Nhận đơn hàng đợt 1" ở màn Khung giờ vận hành. Nhờ Ban Giám hiệu cấu hình rồi tạo yêu cầu tuần.';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 export const dateOnly = (value: string) => new Date(`${value}T00:00:00.000Z`);
@@ -225,6 +228,8 @@ export function mapSupplyWeek(
     weekEnd: isoDay(addDays(row.weekStartDate, 6)),
     note: row.note,
     vehiclePlate: row.vehiclePlate,
+    driverName: row.driverName,
+    driverPhone: row.driverPhone,
     acceptedAt: row.acceptedAt?.toISOString() ?? null,
     acceptedByName: row.acceptedByUser?.fullName ?? null,
     status,
@@ -325,6 +330,12 @@ export function createSupplyWeekService(overrides: Partial<Dependencies> = {}) {
   };
 
   /** Ngày cần tạo đơn Đợt 1 của tuần và nhu cầu từng ngày. Chặn khi còn thực đơn chưa duyệt. */
+  /** Mốc "Nhận đơn hàng đợt 1" (HH:mm) của trường; null nếu BGH chưa cấu hình. */
+  async function receiptTime(tx: Tx, schoolId: string) {
+    const time = await deps.repository.deliveryReceiptTime(tx, schoolId);
+    return time ? timeText(time) : null;
+  }
+
   async function planWeek(
     tx: Tx,
     schoolId: string,
@@ -395,15 +406,6 @@ export function createSupplyWeekService(overrides: Partial<Dependencies> = {}) {
         gradeName: grade.gradeName,
         plannedPortions: grade.plannedPortions,
         batch1Portions: grade.batch1Portions,
-      })),
-      midMeals: (day.demand.midMeals ?? []).map((meal) => ({
-        mealType: meal.mealType,
-        mealName: meal.mealName,
-        grades: meal.grades.map((grade) => ({
-          gradeId: grade.gradeId,
-          gradeName: grade.gradeName,
-          portions: grade.portions,
-        })),
       })),
       items: day.demand.items
         .filter((item) => orderQuantity(item) > 0)
@@ -488,9 +490,7 @@ export function createSupplyWeekService(overrides: Partial<Dependencies> = {}) {
           return {
             weekStart: query.weekStart,
             weekEnd: isoDay(addDays(weekStart, 6)),
-            defaultDeliveryTime: timeText(
-              await deps.repository.defaultDeliveryTime(tx, schoolId),
-            ),
+            deliveryTime: await receiptTime(tx, schoolId),
             created,
             skippedDates: plan.skipped,
             days,
@@ -510,6 +510,15 @@ export function createSupplyWeekService(overrides: Partial<Dependencies> = {}) {
         principal,
         "supply_request.create",
         async (tx, actor, schoolId) => {
+          const school = await tx.school.findUnique({
+            where: { id: schoolId },
+            select: { batch1OrderMode: true },
+          });
+          if (school?.batch1OrderMode === "DAILY_MANUAL")
+            throw new HttpError(
+              409,
+              "Trường đang nhập hàng Đợt 1 theo từng ngày: tạo đơn Đợt 1 ở màn Đồ tươi.",
+            );
           await deps.repository.lockSchoolWeek(tx, schoolId, body.weekStart);
           const weekStart = dateOnly(body.weekStart);
           if (await deps.repository.countSchoolWeeks(tx, schoolId, weekStart))
@@ -520,15 +529,15 @@ export function createSupplyWeekService(overrides: Partial<Dependencies> = {}) {
               409,
               "Không còn ngày nào trong tuần cần tạo đơn Đợt 1.",
             );
-          const times = new Map(
-            body.days.map((day) => [day.date, day.deliveryTime]),
-          );
+          const deliveryTime = await receiptTime(tx, schoolId);
+          if (!deliveryTime) throw new HttpError(409, RECEIPT_TIME_MISSING);
+          const chosen = new Set(body.days.map((day) => day.date));
           const needed = plan.days.map((day) => isoDay(day.date));
-          const missing = needed.filter((date) => !times.has(date));
+          const missing = needed.filter((date) => !chosen.has(date));
           if (missing.length)
             throw new HttpError(
               400,
-              `Thiếu giờ giao ngày ${shortList(missing.map((d) => formatDateDMY(dateOnly(d))))}.`,
+              `Thiếu ngày giao ${shortList(missing.map((d) => formatDateDMY(dateOnly(d))))}. Tải lại trang.`,
             );
           const extra = body.days
             .map((day) => day.date)
@@ -547,7 +556,6 @@ export function createSupplyWeekService(overrides: Partial<Dependencies> = {}) {
               isoDay(day.date),
               day.demand.grades,
               day.demand.items,
-              day.demand.midMeals ?? [],
             );
 
           const bySupplier = new Map<
@@ -634,7 +642,7 @@ export function createSupplyWeekService(overrides: Partial<Dependencies> = {}) {
                 supplierId,
                 createdByUserId: actor.id,
                 deliveryDate: date,
-                deliveryTime: timeValue(times.get(iso)!),
+                deliveryTime: timeValue(deliveryTime),
                 note: body.note ?? null,
                 contractId: picked.contract.id,
                 contractSnapshot: {
@@ -723,12 +731,9 @@ export function createSupplyWeekService(overrides: Partial<Dependencies> = {}) {
             throw new HttpError(404, "Yêu cầu tuần không có ngày giao này");
           if (!OPEN_REQUEST_STATUSES.includes(request.status))
             throw new HttpError(409, "Đơn của ngày này không còn sửa được.");
-          const timeChanged =
-            body.deliveryTime !== undefined &&
-            body.deliveryTime !== timeText(request.requestedDeliveryTime);
           const noteChanged =
             body.note !== undefined && body.note !== request.note;
-          if (timeChanged || noteChanged) {
+          if (noteChanged) {
             const reopen = request.status !== "SENT";
             if (reopen) {
               if (
@@ -743,10 +748,7 @@ export function createSupplyWeekService(overrides: Partial<Dependencies> = {}) {
               await deps.repository.cancelPreparingDeliveries(tx, request.id);
             }
             await deps.repository.updateDayRequest(tx, request.id, {
-              ...(timeChanged
-                ? { deliveryTime: timeValue(body.deliveryTime!) }
-                : {}),
-              ...(noteChanged ? { note: body.note } : {}),
+              note: body.note,
               reopen,
             });
           }
@@ -979,6 +981,8 @@ export function createSupplyWeekService(overrides: Partial<Dependencies> = {}) {
         );
         await deps.repository.markWeekAccepted(tx, week.id, {
           vehiclePlate: body.vehiclePlate,
+          driverName: body.driverName,
+          driverPhone: body.driverPhone,
           acceptedByUserId: actor.id,
           acceptedAt,
         });

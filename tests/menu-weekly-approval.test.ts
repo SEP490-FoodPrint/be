@@ -27,6 +27,21 @@ import { RequestValidationError } from "../src/utils/request-validation";
 const schoolId = "00000000-0000-4000-8000-0000000000a1";
 const menuId = "00000000-0000-4000-8000-0000000000a2";
 const reviewerId = "00000000-0000-4000-8000-0000000000b1";
+const decisionMeal = (
+  code: string,
+  name: string,
+  sortOrder: number,
+  isRequired = true,
+) => ({
+  id: `00000000-0000-4000-8000-${String(sortOrder).padStart(12, "0")}`,
+  code,
+  name,
+  sortOrder,
+  isRequired,
+  isActive: true,
+  deletedAt: null,
+});
+const breakfast = decisionMeal("MEAL_3", "Bữa sáng", 3, false);
 
 const board: AuthPrincipal = {
   id: reviewerId,
@@ -79,10 +94,11 @@ function decisionWeek(
     id: menuId,
     schoolId,
     status,
+    optionalMeals: [],
     School: {
       schoolMeals: [
-        { code: "LUNCH", name: "trưa" },
-        { code: "AFTERNOON", name: "xế" },
+        decisionMeal("LUNCH", "trưa", 1),
+        decisionMeal("AFTERNOON", "xế", 2),
       ],
     },
     weekStartDate: new Date("2026-11-02"),
@@ -90,8 +106,8 @@ function decisionWeek(
       ? Array.from({ length: 5 }, (_, index) => ({
           menuDate: new Date(Date.UTC(2026, 10, 2 + index)),
           approvalStatus: "PENDING_APPROVAL",
+          mealSeasonings: [],
           menuDayDishes: ["LUNCH", "AFTERNOON"].map((mealType) => ({
-            mealType,
             schoolMeal: { code: mealType },
             Dish: { status: "ACTIVE" },
             ingredients: [{}],
@@ -279,13 +295,10 @@ void test("TC19-40: thiếu bữa đang hoạt động làm thực đơn chưa �
       })),
     })),
   };
-  const schoolMeals = [
-    { code: "LUNCH", name: "Bữa chính", isActive: true },
-    { code: "AFTERNOON", name: "Bữa chiều", isActive: true },
-  ];
-  const extra = { code: "MEAL_3", name: "Bữa sáng", isActive: true };
+  const schoolMeals = week.School.schoolMeals;
+  const extra = { ...breakfast, isRequired: true };
   assert.throws(
-    () => assertCompleteMenuWeek(menu, [], [...schoolMeals, extra]),
+    () => assertCompleteMenuWeek(menu, [], [...schoolMeals, extra], []),
     {
       statusCode: 422,
       message: /thiếu bữa.*Bữa sáng/,
@@ -296,6 +309,7 @@ void test("TC19-40: thiếu bữa đang hoạt động làm thực đơn chưa �
       menu,
       [],
       [...schoolMeals, { ...extra, isActive: false }],
+      [],
     ),
   );
   assert.doesNotThrow(() =>
@@ -303,6 +317,7 @@ void test("TC19-40: thiếu bữa đang hoạt động làm thực đơn chưa �
       menu,
       [],
       [...schoolMeals, { ...extra, deletedAt: new Date() }],
+      [],
     ),
   );
 });
@@ -314,7 +329,7 @@ void test("approval rejects one saved day and a full week missing afternoon meal
     else
       week.menuDays.forEach((day) => {
         day.menuDayDishes = day.menuDayDishes.filter(
-          (dish) => dish.mealType === "LUNCH",
+          (dish) => dish.schoolMeal.code === "LUNCH",
         );
       });
     const { service, writes } = decisionHarness({ week });
@@ -324,6 +339,37 @@ void test("approval rejects one saved day and a full week missing afternoon meal
     );
     assert.deepEqual(writes, { reviews: [], days: [], weeks: [] });
   }
+});
+
+void test("approval ignores unselected optional meals and requires selected meals", async () => {
+  const week = decisionWeek();
+  week.School.schoolMeals.push(breakfast);
+  const decide = (service: MenuApprovalService) =>
+    service.decide(menuId, { decision: "APPROVED", feedback: null }, board);
+  const unselected = decisionHarness({ week });
+  assert.equal((await decide(unselected.service)).weeklyStatus, "APPROVED");
+
+  week.optionalMeals = [{ schoolMealId: breakfast.id }];
+  const selected = decisionHarness({ week });
+  await assert.rejects(decide(selected.service), {
+    statusCode: 422,
+    message: /Thực đơn còn 5 ngày thiếu bữa: .*Bữa sáng/,
+  });
+  assert.equal(selected.writes.reviews.length, 0);
+  for (const day of week.menuDays)
+    day.menuDayDishes.push({
+      ...day.menuDayDishes[0],
+      schoolMeal: { code: breakfast.code },
+    });
+  assert.equal((await decide(selected.service)).weeklyStatus, "APPROVED");
+
+  week.optionalMeals = [];
+  const unexpected = decisionHarness({ week });
+  await assert.rejects(decide(unexpected.service), {
+    statusCode: 422,
+    message: "Bữa Bữa sáng chưa được chọn cho thực đơn này.",
+  });
+  assert.equal(unexpected.writes.reviews.length, 0);
 });
 
 void test("school holidays exempt missing weekdays but not a missing meal on an open day", async () => {
@@ -401,6 +447,7 @@ function detailRow(): ApprovalDetailRow {
   return {
     id: menuId,
     title: "Tuần 45",
+    optionalMeals: [],
     status: "PENDING_APPROVAL",
     submittedAt: new Date("2026-10-30T01:00:00.000Z"),
     weekStartDate: monday,
@@ -474,6 +521,7 @@ void test("approval week shows registered meal portions of active classes", asyn
 void test("approval uses selected grades for demand and suppliers from the saved menu ingredients", async () => {
   const menu = detailRow();
   menu.isSchoolWide = false;
+  menu.optionalMeals = [{ schoolMealId: breakfast.id }];
   menu.School.schoolMeals = [
     { code: "LUNCH", name: "Bữa trưa", sortOrder: 20 },
     { code: "MEAL_3", name: "Bữa sáng", sortOrder: 10 },
@@ -481,7 +529,6 @@ void test("approval uses selected grades for demand and suppliers from the saved
   menu.grades = [{ gradeId: "grade-one", grade: { name: "Khối 1" } }] as never;
   menu.menuDays[0].menuDayDishes = [
     {
-      mealType: "LUNCH",
       schoolMeal: { code: "LUNCH" },
       Dish: { name: "Thịt", description: null, dishIngredientEntries: [] },
       ingredients: [
@@ -493,7 +540,6 @@ void test("approval uses selected grades for demand and suppliers from the saved
       ],
     },
     {
-      mealType: "LUNCH",
       schoolMeal: { code: "MEAL_3" },
       Dish: { name: "Sữa", description: null, dishIngredientEntries: [] },
       ingredients: [],
@@ -517,6 +563,7 @@ void test("approval uses selected grades for demand and suppliers from the saved
   const [detail] = (
     await createMenuApprovalService(repository).getWeek({}, board)
   ).menus;
+  assert.deepEqual(detail.optionalMealIds, [breakfast.id]);
   assert.deepEqual(selectedGrades, ["grade-one"]);
   assert.equal(detail.summary.audience, "Khối 1");
   assert.equal(detail.summary.supplier, "1 nhà cung cấp");

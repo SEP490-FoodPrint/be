@@ -1,5 +1,4 @@
 import {
-  isLegacyMealCode,
   mealCodeOf,
   mealCodeSelect,
   menuMealCodeWhere,
@@ -13,6 +12,7 @@ import { HttpError } from "../../utils/http-error";
 import { convertQuantity } from "../../utils/quantity-conversion";
 import { directUseWasteRate, grossFromNet } from "../../utils/waste-rate";
 import { kitchenRepository } from "../kitchen/kitchen.repository";
+import { loadFullBatch1Meals } from "../supply-order/batch1-full-meals";
 import {
   assertNotSealed,
   isCookingBatchSealed,
@@ -42,11 +42,6 @@ import {
 import { measurementUnitGroups } from "../measurement-unit/measurement-unit.service";
 import { normalizedUnitText } from "../measurement-unit/measurement-unit.validation";
 import { organizationRepository } from "../organization/organization.repository";
-import {
-  savedMidMealIds,
-  savedMidMealPortions,
-  type MidMealPortions,
-} from "../supply-order/mid-meal";
 import {
   roundSampleRepository as samples,
   supplyRoundRepository as repository,
@@ -118,8 +113,11 @@ interface DemandContext {
   actualByMeal: Map<RoundMeal["mealType"], Map<string, number>> | null;
   /** Ngày không đồ tươi (V34): một đợt duy nhất theo sĩ số thực tế của từng bữa. */
   actualOnly?: boolean;
-  /** Bữa giữa Đợt 1 và Đợt 2 đã chốt (specs/batch1-mid-meal): mã bữa → khối → suất Đợt 1 (100%). */
-  midMeals?: MidMealPortions;
+  /**
+   * Bữa giữa Đợt 1 và Đợt 2 kèm suất đã chốt theo khối (specs/batch1-meal-full-order):
+   * Đợt 1 lập mẻ đủ suất này, Đợt 2 không lập.
+   */
+  fullMeals?: FullMeals;
   /**
    * Trọng số chia lô (V27) theo nguyên liệu → người dùng (món × bữa): suất × định lượng sống.
    * Đợt 2 cộng thêm phần còn thiếu thực tế sau Đợt 1 (bù làm tròn + bù mẫu đã cắt) của từng người dùng.
@@ -149,6 +147,28 @@ export function round1Deficit(
   return Decimal.max(0, need.sub(received));
 }
 
+type FullMeals = {
+  codes: ReadonlySet<string>;
+  actualByMeal: Map<string, Map<string, number>> | null;
+};
+
+/** Bữa đặt đủ ở Đợt 1 và suất đã chốt (điểm danh bữa này đóng từ hôm trước). */
+async function fullMealsContext(
+  tx: Tx,
+  schoolId: string,
+  deliveryDate: Date,
+  actualByMeal: Map<string, Map<string, number>> | null,
+): Promise<FullMeals | undefined> {
+  const codes = await loadFullBatch1Meals(tx, schoolId);
+  if (!codes.size) return undefined;
+  return {
+    codes,
+    actualByMeal:
+      actualByMeal ??
+      (await repository.actualMealGradePortions(tx, schoolId, deliveryDate)),
+  };
+}
+
 type PlanMenu = NonNullable<
   Awaited<ReturnType<typeof kitchenRepository.findPlanMeal>>
 >;
@@ -158,7 +178,7 @@ function mealPortions(
   menu: PlanMenu,
   context: Pick<
     DemandContext,
-    "gradePortions" | "actualByMeal" | "actualOnly" | "midMeals"
+    "gradePortions" | "actualByMeal" | "actualOnly" | "fullMeals"
   >,
   mealType: RoundMeal["mealType"],
 ) {
@@ -167,22 +187,22 @@ function mealPortions(
   );
   const covers = (gradeId: string) =>
     Boolean(menu.WeeklyMenu?.isSchoolWide || gradeIds.has(gradeId));
+  if (!context.actualOnly && context.fullMeals?.codes.has(mealType)) {
+    if (batchNo === 2) return 0;
+    const full = context.fullMeals.actualByMeal?.get(mealType);
+    // Lớp chưa chốt đã được hệ thống chốt đủ sĩ số khi quá hạn; thiếu số thì lấy mốc Đợt 1.
+    if (full)
+      return [...full].reduce(
+        (sum, [gradeId, portions]) => (covers(gradeId) ? sum + portions : sum),
+        0,
+      );
+  }
   const actual = context.actualByMeal?.get(mealType) ?? null;
   if (context.actualOnly)
     return [...(actual ?? new Map<string, number>())].reduce(
       (sum, [gradeId, portions]) => (covers(gradeId) ? sum + portions : sum),
       0,
     );
-  // Bữa giữa: Đợt 1 đủ suất đã chốt, không có phần Đợt 2 (specs/batch1-mid-meal).
-  const mid = context.midMeals?.get(mealType);
-  if (mid)
-    return batchNo === 2
-      ? 0
-      : [...mid].reduce(
-          (sum, [gradeId, portions]) =>
-            covers(gradeId) ? sum + portions : sum,
-          0,
-        );
   return context.gradePortions.reduce((sum, row) => {
     if (!covers(row.gradeId)) return sum;
     if (batchNo === 2 && actual)
@@ -236,14 +256,13 @@ async function demandContext(
   const gradePortions = useActual
     ? []
     : await repository.gradePortions(tx, round);
-  const midMeals = useActual
-    ? new Map<string, Map<string, number>>()
-    : await savedMidMealPortions(tx, schoolId, round.deliveryDate);
   const context = {
     gradePortions,
     actualByMeal,
     actualOnly: useActual,
-    midMeals,
+    fullMeals: useActual
+      ? undefined
+      : await fullMealsContext(tx, schoolId, round.deliveryDate, actualByMeal),
   };
   const occurrences = await repository.occurrences(tx, round);
   const round1 =
@@ -274,8 +293,6 @@ async function demandContext(
   }
   const roundDishes = new Set(occurrences.map(({ dishId }) => dishId));
   for (const meal of meals.values()) {
-    // Bữa giữa không có nhu cầu hay phần thiếu ở Đợt 2.
-    if (round.batchNo === 2 && midMeals.has(meal.mealType)) continue;
     const menu = await kitchenRepository.findPlanMeal(
       tx,
       meal.menuDayId,
@@ -288,7 +305,7 @@ async function demandContext(
       ? mealPortions(
           1,
           menu,
-          { gradePortions, actualByMeal: null, midMeals },
+          { gradePortions, actualByMeal: null, fullMeals: context.fullMeals },
           meal.mealType,
         )
       : 0;
@@ -803,10 +820,7 @@ async function extendMealSeasonings(
         await tx.menuMealSeasoningLot.create({
           data: {
             menuDayId: meal.menuDayId,
-            ...schoolMealForWrite(
-              meal.mealType,
-              standard.schoolMealId ?? schoolMealId,
-            ),
+            ...schoolMealForWrite(standard.schoolMealId ?? schoolMealId),
             ingredientEntryId: standard.ingredientEntryId,
             ingredientLotId: lot.id,
             quantityUsed: amount,
@@ -839,12 +853,19 @@ export async function round2MenuPortions(
 ): Promise<Map<string, number>> {
   const weights = new Map<string, number>();
   if (!meals.length) return weights;
+  const actualByMeal = await repository.actualMealGradePortions(
+    tx,
+    round2.schoolId,
+    round2.deliveryDate,
+  );
   const context = {
     gradePortions: await repository.gradePortions(tx, round2),
-    actualByMeal: await repository.actualMealGradePortions(
+    actualByMeal,
+    fullMeals: await fullMealsContext(
       tx,
       round2.schoolId,
       round2.deliveryDate,
+      actualByMeal,
     ),
   };
   for (const meal of meals) {
@@ -964,10 +985,7 @@ export async function planRoundDish(
     const configuredMeal = school.schoolMeals?.find(
       ({ code }) => code === meal.mealType,
     );
-    if (
-      isLegacyMealCode(meal.mealType) &&
-      !(meal.mealType === "LUNCH" ? school.lunchTime : school.afternoonMealTime)
-    )
+    if (!configuredMeal?.servingStart)
       throw new HttpError(409, "Chưa có giờ phục vụ. Liên hệ BGH.");
     const menu = await kitchenRepository.findPlanMeal(
       tx,
@@ -989,10 +1007,7 @@ export async function planRoundDish(
     if (!portions) continue;
     const writeMeal = {
       menuDayId: meal.menuDayId,
-      ...schoolMealForWrite(
-        meal.mealType,
-        dish.schoolMealId ?? configuredMeal?.id,
-      ),
+      ...schoolMealForWrite(dish.schoolMealId ?? configuredMeal?.id),
     };
     if (round.batchNo === 1) {
       const previous = await kitchenRepository.listMealBatches(tx, meal);
@@ -1147,14 +1162,11 @@ export async function planRoundDish(
       ? {
           gradePortions: context.gradePortions,
           actualByMeal: null,
-          midMeals: context.midMeals,
+          fullMeals: context.fullMeals,
         }
       : null;
   for (const plan of plans) {
     const key = plan.key;
-    // Bữa giữa nấu ngay sau Đợt 1, không có Đợt 2 để lấy mẫu: luôn cắt mẫu trong mẻ (specs/batch1-mid-meal).
-    const midPlan =
-      phase === "ROUND1" && Boolean(context.midMeals?.has(plan.meal.mealType));
     // Gia vị dùng chung giữ theo tổng suất của bữa, theo từng thực đơn khối.
     // Các món cùng bữa dùng chung lượng gia vị đã giữ (có thể đã cắt mẫu): chỉ giữ lần đầu.
     for (const member of plan.members) {
@@ -1280,30 +1292,28 @@ export async function planRoundDish(
         }))
         .filter((lot) => lot.quantity.gt(0)),
     }));
-    const minimum =
-      cutting || midPlan
-        ? new Map(
-            fresh.flatMap((line) => {
-              const sample = plan.lines.find(
-                (row) => row.ingredientEntryId === line.ingredientEntryId,
-              );
-              return sample
-                ? [[line.ingredientEntryId, needIn(sample, line.unit)] as const]
-                : [];
-            }),
-          )
-        : undefined;
+    const minimum = cutting
+      ? new Map(
+          fresh.flatMap((line) => {
+            const sample = plan.lines.find(
+              (row) => row.ingredientEntryId === line.ingredientEntryId,
+            );
+            return sample
+              ? [[line.ingredientEntryId, needIn(sample, line.unit)] as const]
+              : [];
+          }),
+        )
+      : undefined;
     const result = planBatchesByLots({
       portions: new Decimal(plan.portions),
       mode,
       fresh,
       stock,
       minimumPerBatch: minimum,
-      // Bữa giữa không có Đợt 2 để dùng phần dư: dồn hết vào mẻ.
-      absorbLeftovers: round.batchNo === 2 || midPlan,
+      absorbLeftovers: round.batchNo === 2,
     });
     const primaryMeal = plan.members[0].writeMeal;
-    if (phase === "ROUND1" && !midPlan && result.leftovers.length)
+    if (phase === "ROUND1" && result.leftovers.length)
       await samples.createLeftovers(
         tx,
         result.leftovers.map((lot) => ({
@@ -1451,7 +1461,7 @@ export async function planRoundDish(
         phase === "ROUND1_NO_FRESH"
           ? "STOCK"
           : phase === "ROUND1"
-            ? mode === "SEPARATE_BY_LOT" || midPlan
+            ? mode === "SEPARATE_BY_LOT"
               ? "CUT"
               : "ROUND2_ORDER"
             : phase === "ROUND2_COMBINE" || usesLeftover
@@ -1492,7 +1502,6 @@ export async function planRoundDish(
           dishes: {
             create: {
               dishId: plan.dishId,
-              mealType: primaryMeal.mealType,
               plannedPortions: batch.plannedPortions,
               sampleQuantity: plan.ratio.sampleQuantity,
               sampleRatio: plan.ratio.ratio,
@@ -1549,18 +1558,7 @@ export async function refreshCompensations(
   round1: RoundKey & { id: string },
 ) {
   const totals: CutTotals = new Map();
-  // Bữa giữa Đợt 1 và Đợt 2 không có Đợt 2 để bù mẫu (specs/batch1-mid-meal).
-  const midMeals = await savedMidMealPortions(
-    tx,
-    round1.schoolId,
-    round1.deliveryDate,
-  );
-  const midMealIds = await savedMidMealIds(
-    tx,
-    round1.schoolId,
-    round1.deliveryDate,
-  );
-  for (const row of await samples.cutSampleRows(tx, round1.id, midMealIds)) {
+  for (const row of await samples.cutSampleRows(tx, round1.id)) {
     const entryId =
       row.IngredientLot.DeliveryItem.ingredientEntryId ??
       row.IngredientLot.DeliveryItem.SupplyRequestItem?.ingredientEntryId;
@@ -1569,9 +1567,10 @@ export async function refreshCompensations(
   const occurrences = await repository.occurrences(tx, round1);
   const meals = [
     ...new Map(
-      occurrences
-        .filter((row) => !midMeals.has(mealCodeOf(row)))
-        .map((row) => [`${row.menuDayId}|${mealCodeOf(row)}`, mealKey(row)]),
+      occurrences.map((row) => [
+        `${row.menuDayId}|${mealCodeOf(row)}`,
+        mealKey(row),
+      ]),
     ).values(),
   ];
   const hasCutBatch = await tx.cookingBatch.count({

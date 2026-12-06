@@ -67,6 +67,17 @@ export function createSchoolTimeWindowRepository() {
         orderBy: { process: "asc" },
       });
     },
+    listActiveMeals(tx: Tx, schoolId: string) {
+      return tx.schoolMeal.findMany({
+        where: { schoolId, isActive: true, deletedAt: null },
+        select: {
+          name: true,
+          isActive: true,
+          isRequired: true,
+          servingStart: true,
+        },
+      });
+    },
     /** Thay toàn bộ mốc của trường: xoá quy trình không còn mốc, ghi đè các mốc được gửi. */
     async replaceWindows(
       tx: Tx,

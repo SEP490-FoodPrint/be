@@ -68,7 +68,6 @@ function gradeFixture(): AllocationDay {
     menuDayDishes: [
       {
         dishId: `dish${index}`,
-        mealType: "LUNCH",
         schoolMeal: { code: "LUNCH" },
         Dish: { name: `dish${index}` },
       },
@@ -80,7 +79,6 @@ function gradeFixture(): AllocationDay {
     batchCode: `b${index}`,
     batchNumber: index + 1,
     menuDayId: `menu${index}`,
-    mealType: "LUNCH" as const,
     schoolMeal: { code: "LUNCH" },
     status: "COMPLETED" as const,
     completedAt: new Date(date),
@@ -120,6 +118,79 @@ void test("hai thực đơn cùng bữa tính suất theo khối và chỉ cho p
     "RECONCILE",
     "không bù số suất giữa các khối dù tổng vẫn đủ",
   );
+});
+
+void test("T21-5: phân bổ suất chỉ cần các cặp khối và bữa có món", () => {
+  const source = gradeFixture();
+  const codes = ["LUNCH", "AFTERNOON", "MEAL_3", "MEAL_4"];
+  const build = (schoolWide: boolean): AllocationDay => {
+    const menus = schoolWide ? source.menus.slice(0, 1) : source.menus;
+    const pairs = source.demands.flatMap((demand, index) => {
+      const menu = menus[schoolWide ? 0 : index];
+      return [codes[0], codes[1], codes[schoolWide ? 2 : index + 2]].map(
+        (code) => ({
+          demand: {
+            ...demand,
+            id: `${demand.id}-${code}`,
+            schoolMeal: { code },
+          },
+          menu,
+          code,
+        }),
+      );
+    });
+    return {
+      schoolMeals: codes.map((code, sortOrder) => ({
+        code,
+        name: code,
+        sortOrder,
+      })),
+      menus: menus.map((menu) => ({
+        ...menu,
+        WeeklyMenu: schoolWide
+          ? { isSchoolWide: true, grades: [] }
+          : menu.WeeklyMenu,
+        menuDayDishes: [
+          ...new Set(
+            pairs.filter((row) => row.menu === menu).map((row) => row.code),
+          ),
+        ].map((code) => ({ ...menu.menuDayDishes[0], schoolMeal: { code } })),
+      })),
+      demands: pairs.map(({ demand }) => demand),
+      batches: pairs.map(({ demand, menu, code }) => ({
+        ...source.batches[0],
+        id: `batch-${demand.id}`,
+        menuDayId: menu.id,
+        schoolMeal: { code },
+        dishes: [
+          {
+            ...source.batches[0].dishes[0],
+            dishId: menu.menuDayDishes[0].dishId,
+          },
+        ],
+      })),
+    };
+  };
+  const split = build(false);
+  for (const [code, demandId] of [
+    ["MEAL_3", "d0-MEAL_3"],
+    ["MEAL_4", "d1-MEAL_4"],
+  ]) {
+    const allocation = projectAllocationDay(split, date, code);
+    assert.equal(allocation.status, "READY");
+    assert.equal(allocation.totals.finalized, 50);
+    assert.deepEqual(
+      allocation.batches.map((batch) => batch.eligibleDemandIds),
+      [[demandId]],
+    );
+  }
+  const wholeSchool = projectAllocationDay(build(true), date, "MEAL_3");
+  assert.equal(wholeSchool.status, "READY");
+  assert.equal(wholeSchool.totals.finalized, 100);
+  assert.deepEqual(wholeSchool.batches[0].eligibleDemandIds, [
+    "d0-MEAL_3",
+    "d1-MEAL_3",
+  ]);
 });
 
 void test("lớp chưa gán khối và lịch sử phân bổ sai khối phải đối soát", () => {
@@ -172,7 +243,6 @@ void test("chỉ mở xác nhận khi cả ngày đủ suất và không cộng 
       batch.plannedPortions = 75;
       batch.dishes[0].plannedPortions = 75;
     } else {
-      batch.mealType = "AFTERNOON";
       batch.schoolMeal = { code: "AFTERNOON" };
       batch.plannedPortions = 25;
       batch.dishes[0].plannedPortions = 25;
@@ -182,12 +252,10 @@ void test("chỉ mở xác nhận khi cả ngày đủ suất và không cộng 
   data.menus[0].menuDayDishes.push(
     ...["rice", "main"].map((dishId) => ({
       dishId,
-      mealType: "AFTERNOON" as const,
       schoolMeal: { code: "AFTERNOON" },
       Dish: { name: dishId },
     })),
   );
-  data.demands[2].mealType = "AFTERNOON";
   data.demands[2].schoolMeal = { code: "AFTERNOON" };
 
   // Phân bổ cho 1 lớp = phân bổ từ tất cả các lô đơn món liên quan
@@ -207,9 +275,10 @@ void test("chỉ mở xác nhận khi cả ngày đủ suất và không cộng 
       })),
     };
   };
-  const isLunch = (b: (typeof data.batches)[number]) => b.mealType === "LUNCH";
+  const isLunch = (b: (typeof data.batches)[number]) =>
+    b.schoolMeal.code === "LUNCH";
   const isAfternoon = (b: (typeof data.batches)[number]) =>
-    b.mealType === "AFTERNOON";
+    b.schoolMeal.code === "AFTERNOON";
   allocate(0, isLunch);
   allocate(1, isLunch);
   const pending = projectAllocationDay(data, date).distribution;
@@ -232,12 +301,10 @@ void test("không bù số suất giữa hai bữa và không đoán số suất
   data.menus[0].menuDayDishes.push(
     ...["rice", "main"].map((dishId) => ({
       dishId,
-      mealType: "AFTERNOON" as const,
       schoolMeal: { code: "AFTERNOON" },
       Dish: { name: dishId },
     })),
   );
-  data.demands[2].mealType = "AFTERNOON";
   data.demands[2].schoolMeal = { code: "AFTERNOON" };
   const blocked = projectAllocationDay(data, date);
   assert.equal(blocked.totals.planned, blocked.totals.finalized);
@@ -565,14 +632,12 @@ void test("lunch readiness is independent from unfinished afternoon cooking", ()
   const day = structuredClone(lunch);
   day.menus[0].menuDayDishes.push({
     dishId: "snack",
-    mealType: "AFTERNOON",
     schoolMeal: { code: "AFTERNOON" },
     Dish: { name: "snack" },
   });
   day.demands.push({
     ...structuredClone(day.demands[0]),
     id: "afternoon",
-    mealType: "AFTERNOON",
     schoolMeal: { code: "AFTERNOON" },
     totalPortions: 500,
   });

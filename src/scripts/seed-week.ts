@@ -119,8 +119,8 @@ const CONFIG = {
 };
 
 type Tx = Prisma.TransactionClient;
-type MealType = "LUNCH" | "AFTERNOON";
-const MEALS: MealType[] = ["LUNCH", "AFTERNOON"];
+type SeedMealCode = "LUNCH" | "AFTERNOON";
+const MEALS: SeedMealCode[] = ["LUNCH", "AFTERNOON"];
 
 // ---------------------------------------------------------------------------
 // Tiện ích
@@ -264,7 +264,7 @@ type Line = {
 type Candidate = {
   dishId: string;
   name: string;
-  mealType: string | null;
+  mealCodes: string[];
   category: string | null;
   lines: Line[];
   fresh: boolean;
@@ -311,7 +311,7 @@ async function loadCatalog(
       dish: {
         select: {
           name: true,
-          mealType: true,
+          schoolMeals: { select: { schoolMeal: { select: { code: true } } } },
           standardQuantity: true,
           schoolCategory: { select: { name: true } },
           dishIngredientEntries: {
@@ -378,7 +378,7 @@ async function loadCatalog(
       out.push({
         dishId: r.dishId,
         name: r.dish.name,
-        mealType: r.dish.mealType,
+        mealCodes: r.dish.schoolMeals.map(({ schoolMeal }) => schoolMeal.code),
         category: r.dish.schoolCategory?.name ?? null,
         lines,
         fresh: lines.some(
@@ -397,12 +397,12 @@ async function loadCatalog(
   };
 }
 
-const fitsMeal = (c: Candidate, meal: MealType) =>
-  c.mealType === null || c.mealType === "BOTH" || c.mealType === meal;
+const fitsMeal = (c: Candidate, meal: SeedMealCode) =>
+  c.mealCodes.length === 0 || c.mealCodes.includes(meal);
 
 /** Món cho từng suất của bữa; suất không có món hợp lệ thì để trống. */
 function slotPools(cands: Candidate[]) {
-  const pools = {} as Record<MealType, Candidate[][]>;
+  const pools = {} as Record<SeedMealCode, Candidate[][]>;
   for (const meal of MEALS)
     pools[meal] = CONFIG.slots[meal].map((names) =>
       cands.filter(
@@ -418,7 +418,7 @@ function slotPools(cands: Candidate[]) {
 function pickDishes(cands: Candidate[], seed: number) {
   const pools = slotPools(cands);
   const used = new Set<string>();
-  const result = {} as Record<MealType, Candidate[]>;
+  const result = {} as Record<SeedMealCode, Candidate[]>;
   for (const [m, meal] of MEALS.entries()) {
     result[meal] = [];
     for (const [i, pool] of pools[meal].entries()) {
@@ -490,11 +490,8 @@ async function insertWeek(ctx: SchoolCtx, week: string) {
     where: { schoolId: ctx.school.id, code: { in: [...MEALS] } },
     select: { code: true, id: true },
   });
-  const mealFields = (code: MealType) =>
-    schoolMealForWrite(
-      code,
-      schoolMeals.find((meal) => meal.code === code)?.id,
-    );
+  const mealFields = (code: SeedMealCode) =>
+    schoolMealForWrite(schoolMeals.find((meal) => meal.code === code)?.id);
   const today = vnToday();
   log(`\n=== Tuần ${dmy(week)} ===`);
   const stats = { menus: 0, days: 0, dishes: 0, attendance: 0 };

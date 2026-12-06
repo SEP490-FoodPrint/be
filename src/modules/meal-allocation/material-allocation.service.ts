@@ -76,10 +76,7 @@ export async function draftSchoolMealForWrite(
   schoolId: string,
   code: string,
 ) {
-  return schoolMealForWrite(
-    code,
-    await findDraftSchoolMealId(tx, schoolId, code),
-  );
+  return schoolMealForWrite(await findDraftSchoolMealId(tx, schoolId, code));
 }
 
 export async function readValidatedMaterialData(
@@ -117,6 +114,7 @@ export function allocationHash(
     | { date: string; input: MaterialPlanRequest; data: AllocationRevisionData }
     | { draft: string; source: string | null },
 ) {
+  let payload: unknown = value;
   if ("data" in value) {
     // Giữ mã phiên bản nguồn của bản nháp cũ khi thêm đơn vị hiển thị.
     const batches = value.data.batches.map((batch) => ({
@@ -127,7 +125,7 @@ export function allocationHash(
           : dish,
       ),
     }));
-    value = {
+    payload = {
       ...value,
       data: {
         ...value.data,
@@ -137,7 +135,7 @@ export function allocationHash(
       },
     };
   }
-  return createHash("sha256").update(JSON.stringify(value)).digest("hex");
+  return createHash("sha256").update(JSON.stringify(payload)).digest("hex");
 }
 
 function scope(principal: AuthPrincipal) {
@@ -1138,7 +1136,6 @@ export function createMaterialAllocationService(
             tx,
             { schoolId, mealDate, schoolMealId: write.schoolMealId },
             {
-              mealType: write.mealType,
               revision,
               sourceRevision,
               plan: JSON.parse(JSON.stringify(plan)) as Prisma.InputJsonValue,
@@ -1202,7 +1199,6 @@ export function createMaterialAllocationService(
             tx,
             { schoolId: id, mealDate, schoolMealId: write.schoolMealId },
             {
-              mealType: write.mealType,
               revision,
               sourceRevision,
               plan: JSON.parse(

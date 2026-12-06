@@ -1145,6 +1145,7 @@ void test("T111 accept preserves 4-field receipt without creating delivery and p
           status: "ACCEPTED",
           orderType: null,
           batchNo: null,
+          autoSent: false,
           acceptedAt: timestamp,
           createdAt: timestamp,
           updatedAt: timestamp,
