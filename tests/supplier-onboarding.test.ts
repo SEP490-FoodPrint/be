@@ -414,6 +414,7 @@ function draftService(
   handlingType: "DRY_STOCK" | "DIRECT_USE",
   notFinalized: { name: string }[],
   batch1OrderMode: "WEEKLY_AUTO" | "DAILY_MANUAL" = "WEEKLY_AUTO",
+  autoSentOrders = 0,
 ) {
   const schoolActor = { ...testStaff, permissions: ["supply_request.create"] };
   // Lớp chưa chốt: thiếu bản chốt của bữa có thực đơn (thực đơn toàn trường bữa trưa).
@@ -421,6 +422,8 @@ function draftService(
     school: {
       findUnique: () => Promise.resolve({ batch1OrderMode }),
     },
+    // specs/batch1-auto-send-run: số đơn hệ thống đã tự gửi cùng ngày, cùng đợt.
+    supplyRequest: { count: () => Promise.resolve(autoSentOrders) },
     class: {
       findMany: () =>
         Promise.resolve(
@@ -513,6 +516,24 @@ void test("T2: mismatched ingredient handling type is rejected", async () => {
       ),
     { statusCode: 400 },
   );
+});
+
+void test("auto-send: manual fresh order is blocked once the system already sent that batch", async () => {
+  const { service, created } = draftService(
+    "DIRECT_USE",
+    [],
+    "DAILY_MANUAL",
+    1,
+  );
+  await assert.rejects(
+    () =>
+      service.createOrderDraft(
+        { ...testStaff, permissions: ["supply_request.create"] },
+        orderPayload({ ...baseOrder, orderType: "DIRECT_USE", batchNo: 1 }),
+      ),
+    { statusCode: 409, message: /Hệ thống đã tự gửi đơn Đợt 1/ },
+  );
+  assert.equal(created(), undefined);
 });
 
 void test("T3/T4: batch 2 rule follows batchNo, never requestNo", async () => {

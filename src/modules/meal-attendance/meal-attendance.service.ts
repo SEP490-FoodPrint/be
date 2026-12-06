@@ -237,6 +237,99 @@ export function createMealAttendanceService(
   }
 
   /**
+   * Lớp chưa chốt bữa `meals` ngày `date` (có thực đơn, có GVCN): hệ thống chốt đủ sĩ số bán trú,
+   * suất dị ứng bằng số em từng nhóm, người chốt ghi là GVCN. Mỗi lớp × bữa một transaction.
+   */
+  async function finalizeWithRegistered(
+    db: PrismaClient,
+    schoolId: string,
+    date: Date,
+    meals: readonly { code: string; name: string }[],
+    now: Date,
+    logError: (message: string) => void,
+  ) {
+    const year = await repository.findAcademicYearOn(db, schoolId, date);
+    if (!year) return 0;
+    const classes = await repository.findClassesForAutoFinalize(
+      db,
+      schoolId,
+      year.academicYear,
+    );
+    let finalized = 0;
+    const school = { id: schoolId };
+    for (const klass of classes)
+      for (const meal of meals) {
+        const teacherId = klass.homeroomAssignments[0]?.teacherUserId;
+        try {
+          const done = await db.$transaction(async (tx) => {
+            const key = { classId: klass.id, mealDate: date };
+            const existing = await repository.findSubmissionState(tx, {
+              ...key,
+              mealType: meal.code,
+            });
+            if (existing?.status === "FINALIZED") return false;
+            if (
+              !(await repository.findClassMenuDay(tx, {
+                schoolId: school.id,
+                classId: klass.id,
+                date,
+                mealType: meal.code,
+              }))
+            )
+              return false;
+            if (!teacherId) {
+              logError(
+                `Lớp ${klass.id} chưa có GVCN: chưa tự chốt được ${meal.name} ngày ${isoOf(date)}.`,
+              );
+              return false;
+            }
+            const resolved = await resolveMealForWrite(
+              tx,
+              school.id,
+              meal.code,
+            );
+            const demand = await repository.saveDraft(
+              tx,
+              key,
+              resolved.fields,
+              {
+                confirmedByUserId: teacherId,
+                totalPortions: klass.registeredMealPortions,
+                allergyNotes:
+                  "Hệ thống tự chốt đủ sĩ số bán trú do quá hạn điểm danh.",
+              },
+            );
+            await repository.replaceAllergies(
+              tx,
+              demand.id,
+              klass.id,
+              klass.classAllergies.map((row) => ({
+                groupNo: row.groupNo,
+                ingredientEntryId: row.ingredientEntryId,
+                portionCount: row.affectedCount,
+              })),
+            );
+            await repository.finalizeSubmission(
+              tx,
+              demand.id,
+              resolved.fields.schoolMealId,
+              teacherId,
+              now,
+            );
+            await autoSplitPortionGroups(tx, demand.id, teacherId, school.id);
+            return true;
+          });
+          if (done) finalized++;
+        } catch (error) {
+          logError(
+            `Chưa tự chốt được ${meal.name} của lớp ${klass.id} ngày ${isoOf(date)} (${error instanceof Error ? error.name : "lỗi"}); thử lại lượt sau.`,
+          );
+        }
+      }
+    return finalized;
+  }
+
+  /**
    * GVCN khai/chốt bữa thường cho hôm nay; bữa giữa Đợt 1 và Đợt 2 cho ngày học kế tiếp, trước hạn.
    * Luôn kiểm tra đúng ngày học có thực đơn bữa đó cho lớp.
    */
@@ -520,91 +613,38 @@ export function createMealAttendanceService(
             now >
             batch1AttendanceDeadline(date, milestones.supplyRequestBatch1!),
         );
-        for (const date of dates) {
-          const year = await repository.findAcademicYearOn(db, school.id, date);
-          if (!year) continue;
-          const classes = await repository.findClassesForAutoFinalize(
+        for (const date of dates)
+          finalized += await finalizeWithRegistered(
             db,
             school.id,
-            year.academicYear,
+            date,
+            meals,
+            now,
+            logError,
           );
-          for (const klass of classes)
-            for (const meal of meals) {
-              const teacherId = klass.homeroomAssignments[0]?.teacherUserId;
-              try {
-                const done = await db.$transaction(async (tx) => {
-                  const key = { classId: klass.id, mealDate: date };
-                  const existing = await repository.findSubmissionState(tx, {
-                    ...key,
-                    mealType: meal.code,
-                  });
-                  if (existing?.status === "FINALIZED") return false;
-                  if (
-                    !(await repository.findClassMenuDay(tx, {
-                      schoolId: school.id,
-                      classId: klass.id,
-                      date,
-                      mealType: meal.code,
-                    }))
-                  )
-                    return false;
-                  if (!teacherId) {
-                    logError(
-                      `Lớp ${klass.id} chưa có GVCN: chưa tự chốt được ${meal.name} ngày ${isoOf(date)}.`,
-                    );
-                    return false;
-                  }
-                  const resolved = await resolveMealForWrite(
-                    tx,
-                    school.id,
-                    meal.code,
-                  );
-                  const demand = await repository.saveDraft(
-                    tx,
-                    key,
-                    resolved.fields,
-                    {
-                      confirmedByUserId: teacherId,
-                      totalPortions: klass.registeredMealPortions,
-                      allergyNotes:
-                        "Hệ thống tự chốt đủ sĩ số bán trú do quá hạn điểm danh.",
-                    },
-                  );
-                  await repository.replaceAllergies(
-                    tx,
-                    demand.id,
-                    klass.id,
-                    klass.classAllergies.map((row) => ({
-                      groupNo: row.groupNo,
-                      ingredientEntryId: row.ingredientEntryId,
-                      portionCount: row.affectedCount,
-                    })),
-                  );
-                  await repository.finalizeSubmission(
-                    tx,
-                    demand.id,
-                    resolved.fields.schoolMealId,
-                    teacherId,
-                    now,
-                  );
-                  await autoSplitPortionGroups(
-                    tx,
-                    demand.id,
-                    teacherId,
-                    school.id,
-                  );
-                  return true;
-                });
-                if (done) finalized++;
-              } catch (error) {
-                logError(
-                  `Chưa tự chốt được ${meal.name} của lớp ${klass.id} ngày ${isoOf(date)} (${error instanceof Error ? error.name : "lỗi"}); thử lại lượt sau.`,
-                );
-              }
-            }
-        }
       }
       return finalized;
+    },
+
+    /**
+     * Nhập tự động Đợt 2 (specs/batch1-auto-send-run): tới mốc tạo yêu cầu Đợt 2, lớp chưa chốt bữa nào
+     * của ngày thì hệ thống chốt đủ sĩ số bán trú. Trả số bản ghi đã tự chốt.
+     */
+    async autoFinalizeDay(
+      schoolId: string,
+      date: Date,
+      logError: (message: string) => void = console.error,
+    ) {
+      const db = await connect();
+      const meals = await repository.findActiveMeals(db, schoolId);
+      return finalizeWithRegistered(
+        db,
+        schoolId,
+        date,
+        meals,
+        clock(),
+        logError,
+      );
     },
 
     async getMyClass(
