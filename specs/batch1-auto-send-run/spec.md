@@ -20,7 +20,8 @@
 - TH2, TH4 (không tự động): giữ nguyên.
 - Không gửi được (chưa có thực đơn đã duyệt, hợp đồng hết hiệu lực, nguyên liệu không còn thuộc NCC, trường không có tài khoản ghi nhận...): không gửi, email BQL NL. Mỗi lý do báo một lần; hệ thống tự thử lại các lượt sau.
 - Đơn tự gửi: trường không sửa, không hủy; danh sách đơn hiện "Hệ thống tự gửi". Nhà cung cấp xử lý như đơn thường.
-- Hoãn (chờ User): đơn tuần cập nhật theo điểm danh; trường không có mốc BGH.
+- Theo tuần: sĩ số thực tế chênh với Đợt 1 (50% sĩ số bán trú) được bù qua Đợt 2. Đã có sẵn: yêu cầu tuần lưu ảnh chụp Đợt 1 từng ngày, Đợt 2 tính theo sĩ số đã chốt trừ phần Đợt 1; không đổi yêu cầu tuần đã gửi.
+- Bật nhập tự động mà BGH chưa đặt đủ mốc: không chặn bật, báo BGH (màn cấu hình hiện mốc thiếu; email BGH mỗi ngày một lần vào ngày học hoặc ngày liền trước ngày học). Đợt thiếu mốc không tự gửi.
 
 ## User Scenarios & Testing _(mandatory)_
 
@@ -51,9 +52,11 @@
 - **FR-005**: Lỗi nghiệp vụ: không ghi gì (một transaction cho cả đợt), xếp email `email_outbox` cho từng BQL NL có email, khóa `auto-send:<trường>:<ngày>:<đợt>:<hash lý do>:<hash email>`.
 - **FR-006**: Mã đơn `PN-<yyyymmdd>-TD-<8 ký tự đầu id trường>-D<đợt>[-<thứ tự NCC>]`.
 - **FR-007**: Danh sách đơn phía trường trả `autoSent`; phía NCC không đổi.
+- **FR-009**: Mốc cần có: theo ngày cần `SUPPLY_REQUEST_BATCH_1` và `SUPPLY_REQUEST_BATCH_2`; theo tuần cần `SUPPLY_REQUEST_BATCH_2`. `GET/PATCH /organizations/me/batch1-order-mode` trả `autoSendMissingMilestones` (tên mốc thiếu, rỗng khi tắt hoặc đủ). Job email BGH đang hoạt động có email, khóa `auto-send-milestone:<trường>:<ngày>:<hash email>`.
 - **FR-008**: `POST /supply-requests` đồ tươi Đợt 1/2 trả 409 khi đã có đơn tự gửi cùng ngày, cùng đợt.
 
 ## Success Criteria _(mandatory)_
 
 - **SC-001**: `tests/auto-send.test.ts`: mốc theo ngày/tuần, bỏ qua khi đã có đơn, email khi bị chặn, Đợt 2 không cần nhập, runtime.
+- **SC-003**: `tests/organization.test.ts`: `autoSendMissingMilestones` theo chế độ và mốc đã đặt; `tests/auto-send.test.ts`: email BGH khi thiếu mốc.
 - **SC-002**: `tests/supplier-onboarding.test.ts`: chặn tạo tay sau khi tự gửi.

@@ -30,6 +30,7 @@ import { supplierOrderRepository } from "../supplier-onboarding/supplier-onboard
 import { supplyRoundService } from "../supply-round/supply-round.service";
 import { pickContract } from "../supply-week/supply-week.service";
 import { supplyWeekRepository } from "../supply-week/supply-week.repository";
+import { missingAutoSendMilestones } from "./auto-send-milestones";
 import {
   autoSendRepository,
   type AutoSendRepository,
@@ -172,6 +173,57 @@ export function createAutoSendService(
     }
   }
 
+  /**
+   * Bật nhập tự động mà BGH chưa đặt đủ mốc (FR-009): email BGH, mỗi ngày một lần,
+   * chỉ vào ngày học hoặc ngày liền trước ngày học.
+   */
+  async function notifyMissingMilestones(
+    db: PrismaClient,
+    school: AutoSendSchool,
+    today: Date,
+  ) {
+    const missing = missingAutoSendMilestones(
+      { batch1OrderMode: school.batch1OrderMode, supplyAutoSend: true },
+      school.processWindows.map((row) => row.process),
+    );
+    if (!missing.length) return;
+    if (
+      !isSchoolDay(today, school.academicYears) &&
+      !isSchoolDay(addDays(today, 1), school.academicYears)
+    )
+      return;
+    const subject = "[FoodPrint] Nhập tự động chưa chạy do thiếu mốc";
+    const mode =
+      school.batch1OrderMode === "DAILY_MANUAL"
+        ? "nhập Đợt 1 theo ngày"
+        : "nhập Đợt 1 theo tuần";
+    for (const recipient of await deps.repository.boardMembers(db, school.id)) {
+      if (!recipient.email) continue;
+      const { html, text } = renderLetterEmail({
+        title: subject,
+        preheader: `Cần đặt mốc: ${missing.join(", ")}.`,
+        greeting: `Kính gửi ${recipient.fullName},`,
+        intro: [
+          `Trường đang bật "Nhập tự động" (${mode}) nhưng chưa đặt đủ mốc nên hệ thống chưa tự gửi được đơn đồ tươi cho nhà cung cấp.`,
+          'Vui lòng đặt các mốc sau ở màn cấu hình mốc thời gian, hoặc tắt "Nhập tự động":',
+        ],
+        bullets: missing,
+        fields: [{ label: "Trường", value: school.name }],
+        outro: ["Email này được gửi tự động từ FoodPrint."],
+      });
+      const recipientKey = createHash("sha256")
+        .update(recipient.email.toLowerCase())
+        .digest("hex");
+      await deps.repository.queueEmail(db, {
+        menuEventKey: `auto-send-milestone:${school.id}:${isoDay(today)}:${recipientKey.slice(0, 24)}`,
+        recipientEmail: recipient.email,
+        subject,
+        html,
+        text,
+      });
+    }
+  }
+
   /** Tạo và gửi đơn một đợt cho một ngày; trả số đơn đã gửi. Lỗi nghiệp vụ ném HttpError. */
   async function send(
     db: PrismaClient,
@@ -296,7 +348,14 @@ export function createAutoSendService(
         to: addDays(today, 31),
       });
       let sent = 0;
-      for (const school of schools)
+      for (const school of schools) {
+        try {
+          await notifyMissingMilestones(db, school, today);
+        } catch {
+          deps.logError(
+            `Chưa xếp được email báo thiếu mốc cho trường ${school.id}.`,
+          );
+        }
         for (const due of dueAutoSends(school, now)) {
           try {
             sent += await send(db, school, due);
@@ -318,6 +377,7 @@ export function createAutoSendService(
             }
           }
         }
+      }
       return sent;
     },
   };

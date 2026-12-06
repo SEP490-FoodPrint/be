@@ -14,6 +14,11 @@ export interface Batch1OrderModeResponseDTO {
   supplyAutoSend: boolean;
   /** Trường có bữa giữa Đợt 1 và Đợt 2: chỉ được nhập theo ngày. */
   weeklyLocked: boolean;
+  /**
+   * Bật nhập tự động nhưng BGH chưa đặt đủ mốc (specs/batch1-auto-send-run FR-009):
+   * tên các mốc còn thiếu; rỗng khi tắt hoặc đã đủ.
+   */
+  autoSendMissingMilestones: string[];
 }
 
 export interface SamplePolicyResponseDTO {

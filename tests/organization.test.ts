@@ -187,6 +187,7 @@ void test("organization service maps school rows correctly and respects paginati
         ...data,
       }),
     hasBatch1Meal: () => Promise.resolve(false),
+    findSupplyRequestMilestones: () => Promise.resolve([]),
     findSamplePolicy: () => Promise.resolve(null),
     saveSamplePolicy: () =>
       Promise.reject(new Error("Unexpected sample policy write")),
@@ -688,6 +689,7 @@ void test("batch1-auto-send: trường có bữa sáng bị khóa theo tuần; b
     $transaction: <T>(op: (inner: unknown) => Promise<T>) => op(tx),
   } as unknown as PrismaClient;
   let locked = false;
+  let milestones: string[] = [];
   let stored = {
     batch1OrderMode: "DAILY_MANUAL" as const,
     supplyAutoSend: false,
@@ -696,6 +698,7 @@ void test("batch1-auto-send: trường có bữa sáng bị khóa theo tuần; b
   const repo = {
     findBatch1OrderMode: () => Promise.resolve({ ...stored }),
     hasBatch1Meal: () => Promise.resolve(locked),
+    findSupplyRequestMilestones: () => Promise.resolve(milestones),
     updateBatch1OrderMode: (
       _tx: unknown,
       _schoolId: string,
@@ -719,9 +722,24 @@ void test("batch1-auto-send: trường có bữa sáng bị khóa theo tuần; b
       batch1OrderMode: "DAILY_MANUAL",
       supplyAutoSend: true,
       weeklyLocked: false,
+      // specs/batch1-auto-send-run FR-009: bật được nhưng báo BGH mốc còn thiếu.
+      autoSendMissingMilestones: [
+        "Tạo yêu cầu nhập hàng đợt 1",
+        "Tạo yêu cầu nhập hàng đợt 2",
+      ],
     },
   );
   assert.deepEqual(writes, [{ supplyAutoSend: true }]);
+  milestones = ["SUPPLY_REQUEST_BATCH_2"];
+  assert.deepEqual(
+    (await service.getBatch1OrderMode(board)).autoSendMissingMilestones,
+    ["Tạo yêu cầu nhập hàng đợt 1"],
+  );
+  milestones = ["SUPPLY_REQUEST_BATCH_1", "SUPPLY_REQUEST_BATCH_2"];
+  assert.deepEqual(
+    (await service.getBatch1OrderMode(board)).autoSendMissingMilestones,
+    [],
+  );
 
   locked = true;
   await assert.rejects(

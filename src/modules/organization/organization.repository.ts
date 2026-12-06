@@ -331,6 +331,11 @@ export interface OrganizationRepository {
     schoolId: string,
     tx?: Prisma.TransactionClient,
   ): Promise<boolean>;
+  /** Mã các mốc tạo yêu cầu nhập hàng BGH đã đặt (specs/batch1-auto-send-run). */
+  findSupplyRequestMilestones(
+    schoolId: string,
+    tx?: Prisma.TransactionClient,
+  ): Promise<string[]>;
   /** null nghĩa là trường chưa lưu cấu hình mẫu. */
   findSamplePolicy(
     schoolId: string,
@@ -508,6 +513,18 @@ export function createOrganizationRepository(
     async hasBatch1Meal(schoolId, tx) {
       const prisma = tx ?? (await getClient());
       return (await loadFullBatch1Meals(prisma, schoolId)).size > 0;
+    },
+
+    async findSupplyRequestMilestones(schoolId, tx) {
+      const prisma = tx ?? (await getClient());
+      const rows = await prisma.schoolProcessWindow.findMany({
+        where: {
+          schoolId,
+          process: { in: ["SUPPLY_REQUEST_BATCH_1", "SUPPLY_REQUEST_BATCH_2"] },
+        },
+        select: { process: true },
+      });
+      return rows.map((row) => row.process);
     },
 
     async findSamplePolicy(schoolId, tx) {
