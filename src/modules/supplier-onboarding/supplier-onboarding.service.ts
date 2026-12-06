@@ -1161,6 +1161,25 @@ export function createOrderIntakeService(
             400,
             `${mismatched.Ingredient.name} không phải ${body.orderType === "DRY_STOCK" ? "Đồ lưu kho" : "Đồ tươi"}.`,
           );
+        // Nhập tự động (specs/batch1-auto-send-run): hệ thống đã gửi đơn đợt này thì không tạo tay thêm.
+        if (
+          body.orderType === "DIRECT_USE" &&
+          (body.batchNo === 1 || body.batchNo === 2) &&
+          (await tx.supplyRequest.count({
+            where: {
+              schoolId,
+              requestedDeliveryDate: body.deliveryDate,
+              orderType: "DIRECT_USE",
+              batchNo: body.batchNo,
+              autoSent: true,
+              status: { not: "CANCELLED" },
+            },
+          })) > 0
+        )
+          throw new HttpError(
+            409,
+            `Hệ thống đã tự gửi đơn Đợt ${body.batchNo} ngày này; theo dõi đơn ở danh sách đơn đặt hàng.`,
+          );
         // Trường chọn "Tự động theo tuần": Đợt 1 đồ tươi chỉ tạo theo tuần (specs/weekly-batch1-order FR-009).
         // Trường chọn "Xác nhận từng ngày": BQL NL tạo đơn Đợt 1 theo ngày như trước.
         if (body.orderType === "DIRECT_USE" && body.batchNo === 1) {

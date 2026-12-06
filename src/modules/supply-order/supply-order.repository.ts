@@ -33,6 +33,7 @@ function withTypeBatch(
 /** Danh sách của trường kèm dữ liệu chi tiết (?include=items); chỉ gồm trường mà API chi tiết đã trả cho trường. */
 const schoolListWithItemsSelect = {
   ...listSelect,
+  autoSent: true,
   requestedDeliveryDate: true,
   note: true,
   sentAt: true,
@@ -68,6 +69,11 @@ type SupplierOrderListQuery = ListQuery &
   TypeBatchFilter & {
     status?: Exclude<SupplyRequestStatus, "DRAFT">;
   };
+/** Danh sách phía trường thêm cờ đơn hệ thống tự gửi (specs/batch1-auto-send-run). */
+const schoolListSelect = {
+  ...listSelect,
+  autoSent: true,
+} as const satisfies Prisma.SupplyRequestSelect;
 const supplierListSelect = {
   ...listSelect,
   requestedDeliveryDate: true,
@@ -135,7 +141,7 @@ export function createSupplyOrderRepository(connect = getPrisma) {
       return db.supplyRequest.findMany({
         ...listWindow(query),
         where: withTypeBatch(scope, query),
-        select: listSelect,
+        select: schoolListSelect,
         orderBy: [{ id: "asc" }],
       });
     },

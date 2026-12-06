@@ -1872,6 +1872,8 @@ model SupplyRequest {
   deliveries            Delivery[]              @relation("deliveries_supply_request_id__supply_requests")
   /// Yêu cầu nhập hàng tuần (specs/weekly-batch1-order); NULL với đơn cũ, Đợt 2 và đồ khô.
   weekId                String?                 @map("week_id") @db.Uuid
+  /// specs/batch1-auto-send-run: hệ thống tự gửi đúng mốc của BGH.
+  autoSent              Boolean                 @default(false) @map("auto_sent")
   /// Giờ giao (giờ Việt Nam) của đơn ngày thuộc yêu cầu tuần.
   requestedDeliveryTime DateTime?               @map("requested_delivery_time") @db.Time(6)
   week                  SupplyRequestWeek?      @relation(fields: [weekId], references: [id], onDelete: Restrict, onUpdate: NoAction)

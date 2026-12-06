@@ -14,6 +14,8 @@ export interface SupplyOrderListResponseDTO {
     orderTypeLabel: string | null;
     batchNo: number | null;
     batchLabel: string | null;
+    /** Hệ thống tự gửi đúng mốc của BGH (specs/batch1-auto-send-run). */
+    autoSent: boolean;
     acceptedAt: string | null;
     createdAt: string;
     updatedAt: string;

@@ -1988,6 +1988,7 @@ void test("supply request legacy school/system list keeps scope, draft visibilit
       status: "DRAFT",
       orderType: null,
       batchNo: null,
+      autoSent: false,
       acceptedAt: null,
       createdAt: new Date("2026-11-14T00:00:00Z"),
       updatedAt: new Date("2026-11-14T00:00:00Z"),
@@ -2015,6 +2016,7 @@ void test("supply request legacy school/system list keeps scope, draft visibilit
             acceptedAt: true,
             createdAt: true,
             updatedAt: true,
+            autoSent: true,
           });
           assert.equal(args.take, 21);
           assert.deepEqual(args.orderBy, [{ id: "asc" }]);
@@ -2053,6 +2055,7 @@ void test("supply request legacy school/system list keeps scope, draft visibilit
         orderTypeLabel: null,
         batchNo: null,
         batchLabel: null,
+        autoSent: false,
         acceptedAt: null,
         createdAt: "2026-11-14T00:00:00.000Z",
         updatedAt: "2026-11-14T00:00:00.000Z",
