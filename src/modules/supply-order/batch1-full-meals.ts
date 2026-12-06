@@ -1,5 +1,9 @@
 import type { Prisma } from "../../generated/prisma/client";
-import { isBatch1Meal } from "../school-time-window/batch1-meal";
+import { mealCodeOf, mealCodeSelect } from "../../utils/school-meal-code";
+import {
+  batch1MealIngredientIds,
+  isBatch1Meal,
+} from "../school-time-window/batch1-meal";
 
 /**
  * Bữa của trường nằm giữa mốc "Nhận đơn hàng đợt 1" và "Nhận đơn hàng đợt 2" (specs/batch1-meal-full-order):
@@ -68,4 +72,45 @@ export async function enforceDailyForBatch1Meal(
     data: { batch1OrderMode: "DAILY_MANUAL" },
   });
   return count > 0;
+}
+
+/** Tập `ingredientEntryId` thuộc các món bữa Đợt 1 trong thực đơn đã duyệt của ngày giao. */
+export async function loadBatch1MealIngredientIds(
+  tx: Prisma.TransactionClient,
+  schoolId: string,
+  deliveryDate: Date,
+): Promise<Set<string>> {
+  const batch1Meals = await loadFullBatch1Meals(tx, schoolId);
+  if (!batch1Meals.size || !tx.menuDayDish?.findMany) return new Set();
+  const rows = await tx.menuDayDish.findMany({
+    where: {
+      MenuDay: {
+        menuDate: deliveryDate,
+        approvalStatus: "APPROVED",
+        WeeklyMenu: { schoolId },
+      },
+      Dish: { schoolId, status: "ACTIVE" },
+    },
+    select: {
+      dishId: true,
+      ...mealCodeSelect,
+      Dish: {
+        select: {
+          dishIngredientEntries: {
+            select: { ingredientEntryId: true },
+          },
+        },
+      },
+    },
+  });
+  return batch1MealIngredientIds(
+    rows.map((row) => ({
+      dishId: row.dishId,
+      mealType: mealCodeOf(row),
+      ingredientEntryIds: row.Dish.dishIngredientEntries.map(
+        (entry) => entry.ingredientEntryId,
+      ),
+    })),
+    batch1Meals,
+  );
 }

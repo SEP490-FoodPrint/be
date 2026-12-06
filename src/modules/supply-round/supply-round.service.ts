@@ -20,6 +20,7 @@ import {
   reservedQuantities,
 } from "../kitchen/kitchen.service";
 import { HttpError } from "../../utils/http-error";
+import { batch1MealDishIds } from "../school-time-window/batch1-meal";
 import { evaluateBatch2Skip } from "../supply-order/fresh-demand.service";
 import {
   loadFullBatch1MealIds,
@@ -101,11 +102,27 @@ function usesRequest(occurrence: RoundOccurrence, request: RoundRequest) {
   );
 }
 
+async function batch1DishesOf(
+  tx: Tx,
+  schoolId: string,
+  occurrences: readonly RoundOccurrence[],
+) {
+  const meals = await loadFullBatch1Meals(tx, schoolId);
+  return batch1MealDishIds(
+    occurrences.map((row) => ({
+      dishId: row.dishId,
+      mealType: mealCodeOf(row),
+    })),
+    meals,
+  );
+}
+
 function isDeclared(request: RoundRequest) {
   return (
     ["ACCEPTED", "IN_PROGRESS", "COMPLETED"].includes(request.status) &&
     request.deliveries.length === 1 &&
-    request.deliveries[0].preparationStage !== null
+    (request.deliveries[0].preparationStage !== null ||
+      request.deliveries[0].status === "RECEIVED")
   );
 }
 
@@ -204,16 +221,17 @@ export function nextPreparationStage(
     : null;
 }
 
-/** Kho duyệt hoặc hệ thống tự duyệt một món Đợt 2: duyệt phần gộp, mẻ mới và kế hoạch của món. */
+/** Kho duyệt hoặc hệ thống tự duyệt một món cần xác nhận bổ sung mẫu: duyệt phần gộp, mẻ mới và kế hoạch của món. */
 async function approveDishPlan(
   tx: Tx,
   roundId: string,
   dishId: string,
   actorId: string,
+  targetStatus: "ROUND1_APPROVED" | "ROUND2_APPROVED" = "ROUND2_APPROVED",
   planVersion?: string,
 ) {
   await repository.approveParts(tx, roundId, dishId, actorId);
-  await repository.approveBatches(tx, roundId, dishId, "ROUND2_APPROVED");
+  await repository.approveBatches(tx, roundId, dishId, targetStatus);
   await repository.updatePlan(tx, roundId, dishId, {
     status: "APPROVED",
     ...(planVersion !== undefined ? { planVersion, failureMessage: null } : {}),
@@ -235,7 +253,7 @@ async function refreshRoundStatus(tx: Tx, round: Round) {
   return status;
 }
 
-/** Chỉ Đợt 2 nấu riêng có giai đoạn chuẩn bị của chuyến (bước NCC xác nhận bổ sung lưu mẫu). */
+/** Đợt 2 nấu riêng và đơn Đợt 1 có món bữa Đợt 1 (nấu riêng) có giai đoạn chuẩn bị của chuyến. */
 async function refreshStages(
   tx: Tx,
   round: Round,
@@ -243,7 +261,12 @@ async function refreshStages(
   dishes: Map<string, RoundOccurrence[]>,
   events?: RoundEvents,
 ) {
-  if (round.batchNo === 2) {
+  const hasStagedBatch1 =
+    round.batchNo === 1 &&
+    requests.some((request) =>
+      request.deliveries.some((delivery) => delivery.preparationStage !== null),
+    );
+  if (round.batchNo === 2 || hasStagedBatch1) {
     const plans = await repository.plans(tx, round.id);
     const statusFor = new Map(plans.map((plan) => [plan.dishId, plan.status]));
     // Cùng định nghĩa "lấy thêm" với danh sách lô của NCC (top-up.ts): chỉ chuyến có lượng
@@ -253,7 +276,15 @@ async function refreshStages(
         (line) => line.IngredientLot.DeliveryItem.deliveryId,
       ),
     );
-    const roundStates = [...dishes.keys()].map((id) => statusFor.get(id));
+    const batch1Dishes = hasStagedBatch1
+      ? await batch1DishesOf(tx, round.schoolId, [...dishes.values()].flat())
+      : null;
+    const relevantDishes = batch1Dishes
+      ? [...dishes.values()].filter(([dish]) => batch1Dishes.has(dish.dishId))
+      : [...dishes.values()];
+    const roundStates = relevantDishes.map(([dish]) =>
+      statusFor.get(dish.dishId),
+    );
     for (const request of requests) {
       const delivery = request.deliveries[0];
       if (
@@ -262,7 +293,7 @@ async function refreshStages(
         delivery.preparationStage === "READY_TO_DISPATCH"
       )
         continue;
-      const states = [...dishes.values()]
+      const states = relevantDishes
         .filter(([dish]) => usesRequest(dish, request))
         .map(([dish]) => statusFor.get(dish.dishId));
       const next = nextPreparationStage(
@@ -324,7 +355,18 @@ async function planOne(
     return;
   }
   if (
-    phase === "ROUND2_SEPARATE" &&
+    phase === "ROUND1" &&
+    (await samples.cookingMode(tx, round.schoolId)) === "SEPARATE_BY_LOT"
+  ) {
+    const batch1Meals = await loadFullBatch1Meals(tx, round.schoolId);
+    const allInBatch1 = matching.every((occ) =>
+      batch1Meals.has(mealCodeOf(occ)),
+    );
+    if (allInBatch1 && (await samples.hasRoundDishBatch(tx, round.id, dishId)))
+      return;
+  }
+  if (
+    (phase === "ROUND2_SEPARATE" || phase === "ROUND1_BATCH1") &&
     waitingRequests(matching[0], requests).length
   ) {
     if (requested)
@@ -336,6 +378,8 @@ async function planOne(
     if (phase === "ROUND2_SEPARATE") {
       const round1 = await repository.findByKey(tx, { ...round, batchNo: 1 });
       await samples.resetRound2Dish(tx, round.id, round1?.id ?? null, dishId);
+    } else if (phase === "ROUND1_BATCH1") {
+      await samples.resetRound1Dish(tx, round.id, dishId);
     }
     const planVersion = await planRoundDish(
       tx,
@@ -344,8 +388,8 @@ async function planOne(
       actorId,
       phase,
     );
-    if (phase !== "ROUND2_SEPARATE") {
-      // Đợt 1 và Đợt 2 nấu chung tự động, kho không duyệt (V12, V14).
+    if (phase !== "ROUND2_SEPARATE" && phase !== "ROUND1_BATCH1") {
+      // Đợt 1 phần thường và Đợt 2 nấu chung tự động, kho không duyệt (V12, V14).
       await repository.updatePlan(tx, round.id, dishId, {
         status: "APPROVED",
         planVersion,
@@ -354,7 +398,7 @@ async function planOne(
         approvedByUserId: actorId,
       });
     } else if ((await repository.topUpLines(tx, round, dishId)).length) {
-      // Đợt 2 nấu riêng: chỉ món NCC phải giao thêm để lưu mẫu mới chờ kho duyệt.
+      // Món cần NCC giao thêm để lưu mẫu mới chờ kho duyệt.
       await repository.updatePlan(tx, round.id, dishId, {
         status: "PENDING_WAREHOUSE",
         planVersion,
@@ -363,7 +407,14 @@ async function planOne(
       events?.pendingDishes.push({ roundId: round.id, dishId, planVersion });
     } else {
       // Không cần bổ sung lưu mẫu: hệ thống tự duyệt như Đợt 1 (BUG-2 mục 3.Q).
-      await approveDishPlan(tx, round.id, dishId, actorId, planVersion);
+      await approveDishPlan(
+        tx,
+        round.id,
+        dishId,
+        actorId,
+        phase === "ROUND1_BATCH1" ? "ROUND1_APPROVED" : "ROUND2_APPROVED",
+        planVersion,
+      );
     }
   } catch (error) {
     await repository.rollbackDish(tx);
@@ -413,13 +464,25 @@ async function reconcile(
       (await repository.findByKey(tx, key)) ??
       (await repository.create(tx, key));
     if (round.status === "CLOSED" || round.status === "NOT_NEEDED") return null;
-    const dishes = groupOccurrences(await repository.occurrences(tx, key));
-    const ids = [...dishes.keys()];
-    await repository.ensurePlans(tx, round.id, ids);
+    const allOccurrences = await repository.occurrences(tx, key);
+    const dishes = groupOccurrences(allOccurrences);
+    const allIds = [...dishes.keys()];
+    await repository.ensurePlans(tx, round.id, allIds);
+    const phase = forced ?? (await phaseFor(tx, round));
+    let ids = allIds;
+    if (phase === "ROUND1_BATCH1") {
+      const batch1Dishes = await batch1DishesOf(
+        tx,
+        key.schoolId,
+        allOccurrences,
+      );
+      ids = allIds.filter((id) => batch1Dishes.has(id));
+    }
+    if (!ids.length) return null;
     return {
       roundId: round.id,
       ids,
-      phase: forced ?? (await phaseFor(tx, round)),
+      phase,
     };
   }, transactionOptions);
   if (!queue) return;
@@ -436,7 +499,15 @@ async function reconcile(
     await database.$transaction(async (tx) => {
       await repository.lock(tx, key);
       const round = await repository.findById(tx, key.schoolId, queue.roundId);
-      if (round) await afterRound1Planned(tx, round, queue.phase);
+      if (!round) return;
+      if (queue.phase === "ROUND1_BATCH1")
+        await supplyRoundService.confirmFullMeals(
+          tx,
+          key.schoolId,
+          key.deliveryDate,
+          new Date(),
+        );
+      else await afterRound1Planned(tx, round, queue.phase);
     }, transactionOptions);
 }
 
@@ -746,8 +817,17 @@ async function view(tx: Tx, key: RoundKey): Promise<SupplyRoundResponseDTO> {
   };
   const cookingMode = await samples.cookingMode(tx, key.schoolId);
   const separateRound2 = key.batchNo === 2 && cookingMode === "SEPARATE_BY_LOT";
+  const batch1Dishes =
+    key.batchNo === 1 && cookingMode === "SEPARATE_BY_LOT"
+      ? await batch1DishesOf(tx, key.schoolId, occurrences)
+      : new Set<string>();
+  const separateBatch1 =
+    key.batchNo === 1 &&
+    cookingMode === "SEPARATE_BY_LOT" &&
+    batch1Dishes.size > 0;
+  const separateMode = separateRound2 || separateBatch1;
   const topUpDishes =
-    round && separateRound2
+    round && separateMode
       ? new Set(
           (await repository.topUpLines(tx, round)).map((line) => line.dishId),
         )
@@ -787,38 +867,44 @@ async function view(tx: Tx, key: RoundKey): Promise<SupplyRoundResponseDTO> {
   const dishStatus = (id: string) =>
     first.get(id)?.status ?? "WAITING_SUPPLIERS";
   const dishIds = [...matching.keys()];
+  const checkedTopUpIds = separateRound2 ? dishIds : [...batch1Dishes];
   return {
     id: round?.id ?? null,
     date: key.deliveryDate.toISOString().slice(0, 10),
     batchNo: key.batchNo,
     status: round?.status ?? null,
     actionable: isRoundActionable(key.deliveryDate),
-    sampleTopUp: !separateRound2
+    sampleTopUp: !separateMode
       ? null
       : topUpDishes?.size
         ? "REQUIRED"
-        : dishIds.length && dishIds.every((id) => dishStatus(id) === "APPROVED")
+        : checkedTopUpIds.length &&
+            checkedTopUpIds.every((id) => dishStatus(id) === "APPROVED")
           ? "NOT_REQUIRED"
           : "PENDING",
-    dishes: [...matching].map(([id, [dish]]) => ({
-      id,
-      name: dish.Dish.name,
-      topUpRequired: separateRound2 ? Boolean(topUpDishes?.has(id)) : null,
-      status: dishStatus(id),
-      planVersion: first.get(id)?.planVersion ?? null,
-      failureMessage: first.get(id)?.failureMessage ?? null,
-      // Chỉ món còn chờ mới có giai đoạn chờ và danh sách NCC đang chờ.
-      ...(dishStatus(id) === "WAITING_SUPPLIERS"
-        ? dishWaiting(
-            requests
-              .filter((request) => usesRequest(dish, request))
-              .map((request) => ({
-                supplierName: request.Supplier.name,
-                stage: requestWaitingStage(request, separateRound2),
-              })),
-          )
-        : { waitingStage: null, waitingSuppliers: [] }),
-    })),
+    dishes: [...matching].map(([id, [dish]]) => {
+      const earlyDish =
+        separateRound2 || (separateBatch1 && batch1Dishes.has(id));
+      return {
+        id,
+        name: dish.Dish.name,
+        topUpRequired: earlyDish ? Boolean(topUpDishes?.has(id)) : null,
+        status: dishStatus(id),
+        planVersion: first.get(id)?.planVersion ?? null,
+        failureMessage: first.get(id)?.failureMessage ?? null,
+        // Chỉ món còn chờ mới có giai đoạn chờ và danh sách NCC đang chờ.
+        ...(dishStatus(id) === "WAITING_SUPPLIERS"
+          ? dishWaiting(
+              requests
+                .filter((request) => usesRequest(dish, request))
+                .map((request) => ({
+                  supplierName: request.Supplier.name,
+                  stage: requestWaitingStage(request, earlyDish),
+                })),
+            )
+          : { waitingStage: null, waitingSuppliers: [] }),
+      };
+    }),
     deliveries: requests.flatMap((request) =>
       request.deliveries.map(({ id, preparationStage }) => ({
         id,
@@ -890,12 +976,13 @@ async function roundExtras(
 }
 
 export const supplyRoundService = {
-  /** Bước 3 của NCC (Đợt 2 nấu riêng): trạng thái theo nguyên liệu của chuyến (V22, V24, V31). */
+  /** Bước 3 của NCC (Đợt 2 nấu riêng hoặc Đợt 1 có món bữa Đợt 1): trạng thái theo nguyên liệu của chuyến. */
   async deliveryTopUpStatus(db: Tx, deliveryId: string) {
     const delivery = await db.delivery.findUnique({
       where: { id: deliveryId },
       select: {
         schoolId: true,
+        preparationStage: true,
         deliveryItems: {
           select: {
             ingredientEntryId: true,
@@ -904,23 +991,45 @@ export const supplyRoundService = {
           },
         },
         SupplyRequest: {
-          select: { id: true, batchNo: true, requestedDeliveryDate: true },
+          select: {
+            id: true,
+            orderType: true,
+            batchNo: true,
+            requestedDeliveryDate: true,
+          },
         },
       },
     });
     const request = delivery?.SupplyRequest;
-    if (!delivery || !request?.requestedDeliveryDate || request.batchNo !== 2)
+    if (
+      !delivery ||
+      !request?.requestedDeliveryDate ||
+      (request.batchNo !== 1 && request.batchNo !== 2)
+    )
       return [];
+    if (request.batchNo === 1) {
+      if (
+        request.orderType !== "DIRECT_USE" ||
+        !delivery.preparationStage ||
+        (await samples.cookingMode(db, delivery.schoolId)) !== "SEPARATE_BY_LOT"
+      )
+        return [];
+    }
     const key = {
       schoolId: delivery.schoolId,
       deliveryDate: request.requestedDeliveryDate,
-      batchNo: 2,
+      batchNo: request.batchNo,
     };
     const round = await repository.findByKey(db, key);
     const plans = round ? await repository.plans(db, round.id) : [];
     const statusFor = new Map(plans.map((plan) => [plan.dishId, plan]));
     const requests = await repository.requests(db, key);
-    const occurrences = groupOccurrences(await repository.occurrences(db, key));
+    const rawOccurrences = await repository.occurrences(db, key);
+    const occurrences = groupOccurrences(rawOccurrences);
+    const batch1Dishes =
+      request.batchNo === 1
+        ? await batch1DishesOf(db, delivery.schoolId, rawOccurrences)
+        : null;
     const entries = new Map<string, string>();
     for (const item of delivery.deliveryItems)
       if (item.ingredientEntryId && !entries.has(item.ingredientEntryId))
@@ -929,10 +1038,12 @@ export const supplyRoundService = {
           item.ingredientNameSnapshot ?? item.Ingredient.name,
         );
     return [...entries].map(([ingredientEntryId, ingredientName]) => {
-      const dishes = [...occurrences.values()].filter(([dish]) =>
-        dish.Dish.dishIngredientEntries.some(
-          (line) => line.ingredientEntryId === ingredientEntryId,
-        ),
+      const dishes = [...occurrences.values()].filter(
+        ([dish]) =>
+          (!batch1Dishes || batch1Dishes.has(dish.dishId)) &&
+          dish.Dish.dishIngredientEntries.some(
+            (line) => line.ingredientEntryId === ingredientEntryId,
+          ),
       );
       const waitingFor = new Set<string>();
       let ready = true;
@@ -1035,12 +1146,6 @@ export const supplyRoundService = {
         );
       await repository.lock(tx, first);
       await repository.lock(tx, second);
-      await supplyRoundService.confirmFullMeals(
-        tx,
-        schoolId,
-        deliveryDate,
-        now,
-      );
       await supplyRoundService.finalizeReceivedDay(
         tx,
         schoolId,
@@ -1078,8 +1183,12 @@ export const supplyRoundService = {
     await samples.releaseRoundLeftovers(tx, round1.id, at);
   },
   /**
-   * Bữa giữa Đợt 1 và Đợt 2 (specs/batch1-mid-meal): khi mọi đơn Đợt 1 đã nhận và mẻ Đợt 1 của bữa
-   * đã duyệt hết, mẻ của bữa đó chuyển chính thức ngay, không chờ Đợt 2. Người gọi giữ khóa hai đợt.
+   * Mẻ Đợt 1 của bữa giữa Đợt 1 và Đợt 2 ("bữa sáng") chuyển chính thức ngay, không chờ Đợt 2.
+   * Một bữa chỉ chốt khi mọi mẻ còn mở của bữa đã duyệt Đợt 1.
+   * - Nấu chung (specs/batch1-mid-meal): Đợt 1 sẵn sàng và mọi đơn Đợt 1 trong ngày đã nhận.
+   * - Nấu riêng (specs/batch1-meal-sample-topup): chốt sớm khi mọi lô của các mẻ bữa đó đã nhận,
+   *   không chờ đơn Đợt 1 của các bữa khác.
+   * Đợt 2 không lập bữa sáng nên mẻ bữa sáng không có phần Đợt 2 cần gộp.
    */
   async confirmFullMeals(
     tx: Tx,
@@ -1089,10 +1198,17 @@ export const supplyRoundService = {
   ) {
     const firstKey = { schoolId, deliveryDate, batchNo: 1 };
     const first = await repository.findByKey(tx, firstKey);
-    if (!first || !["READY", "CLOSED"].includes(first.status)) return;
-    if (!allReceived(await repository.requests(tx, firstKey))) return;
+    if (!first) return;
     const mealIds = await loadFullBatch1MealIds(tx, schoolId);
     if (!mealIds.length) return;
+    const dayReceived =
+      ["READY", "CLOSED"].includes(first.status) &&
+      allReceived(await repository.requests(tx, firstKey));
+    if (
+      !dayReceived &&
+      (await samples.cookingMode(tx, schoolId)) !== "SEPARATE_BY_LOT"
+    )
+      return;
     const byMeal = new Map<
       string,
       Awaited<ReturnType<typeof repository.fullMealBatches>>
@@ -1105,13 +1221,34 @@ export const supplyRoundService = {
       const key = `${batch.menuDayId}|${mealCodeOf(batch)}`;
       byMeal.set(key, [...(byMeal.get(key) ?? []), batch]);
     }
-    const ready = [...byMeal.values()].flatMap((batches) => {
-      const open = batches.filter(({ status }) => status !== "CONFIRMED");
-      return open.length &&
-        open.every(({ status }) => status === "ROUND1_APPROVED")
-        ? open
-        : [];
-    });
+    const groups = [...byMeal.values()]
+      .map((batches) => batches.filter(({ status }) => status !== "CONFIRMED"))
+      .filter(
+        (open) =>
+          open.length &&
+          open.every(({ status }) => status === "ROUND1_APPROVED"),
+      );
+    let ready = groups.flat();
+    if (!dayReceived) {
+      const received = await samples.receivedBatchLotIds(
+        tx,
+        schoolId,
+        ready.flatMap((batch) =>
+          batch.cookingBatchLots.map((lot) => lot.ingredientLotId),
+        ),
+      );
+      ready = groups
+        .filter((open) =>
+          open.every(
+            (batch) =>
+              batch.cookingBatchLots.length > 0 &&
+              batch.cookingBatchLots.every((lot) =>
+                received.has(lot.ingredientLotId),
+              ),
+          ),
+        )
+        .flat();
+    }
     if (!ready.length) return;
     for (const batch of ready) {
       await checkReservedStock(tx, batch, schoolId);
@@ -1134,6 +1271,8 @@ export const supplyRoundService = {
     at: Date,
     actorId?: string,
   ) {
+    // Mẻ bữa sáng chốt trước, không chờ Đợt 2 (specs/batch1-mid-meal, specs/batch1-meal-sample-topup).
+    await supplyRoundService.confirmFullMeals(tx, schoolId, deliveryDate, at);
     const firstKey = { schoolId, deliveryDate, batchNo: 1 };
     const secondKey = { ...firstKey, batchNo: 2 };
     const first = await repository.findByKey(tx, firstKey);
@@ -1250,16 +1389,25 @@ export const supplyRoundService = {
       !declared?.createdByUserId ||
       !request?.requestedDeliveryDate ||
       request.orderType !== "DIRECT_USE" ||
-      request.batchNo !== 2
+      (request.batchNo !== 1 && request.batchNo !== 2)
     )
       return;
+    if (request.batchNo === 1) {
+      const mode = await samples.cookingMode(database, request.schoolId);
+      if (mode !== "SEPARATE_BY_LOT") return;
+    }
     const key = {
       schoolId: request.schoolId,
       deliveryDate: request.requestedDeliveryDate,
-      batchNo: 2,
+      batchNo: request.batchNo,
     };
     const events = newRoundEvents();
-    await reconcile(key, declared.createdByUserId, "ROUND2_SEPARATE", events);
+    await reconcile(
+      key,
+      declared.createdByUserId,
+      request.batchNo === 1 ? "ROUND1_BATCH1" : "ROUND2_SEPARATE",
+      events,
+    );
     await notifyRoundEvents(key, events);
   },
   async onDeliveryRejected(
@@ -1286,7 +1434,8 @@ export const supplyRoundService = {
     const database = await getPrisma();
     const due = await database.$transaction(async (tx) => {
       const round1 = await repository.findByKey(tx, first);
-      if (round1 && round1.status !== "COLLECTING") return false;
+      if (round1 && (round1.status === "READY" || round1.status === "CLOSED"))
+        return false;
       return allReceived(await repository.requests(tx, first));
     }, transactionOptions);
     if (!due) return;
@@ -1329,7 +1478,28 @@ export const supplyRoundService = {
       deliveryDate: query.date,
       batchNo: query.batchNo,
     };
-    if (isRoundActionable(key.deliveryDate) && key.batchNo === 2) {
+    if (isRoundActionable(key.deliveryDate) && key.batchNo === 1) {
+      const database = await getPrisma();
+      const state = await database.$transaction(
+        async (tx) => ({
+          mode: await samples.cookingMode(tx, schoolId),
+          requests: await repository.requests(tx, key),
+        }),
+        transactionOptions,
+      );
+      if (
+        state.mode === "SEPARATE_BY_LOT" &&
+        state.requests.some((request) =>
+          request.deliveries.some(
+            (delivery) => delivery.preparationStage !== null,
+          ),
+        )
+      ) {
+        const events = newRoundEvents();
+        await reconcile(key, principal.id, "ROUND1_BATCH1", events);
+        await notifyRoundEvents(key, events);
+      }
+    } else if (isRoundActionable(key.deliveryDate) && key.batchNo === 2) {
       const database = await getPrisma();
       const state = await database.$transaction(
         async (tx) => ({
@@ -1381,7 +1551,19 @@ export const supplyRoundService = {
           throw new HttpError(409, "Đợt giao không còn lập được mẻ");
         if (!isRoundActionable(current.deliveryDate))
           throw new HttpError(409, NOT_ACTIONABLE_MESSAGE);
-        const phase = await phaseFor(tx, current);
+        let phase = await phaseFor(tx, current);
+        if (
+          current.batchNo === 1 &&
+          phase === "ROUND1" &&
+          (await samples.cookingMode(tx, schoolId)) === "SEPARATE_BY_LOT"
+        ) {
+          const batch1Dishes = await batch1DishesOf(
+            tx,
+            schoolId,
+            await repository.occurrences(tx, current),
+          );
+          if (batch1Dishes.has(params.dishId)) phase = "ROUND1_BATCH1";
+        }
         if (
           phase === "ROUND1" &&
           !allReceived(await repository.requests(tx, current))
@@ -1399,7 +1581,16 @@ export const supplyRoundService = {
           phase,
           events,
         );
-        if (current.batchNo === 1) await afterRound1Planned(tx, current, phase);
+        if (current.batchNo === 1) {
+          if (phase === "ROUND1_BATCH1")
+            await supplyRoundService.confirmFullMeals(
+              tx,
+              schoolId,
+              current.deliveryDate,
+              new Date(),
+            );
+          else await afterRound1Planned(tx, current, phase);
+        }
         mailKey = current;
         return view(tx, current);
       },
@@ -1425,10 +1616,10 @@ export const supplyRoundService = {
         if (!round) throw new HttpError(404, "Không tìm thấy đợt giao");
         await repository.lock(tx, round);
         const current = await repository.findById(tx, schoolId, params.id);
-        // Chỉ Đợt 2 có món chờ kho duyệt; Đợt 1 được hệ thống duyệt luôn khi lập mẻ (V12).
+        // Đợt 2 nấu riêng và Đợt 1 nấu riêng có món bữa Đợt 1 đều có món chờ kho duyệt bổ sung lưu mẫu.
         if (
           !current ||
-          current.batchNo !== 2 ||
+          ![1, 2].includes(current.batchNo) ||
           current.status === "CLOSED" ||
           current.status === "NOT_NEEDED"
         )
@@ -1445,7 +1636,13 @@ export const supplyRoundService = {
           plan.planVersion !== input.planVersion
         )
           throw new HttpError(409, "Kế hoạch đã thay đổi");
-        await approveDishPlan(tx, current.id, params.dishId, actor.id);
+        await approveDishPlan(
+          tx,
+          current.id,
+          params.dishId,
+          actor.id,
+          current.batchNo === 1 ? "ROUND1_APPROVED" : "ROUND2_APPROVED",
+        );
         await refreshStages(
           tx,
           current,
@@ -1453,6 +1650,13 @@ export const supplyRoundService = {
           groupOccurrences(await repository.occurrences(tx, current)),
           events,
         );
+        if (current.batchNo === 1)
+          await supplyRoundService.confirmFullMeals(
+            tx,
+            schoolId,
+            current.deliveryDate,
+            new Date(),
+          );
         mailKey = current;
         return view(tx, current);
       },
