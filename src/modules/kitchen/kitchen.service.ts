@@ -1356,12 +1356,13 @@ export async function readSchoolContext(
       name: grade.name,
     })),
     meals: school.schoolMeals.map((meal) => ({
+      id: meal.id,
       code: meal.code,
       name: meal.name,
       sortOrder: meal.sortOrder,
+      isRequired: meal.isRequired,
       servingStart: formatMealTime(meal.servingStart),
       servingEnd: formatMealTime(meal.servingEnd),
-      cookCutoff: formatMealTime(meal.cookCutoff),
     })),
     academicYears: school.academicYears.map((year) => {
       if (!Array.isArray(year.holidays))

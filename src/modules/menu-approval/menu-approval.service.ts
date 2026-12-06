@@ -9,6 +9,7 @@ import {
   getSchoolMonday,
 } from "../../utils/date-time";
 import { assertCompleteMenuWeek } from "../../utils/menu-week";
+import { assertNoUnselectedMealDishes } from "../../utils/menu-meals";
 import { mealCodeOf, orderedMealCodes } from "../../utils/school-meal-code";
 import type {
   MenuApprovalDecisionRequestDTO,
@@ -132,6 +133,7 @@ function mapDetail(
 
   return {
     id: menu.id,
+    optionalMealIds: menu.optionalMeals.map((meal) => meal.schoolMealId),
     title: menu.title,
     isSchoolWide: menu.isSchoolWide,
     grades: (menu.grades ?? []).map((grade) => ({
@@ -329,6 +331,27 @@ export function createMenuApprovalService(
               );
             }
             if (input.decision === "APPROVED") {
+              const optionalMealIds = menu.optionalMeals.map(
+                (meal) => meal.schoolMealId,
+              );
+              assertNoUnselectedMealDishes(
+                menu.menuDays.map((day) => ({
+                  meals: [
+                    ...day.menuDayDishes.map((dish) => ({
+                      mealType: mealCodeOf(dish),
+                      dishes: [dish],
+                      seasonings: [],
+                    })),
+                    ...day.mealSeasonings.map((line) => ({
+                      mealType: mealCodeOf(line),
+                      dishes: [],
+                      seasonings: [line],
+                    })),
+                  ],
+                })),
+                menu.School.schoolMeals,
+                optionalMealIds,
+              );
               assertCompleteMenuWeek(
                 {
                   ...menu,
@@ -341,6 +364,7 @@ export function createMenuApprovalService(
                 },
                 await repository.academicYears(tx, schoolId),
                 menu.School.schoolMeals,
+                optionalMealIds,
               );
               assertReady(menu);
             }

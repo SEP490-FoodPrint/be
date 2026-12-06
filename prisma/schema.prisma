@@ -2026,6 +2026,7 @@ model UserPermissionDenial {
 }
 
 model WeeklyMenu {
+  optionalMeals     WeeklyMenuOptionalMeal[]
   isSchoolWide      Boolean            @default(true) @map("is_school_wide")
   grades            WeeklyMenuGrade[]
   id                String             @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
@@ -2831,6 +2832,21 @@ model WeeklyMenuGrade {
   @@schema("foodprint")
 }
 
+model WeeklyMenuOptionalMeal {
+  weeklyMenuId  String     @map("weekly_menu_id") @db.Uuid
+  schoolMealId  String     @map("school_meal_id") @db.Uuid
+  schoolId      String     @map("school_id") @db.Uuid
+  weekStartDate DateTime   @map("week_start_date") @db.Date
+  createdAt     DateTime   @default(now()) @map("created_at") @db.Timestamptz(6)
+  weeklyMenu    WeeklyMenu @relation(fields: [weeklyMenuId, schoolId, weekStartDate], references: [id, schoolId, weekStartDate], onDelete: Cascade, onUpdate: NoAction, map: "fk_weekly_menu_optional_meals_menu")
+  schoolMeal    SchoolMeal @relation(fields: [schoolMealId, schoolId], references: [id, schoolId], onDelete: Restrict, onUpdate: NoAction, map: "fk_weekly_menu_optional_meals_meal")
+
+  @@id([weeklyMenuId, schoolMealId])
+  @@index([schoolMealId], map: "idx_weekly_menu_optional_meals_school_meal")
+  @@map("weekly_menu_optional_meals")
+  @@schema("foodprint")
+}
+
 model DishGradeRecipe {
   dishId          String      @map("dish_id") @db.Uuid
   gradeId         String      @map("grade_id") @db.Uuid
@@ -3298,10 +3314,9 @@ model SchoolMeal {
   /// Giờ Việt Nam; NULL khi trường chưa cấu hình (không tự đặt giờ).
   servingStart              DateTime?                  @map("serving_start") @db.Time(6)
   servingEnd                DateTime?                  @map("serving_end") @db.Time(6)
-  /// Hạn nấu xong; không muộn hơn giờ bắt đầu phát.
-  cookCutoff                DateTime?                  @map("cook_cutoff") @db.Time(6)
   sortOrder                 Int                        @map("sort_order") @db.SmallInt
   isActive                  Boolean                    @default(true) @map("is_active")
+  isRequired                Boolean                    @default(true) @map("is_required")
   createdAt                 DateTime                   @default(now()) @map("created_at") @db.Timestamptz(6)
   updatedAt                 DateTime                   @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
   deletedAt                 DateTime?                  @map("deleted_at") @db.Timestamptz(6)
@@ -3316,6 +3331,7 @@ model SchoolMeal {
   menuMealSeasoningLots     MenuMealSeasoningLot[]
   mealAllocationDrafts      MealAllocationDraft[]
   menuDayDishs              MenuDayDish[]
+  weeklyMenuOptionalMeals   WeeklyMenuOptionalMeal[]
   menuMealPortionGroups     MenuMealPortionGroup[]
   menuMealPortionGroupDishs MenuMealPortionGroupDish[]
   supplyRoundLeftovers      SupplyRoundLeftover[]

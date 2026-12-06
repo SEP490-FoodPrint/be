@@ -43,6 +43,8 @@ const authenticate: RequestHandler = (req, _res, next) => {
   next();
 };
 
+const breakfastId = "00000000-0000-4000-8000-000000000103";
+
 function academicCalendarDatabase(configured = true) {
   const calls: Record<string, unknown>[] = [];
   const row = {
@@ -60,10 +62,31 @@ function academicCalendarDatabase(configured = true) {
     db: {
       schoolMeal: {
         findMany: () =>
-          Promise.resolve([
-            { code: "LUNCH", sortOrder: 1 },
-            { code: "AFTERNOON", sortOrder: 2 },
-          ]),
+          Promise.resolve(
+            [
+              {
+                id: "00000000-0000-4000-8000-000000000101",
+                code: "LUNCH",
+                name: "Bữa trưa",
+                sortOrder: 1,
+                isRequired: true,
+              },
+              {
+                id: "00000000-0000-4000-8000-000000000102",
+                code: "AFTERNOON",
+                name: "Bữa xế",
+                sortOrder: 2,
+                isRequired: true,
+              },
+              {
+                id: breakfastId,
+                code: "MEAL_3",
+                name: "Bữa sáng",
+                sortOrder: 0,
+                isRequired: false,
+              },
+            ].map((meal) => ({ ...meal, isActive: true, deletedAt: null })),
+          ),
       },
       schoolAcademicYear: {
         findMany: (args: Record<string, unknown>) => {
@@ -86,6 +109,7 @@ void test("week schedule keeps grade menus separate and selects only an exact gr
     status: "APPROVED",
     isSchoolWide: false,
     grades: [{ gradeId: testAdmin.id, grade: { name: "Khối 1" } }],
+    optionalMeals: [],
     menuDays: [
       {
         id: "day-one",
@@ -103,6 +127,7 @@ void test("week schedule keeps grade menus separate and selects only an exact gr
     id: testAdmin.id,
     title: "Khối lớn",
     grades: [{ gradeId: testStaff.id, grade: { name: "Khối 5" } }],
+    optionalMeals: [{ schoolMealId: breakfastId }],
     menuDays: [{ ...first.menuDays[0], id: "day-two" }],
   };
   db.weeklyMenu.findMany = (() => Promise.resolve([first, second])) as never;
@@ -112,11 +137,17 @@ void test("week schedule keeps grade menus separate and selects only an exact gr
   const unselected = await service.getWeekSchedule("2026-11-09", principal);
   assert.equal(unselected.weeklyMenuId, null);
   assert.equal(unselected.availableMenus.length, 2);
+  assert.deepEqual(unselected.optionalMealIds, []);
+  assert.deepEqual(
+    unselected.availableMenus.map((menu) => menu.optionalMealIds),
+    [[], [breakfastId]],
+  );
   assert(unselected.days.every((day) => !day.hasMenu));
   const selected = await service.getWeekSchedule("2026-11-09", principal, {
     menuId: second.id,
   });
   assert.equal(selected.days[0].menuDayId, "day-two");
+  assert.deepEqual(selected.optionalMealIds, [breakfastId]);
   assert.equal(selected.targetScope, "Khối 5");
   assert.equal(selected.completedDays, 0);
   assert.equal(selected.days[0].isComplete, false);
@@ -146,6 +177,7 @@ void test("weekly choices hide unassigned records while preserving real school-w
     status: "DRAFT",
     isSchoolWide: false,
     grades: [],
+    optionalMeals: [],
     menuDays: [],
   };
   db.weeklyMenu.findMany = ((args: { where: { AND: unknown[] } }) => {
@@ -281,12 +313,13 @@ void test("nutrition context reads current school meal times with menu.view and 
           cookingMode: "COMBINE_LOTS",
           schoolMeals: [
             {
+              id: breakfastId,
               code: "MEAL_3",
               name: "Bữa sáng",
               sortOrder: 1,
+              isRequired: false,
               servingStart: new Date("1970-01-01T07:15:00Z"),
               servingEnd: new Date("1970-01-01T08:00:00Z"),
-              cookCutoff: null,
             },
           ],
           academicYears: [],
@@ -329,12 +362,13 @@ void test("nutrition context reads current school meal times with menu.view and 
   assert.deepEqual(result.meals, kitchen.meals);
   assert.deepEqual(kitchen.meals, [
     {
+      id: breakfastId,
       code: "MEAL_3",
       name: "Bữa sáng",
       sortOrder: 1,
+      isRequired: false,
       servingStart: "07:15",
       servingEnd: "08:00",
-      cookCutoff: null,
     },
   ]);
 });

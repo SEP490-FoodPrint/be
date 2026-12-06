@@ -26,6 +26,7 @@ export interface MenuAcademicCalendarDTO {
 
 export interface MenuWeekScheduleDTO {
   isSchoolWide: boolean;
+  optionalMealIds: string[];
   availableMenus: {
     id: string;
     title: string | null;
@@ -33,6 +34,7 @@ export interface MenuWeekScheduleDTO {
     isSchoolWide: boolean;
     gradeIds: string[];
     gradeNames: string[];
+    optionalMealIds: string[];
   }[];
   gradeIds: string[];
   targetScope: string;
@@ -73,6 +75,7 @@ export interface MenuWeekScheduleDTO {
 }
 
 export interface MenuSummaryDTO {
+  optionalMealIds: string[];
   gradeIds: string[];
   gradeNames: string[];
   isSchoolWide: boolean;
@@ -128,6 +131,7 @@ export interface MenuGradeBatchResponseDTO {
     gradeIds: string[];
     gradeNames: string[];
     status: WeeklyMenuStatus;
+    optionalMealIds: string[];
   }[];
   submitted: boolean;
   hasUnresolvedAllergies: boolean;

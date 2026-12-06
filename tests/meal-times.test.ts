@@ -19,12 +19,13 @@ const board: AuthPrincipal = {
 
 void test("TC8-2 | kitchen context exposes both seeded meals with unset times", async () => {
   const meals = ["LUNCH", "AFTERNOON"].map((code, index) => ({
+    id: `10000000-0000-4000-8000-00000000000${index + 3}`,
     code,
     name: index === 0 ? "Bữa trưa" : "Bữa xế",
     sortOrder: index + 1,
+    isRequired: true,
     servingStart: null,
     servingEnd: null,
-    cookCutoff: null,
   }));
   const db = {
     school: {
