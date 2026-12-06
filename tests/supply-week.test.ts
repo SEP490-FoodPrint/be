@@ -585,7 +585,8 @@ void test("tạo tuần: BGH chưa cấu hình mốc Nhận đơn hàng đợt 1
   store.state.receiptTime = null;
   await assert.rejects(service(store).create(staff, createBody), {
     statusCode: 409,
-    message: /chưa cấu hình mốc "Nhận đơn hàng đợt 1"/,
+    message:
+      'Ban Giám hiệu chưa cấu hình mốc "Nhận đơn hàng đợt 1" ở màn Lịch nhắc việc. Nhờ Ban Giám hiệu cấu hình rồi tạo yêu cầu tuần.',
   });
   assert.equal(store.state.requests.length, 0);
 });

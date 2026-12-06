@@ -269,7 +269,7 @@ export const supplyWeekRepository = {
     });
   },
 
-  /** Mốc "Nhận đơn hàng đợt 1" của trường (BGH cấu hình ở Khung giờ vận hành); null nếu chưa cấu hình. */
+  /** Mốc "Nhận đơn hàng đợt 1" của trường (BGH cấu hình ở Lịch nhắc việc); null nếu chưa cấu hình. */
   async deliveryReceiptTime(tx: Tx, schoolId: string) {
     const row = await tx.schoolProcessWindow.findUnique({
       where: {

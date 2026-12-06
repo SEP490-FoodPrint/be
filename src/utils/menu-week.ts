@@ -2,7 +2,11 @@ import { shortList } from "./short-list";
 import type { Prisma } from "../generated/prisma/client";
 import { getSchoolWeekSchedule } from "./date-time";
 import { HttpError } from "./http-error";
-import { applicableMeals, type MenuSchoolMeal } from "./menu-meals";
+import {
+  applicableMeals,
+  MenuMealSelectionError,
+  type MenuSchoolMeal,
+} from "./menu-meals";
 
 export interface MenuCalendarYear {
   startDate: Date;
@@ -196,6 +200,9 @@ export function assertCompleteMenuWeek(
   optionalMealIds: readonly string[],
 ): void {
   const required = applicableMeals(schoolMeals, optionalMealIds);
+  if (!required.length) {
+    throw new MenuMealSelectionError("Thực đơn cần chọn ít nhất một bữa.");
+  }
   const week = getSchoolWeekSchedule(menu.weekStartDate);
   const holidays = new Set(
     years.flatMap((year) =>

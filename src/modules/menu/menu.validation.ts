@@ -287,9 +287,10 @@ export const menuWriteSchema = z
     weekStartDate: calendarDateSchema,
     optionalMealIds: z
       .array(requestUuidSchema)
-      .max(32767, { error: "Số bữa tùy chọn không hợp lệ" })
+      .min(1, { error: "Thực đơn cần chọn ít nhất một bữa." })
+      .max(32767, { error: "Số bữa không hợp lệ" })
       .refine((ids) => new Set(ids).size === ids.length, {
-        error: "Bữa tùy chọn bị trùng",
+        error: "Bữa bị trùng",
       })
       .optional(),
     gradeIds: z

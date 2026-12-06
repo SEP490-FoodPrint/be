@@ -422,7 +422,6 @@ const lunch = {
   servingEnd: time("12:00"),
   sortOrder: 1,
   isActive: true,
-  isRequired: true,
   menuDayDishs: [{ schoolMealId: "lunch-id" }],
 };
 const afternoon = {
@@ -480,10 +479,11 @@ function fakeDatabase(
         select,
       }: {
         where: { schoolId: string; isActive: boolean; deletedAt: null };
-        select: { isRequired: boolean };
+        select: { isActive: boolean; servingStart: boolean };
       }) => {
         assert.deepEqual(where, { schoolId, isActive: true, deletedAt: null });
-        assert.equal(select.isRequired, true);
+        assert.equal(select.isActive, true);
+        assert.equal(select.servingStart, true);
         return Promise.resolve(
           meals.filter((meal) => meal.isActive && !meal.deletedAt),
         );
@@ -954,7 +954,7 @@ const json = (method: string, body: unknown): RequestInit => ({
   body: JSON.stringify(body),
 });
 
-void test("D3: PUT requires a required meal at or after the new DR2 cutoff", async (context) => {
+void test("D3: PUT requires any active meal at or after the new DR2 cutoff", async (context) => {
   const late = {
     ...lunch,
     id: "late-id",
@@ -962,7 +962,7 @@ void test("D3: PUT requires a required meal at or after the new DR2 cutoff", asy
     name: "Bữa muộn",
     servingStart: time("12:00"),
     servingEnd: time("13:00"),
-    isRequired: false,
+    isActive: false,
   };
   const { db, meals } = fakeDatabase({ [board.id]: board }, [lunch, late]);
   const writes: string[] = [];
@@ -1005,12 +1005,12 @@ void test("D3: PUT requires a required meal at or after the new DR2 cutoff", asy
     {
       field: "windows.5.time",
       message:
-        "Cần ít nhất một bữa bắt buộc đang hoạt động có giờ bắt đầu từ 12:00 (giờ nhận hàng đợt 2) trở đi.",
+        "Cần ít nhất một bữa đang hoạt động có giờ bắt đầu từ 12:00 (giờ nhận hàng đợt 2) trở đi.",
     },
   ]);
   assert.deepEqual(writes, []);
 
-  meals[1].isRequired = true;
+  meals[1].isActive = true;
   const accepted = await fetch(url, json("PUT", body));
   assert.equal(accepted.status, 200);
   assert.deepEqual(writes, ["windows", "settings"]);
