@@ -202,6 +202,12 @@ Truy xuất công khai không cần đăng nhập, theo mã trường `ACTIVE`:
 
 Phản hồi công khai ẩn biển số xe, mã phiếu giao, mã mẻ nấu và lỗi gửi giao dịch. `verify=true` đọc chain nhưng không lưu kết quả kiểm chứng. Khối không có bữa trong ngày của trường trả 404.
 
+Điều tra truy xuất ngược (specs/reverse-trace-graph) cần `traceability.investigate`, chỉ cấp cho `SCHOOL_MANAGEMENT_BOARD` (migration `20261231000100`); tài khoản trường bị giới hạn trong trường mình ngay trong câu truy vấn, ngoài phạm vi trả 404:
+
+- `GET /api/blockchain-proofs/lookup?hash=0x…` — tra mã giao dịch / record id (đổi từ `traceability.view` sang `traceability.investigate`; cán bộ dinh dưỡng và nhân viên bếp không còn gọi được).
+- `GET /api/blockchain-proofs/trace/search?type=delivery|lot|cooking-batch&q=…` — phân giải mã nghiệp vụ (số phiếu giao, mã lô, mã mẻ) thành danh sách điểm vào, tối đa 20 kết quả.
+- `GET /api/blockchain-proofs/trace/:nodeType/:id?verify=true|false` — `nodeType` gồm `delivery`, `lot`, `cooking-batch`, `sample`, `allocation`; trả cây nguồn (NCC → phiếu → lô) và đích (mẻ → mẫu/lớp), nhánh gia vị dùng chung, "phạm vi cần kiểm tra" và mọi bằng chứng trong phạm vi. Duyệt theo tập id từng tầng, mỗi tầng tối đa 500 dòng và báo `truncated` kèm tổng thật. `verify=true` chạy `verifyRow` (băm lại dữ liệu nghiệp vụ hiện tại, đối chiếu chain, lưu kết quả) cho tối đa 60 bằng chứng `CONFIRMED` mỗi lượt.
+
 Riêng kind `registrations` (hồ sơ đăng ký NCC/trường, UC-01/UC-02) không thuộc trường nào nên chỉ `SYSTEM_ADMIN` thuộc tổ chức SYSTEM được dùng: xem và xác minh cần `registration.view`, gửi lại cần `registration.approve`. Vai trò trường có `traceability.*` vẫn nhận 403.
 
 School xem supplier qua quan hệ ACTIVE/SUSPENDED; ingredient qua IngredientEntry của trường. Supplier xem tài nguyên supplier-owned hoặc delivery của supplier khi có permission phù hợp. ATTP xã chỉ thấy incident/report chuyển tới đơn vị mình; traceability chỉ mở phần liên quan trực tiếp. Với ingredient_quality_feedback.view_own, thêm điều kiện người gửi `senderUserId`; view_details vẫn giới hạn tổ chức. Các API cũ giữ phân trang, safe select và serialization Date/Decimal/BigInt.

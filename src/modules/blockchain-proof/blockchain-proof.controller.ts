@@ -17,6 +17,9 @@ import {
   validatePublicSchoolParams,
   validateChainQuery,
   validateRecordParams,
+  validateTraceParams,
+  validateTraceQuery,
+  validateTraceSearchQuery,
   validateVersionParams,
 } from "./blockchain-proof.validation";
 
@@ -47,6 +50,17 @@ export function createBlockchainProofController(
       const query = validateLookupQuery(req.query);
       const result = await service.lookup(query, requirePrincipal(req));
       sendSuccess(res, result, "Tra cứu mã blockchain thành công");
+    }),
+    traceSearch: asyncHandler(async (req, res) => {
+      const query = validateTraceSearchQuery(req.query);
+      const result = await service.traceSearch(query, requirePrincipal(req));
+      sendSuccess(res, result, "Tìm bản ghi truy xuất thành công");
+    }),
+    trace: asyncHandler(async (req, res) => {
+      const params = validateTraceParams(req.params);
+      const query = validateTraceQuery(req.query);
+      const result = await service.trace(params, query, requirePrincipal(req));
+      sendSuccess(res, result, "Truy xuất bản ghi thành công");
     }),
     gradeMeals: asyncHandler(async (req, res) => {
       const query = validateGradeMealsQuery(req.query);

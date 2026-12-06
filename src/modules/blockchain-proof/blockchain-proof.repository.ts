@@ -15,6 +15,16 @@ import {
 } from "./blockchain-proof.lookup";
 import { mealCodeOf } from "./blockchain-proof.meal-code";
 import type {
+  TraceAllocationRow,
+  TraceBatchLink,
+  TraceBatchRow,
+  TraceDeliveryRow,
+  TraceLotRow,
+  TraceSampleRow,
+  TraceSeasoningRow,
+} from "./blockchain-proof.trace";
+import type { TraceNodeType } from "./blockchain-proof.response.dto";
+import type {
   BlockchainProofEntityType,
   BlockchainProofEventType,
   Prisma,
@@ -142,6 +152,22 @@ async function findMealName(db: Db, schoolId: string, code: string) {
 
 const day = (value: Date) => value.toISOString().slice(0, 10);
 const iso = (value: Date | null) => (value ? value.toISOString() : null);
+
+/**
+ * Investigation trace: each tier of the traversal reads at most this many rows
+ * and reports the real total, so nothing is dropped silently
+ * (specs/reverse-trace-graph).
+ */
+export const TRACE_TIER_CAP = 500;
+
+/** One search candidate before the service turns it into a response DTO. */
+export type TraceSearchRow = {
+  nodeType: TraceNodeType;
+  id: string;
+  code: string;
+  name: string;
+  date: Date | null;
+};
 const mealCodeSelect = {
   schoolMeal: mealNameSelect,
 } as const;
@@ -1401,6 +1427,421 @@ export function createBlockchainProofRepository() {
       });
       return rows.map(toVersion);
     },
+    /* --- Investigation trace (specs/reverse-trace-graph): fixed queries per tier. --- */
+
+    /** Candidates for one business code, newest first; the board picks one. */
+    async searchTraceEntries(
+      db: Db,
+      schoolId: string | null,
+      type: "delivery" | "lot" | "cooking-batch",
+      q: string,
+    ): Promise<TraceSearchRow[]> {
+      const take = 21;
+      if (type === "delivery") {
+        const rows = await db.delivery.findMany({
+          where: {
+            deliveryNo: { contains: q, mode: "insensitive" },
+            ...(schoolId ? { schoolId } : {}),
+          },
+          select: {
+            id: true,
+            deliveryNo: true,
+            status: true,
+            receivedAt: true,
+            createdAt: true,
+            Supplier: { select: { name: true } },
+          },
+          orderBy: { createdAt: "desc" },
+          take,
+        });
+        return rows.map((row) => ({
+          nodeType: "delivery" as const,
+          id: row.id,
+          code: row.deliveryNo,
+          name: row.Supplier.name,
+          date: row.receivedAt ?? row.createdAt,
+        }));
+      }
+      if (type === "cooking-batch") {
+        const rows = await db.cookingBatch.findMany({
+          where: {
+            batchCode: { contains: q, mode: "insensitive" },
+            ...(schoolId ? { schoolId } : {}),
+          },
+          select: {
+            id: true,
+            batchCode: true,
+            serviceDate: true,
+            dishes: { select: { Dish: { select: { name: true } } } },
+          },
+          orderBy: { serviceDate: "desc" },
+          take,
+        });
+        return rows.map((row) => ({
+          nodeType: "cooking-batch" as const,
+          id: row.id,
+          code: row.batchCode,
+          name: row.dishes.map((dish) => dish.Dish.name).join(", "),
+          date: row.serviceDate,
+        }));
+      }
+      const rows = await db.ingredientLot.findMany({
+        where: {
+          lotCode: { contains: q, mode: "insensitive" },
+          ...(schoolId ? { DeliveryItem: { Delivery: { schoolId } } } : {}),
+        },
+        select: {
+          id: true,
+          lotCode: true,
+          createdAt: true,
+          DeliveryItem: {
+            select: {
+              Ingredient: { select: { name: true } },
+              Delivery: {
+                select: {
+                  deliveryNo: true,
+                  receivedAt: true,
+                  Supplier: { select: { name: true } },
+                },
+              },
+            },
+          },
+        },
+        orderBy: { createdAt: "desc" },
+        take,
+      });
+      return rows.map((row) => ({
+        nodeType: "lot" as const,
+        id: row.id,
+        code: row.lotCode,
+        name: `${row.DeliveryItem.Ingredient.name} · ${row.DeliveryItem.Delivery.Supplier.name}`,
+        date: row.DeliveryItem.Delivery.receivedAt ?? row.createdAt,
+      }));
+    },
+    async traceDeliveries(
+      db: Db,
+      ids: string[],
+      schoolId: string | null,
+    ): Promise<TraceDeliveryRow[]> {
+      if (!ids.length) return [];
+      const rows = await db.delivery.findMany({
+        where: { id: { in: ids }, ...(schoolId ? { schoolId } : {}) },
+        select: {
+          id: true,
+          deliveryNo: true,
+          status: true,
+          receivedAt: true,
+          supplierId: true,
+          Supplier: { select: { name: true } },
+        },
+      });
+      return rows.map((row) => ({
+        id: row.id,
+        deliveryNo: row.deliveryNo,
+        status: row.status,
+        receivedAt: row.receivedAt,
+        supplierId: row.supplierId,
+        supplierName: row.Supplier.name,
+      }));
+    },
+    /** Lots of the given deliveries, or the given lots themselves; capped per tier. */
+    async traceLots(
+      db: Db,
+      by: { deliveryIds: string[] } | { lotIds: string[] },
+      schoolId: string | null,
+    ): Promise<{ rows: TraceLotRow[]; total: number }> {
+      const ids = "deliveryIds" in by ? by.deliveryIds : by.lotIds;
+      if (!ids.length) return { rows: [], total: 0 };
+      const where: Prisma.IngredientLotWhereInput =
+        "deliveryIds" in by
+          ? {
+              DeliveryItem: {
+                deliveryId: { in: by.deliveryIds },
+                ...(schoolId ? { Delivery: { schoolId } } : {}),
+              },
+            }
+          : {
+              id: { in: by.lotIds },
+              ...(schoolId ? { DeliveryItem: { Delivery: { schoolId } } } : {}),
+            };
+      const [rows, total] = await Promise.all([
+        db.ingredientLot.findMany({
+          where,
+          select: {
+            id: true,
+            lotCode: true,
+            DeliveryItem: {
+              select: {
+                deliveryId: true,
+                Ingredient: { select: { name: true } },
+              },
+            },
+          },
+          orderBy: { createdAt: "asc" },
+          take: TRACE_TIER_CAP,
+        }),
+        db.ingredientLot.count({ where }),
+      ]);
+      return {
+        rows: rows.map((row) => ({
+          id: row.id,
+          lotCode: row.lotCode,
+          ingredientName: row.DeliveryItem.Ingredient.name,
+          deliveryId: row.DeliveryItem.deliveryId,
+        })),
+        total,
+      };
+    },
+    /** (batch, dish, lot) usage links, from either side. */
+    async traceBatchLinks(
+      db: Db,
+      by: { lotIds: string[] } | { batchIds: string[] },
+    ): Promise<{ rows: TraceBatchLink[]; total: number }> {
+      const ids = "lotIds" in by ? by.lotIds : by.batchIds;
+      if (!ids.length) return { rows: [], total: 0 };
+      const where: Prisma.CookingBatchLotWhereInput =
+        "lotIds" in by
+          ? { ingredientLotId: { in: by.lotIds } }
+          : { cookingBatchId: { in: by.batchIds } };
+      const [rows, total] = await Promise.all([
+        db.cookingBatchLot.findMany({
+          where,
+          select: {
+            cookingBatchId: true,
+            dishId: true,
+            ingredientLotId: true,
+          },
+          take: TRACE_TIER_CAP,
+        }),
+        db.cookingBatchLot.count({ where }),
+      ]);
+      return { rows, total };
+    },
+    async traceBatches(
+      db: Db,
+      ids: string[],
+      schoolId: string | null,
+    ): Promise<TraceBatchRow[]> {
+      if (!ids.length) return [];
+      const rows = await db.cookingBatch.findMany({
+        where: { id: { in: ids }, ...(schoolId ? { schoolId } : {}) },
+        select: {
+          id: true,
+          batchCode: true,
+          status: true,
+          completedAt: true,
+          serviceDate: true,
+          schoolMeal: mealNameSelect,
+          dishes: {
+            select: { dishId: true, Dish: { select: { name: true } } },
+          },
+        },
+        orderBy: { serviceDate: "asc" },
+      });
+      return rows.map((row) => ({
+        id: row.id,
+        batchCode: row.batchCode,
+        status: row.status,
+        completedAt: row.completedAt,
+        serviceDate: row.serviceDate,
+        mealType: row.schoolMeal.code,
+        mealName: row.schoolMeal.name,
+        dishes: row.dishes.map((dish) => ({
+          dishId: dish.dishId,
+          name: dish.Dish.name,
+        })),
+      }));
+    },
+    async traceSamples(db: Db, batchIds: string[]): Promise<TraceSampleRow[]> {
+      if (!batchIds.length) return [];
+      const rows = await db.retainedFoodSample.findMany({
+        where: { cookingBatchId: { in: batchIds } },
+        select: {
+          id: true,
+          cookingBatchId: true,
+          dishId: true,
+          status: true,
+          sampledAt: true,
+          disposedAt: true,
+          CookingBatchDish: { select: { Dish: { select: { name: true } } } },
+        },
+        orderBy: { sampledAt: "asc" },
+        take: TRACE_TIER_CAP,
+      });
+      return rows.map((row) => ({
+        id: row.id,
+        cookingBatchId: row.cookingBatchId,
+        dishId: row.dishId,
+        dishName: row.CookingBatchDish.Dish.name,
+        status: row.status,
+        sampledAt: row.sampledAt,
+        disposedAt: row.disposedAt,
+      }));
+    },
+    /** One retained sample by id, school-checked through its batch. */
+    async traceSampleRoot(
+      db: Db,
+      id: string,
+      schoolId: string | null,
+    ): Promise<{ id: string; cookingBatchId: string; dishId: string } | null> {
+      return db.retainedFoodSample.findFirst({
+        where: {
+          id,
+          ...(schoolId ? { CookingBatch: { schoolId } } : {}),
+        },
+        select: { id: true, cookingBatchId: true, dishId: true },
+      });
+    },
+    /** Class allocations fed by the given batches or allocations; capped per tier. */
+    async traceAllocations(
+      db: Db,
+      by: { batchIds: string[] } | { allocationIds: string[] },
+      schoolId: string | null,
+    ): Promise<{ rows: TraceAllocationRow[]; total: number }> {
+      const ids = "batchIds" in by ? by.batchIds : by.allocationIds;
+      if (!ids.length) return { rows: [], total: 0 };
+      const where: Prisma.MealAllocationBatchWhereInput = {
+        ...("batchIds" in by
+          ? { cookingBatchId: { in: by.batchIds } }
+          : { mealAllocationId: { in: by.allocationIds } }),
+        ...(schoolId
+          ? { MealAllocation: { DailyMealPortion: { Class: { schoolId } } } }
+          : {}),
+      };
+      const [rows, total] = await Promise.all([
+        db.mealAllocationBatch.findMany({
+          where,
+          select: {
+            mealAllocationId: true,
+            cookingBatchId: true,
+            dishId: true,
+            allocatedPortions: true,
+            CookingBatchDish: { select: { Dish: { select: { name: true } } } },
+            MealAllocation: {
+              select: {
+                status: true,
+                distributedAt: true,
+                DailyMealPortion: {
+                  select: {
+                    mealDate: true,
+                    schoolMeal: mealNameSelect,
+                    Class: {
+                      select: { id: true, name: true, schoolId: true },
+                    },
+                  },
+                },
+              },
+            },
+          },
+          take: TRACE_TIER_CAP,
+        }),
+        db.mealAllocationBatch.count({ where }),
+      ]);
+      return {
+        rows: rows.map((row) => ({
+          mealAllocationId: row.mealAllocationId,
+          cookingBatchId: row.cookingBatchId,
+          dishId: row.dishId,
+          dishName: row.CookingBatchDish.Dish.name,
+          allocatedPortions: Number(row.allocatedPortions),
+          status: row.MealAllocation.status,
+          distributedAt: row.MealAllocation.distributedAt,
+          classId: row.MealAllocation.DailyMealPortion.Class.id,
+          className: row.MealAllocation.DailyMealPortion.Class.name,
+          mealDate: row.MealAllocation.DailyMealPortion.mealDate,
+          mealType: row.MealAllocation.DailyMealPortion.schoolMeal.code,
+          mealName: row.MealAllocation.DailyMealPortion.schoolMeal.name,
+          schoolId: row.MealAllocation.DailyMealPortion.Class.schoolId,
+        })),
+        total,
+      };
+    },
+    /**
+     * Allocation keys that actually consumed the given lots (`meal_allocation_materials`):
+     * the exact ground for "which classes received this lot".
+     */
+    async traceAllocationKeysByLots(
+      db: Db,
+      lotIds: string[],
+    ): Promise<
+      { mealAllocationId: string; cookingBatchId: string; dishId: string }[]
+    > {
+      if (!lotIds.length) return [];
+      return db.mealAllocationMaterial.findMany({
+        where: { ingredientLotId: { in: lotIds } },
+        select: {
+          mealAllocationId: true,
+          cookingBatchId: true,
+          dishId: true,
+        },
+        take: TRACE_TIER_CAP,
+      });
+    },
+    /** Shared-seasoning use of the lots: whole-school meals, no batch in between. */
+    async traceSeasonings(
+      db: Db,
+      lotIds: string[],
+    ): Promise<TraceSeasoningRow[]> {
+      if (!lotIds.length) return [];
+      const rows = await db.menuMealSeasoningLot.findMany({
+        where: { ingredientLotId: { in: lotIds } },
+        select: {
+          ingredientLotId: true,
+          schoolMeal: mealNameSelect,
+          seasoning: {
+            select: {
+              menuDay: {
+                select: {
+                  menuDate: true,
+                  WeeklyMenu: { select: { schoolId: true } },
+                },
+              },
+            },
+          },
+        },
+        take: TRACE_TIER_CAP,
+      });
+      return rows.map((row) => ({
+        ingredientLotId: row.ingredientLotId,
+        date: row.seasoning.menuDay.menuDate,
+        mealType: row.schoolMeal.code,
+        mealName: row.schoolMeal.name,
+        schoolId: row.seasoning.menuDay.WeeklyMenu.schoolId,
+      }));
+    },
+    /** Every proof of the records inside one traversal, oldest version first. */
+    async traceProofs(
+      db: Db,
+      subjects: {
+        deliveryIds: string[];
+        cookingBatchIds: string[];
+        sampleIds: string[];
+        schoolDays: { schoolId: string; date: string }[];
+      },
+    ): Promise<VersionRow[]> {
+      const links: Prisma.BlockchainProofWhereInput[] = [];
+      if (subjects.deliveryIds.length)
+        links.push({ deliveryId: { in: subjects.deliveryIds } });
+      if (subjects.cookingBatchIds.length)
+        links.push({ cookingBatchId: { in: subjects.cookingBatchIds } });
+      if (subjects.sampleIds.length)
+        links.push({ retainedFoodSampleId: { in: subjects.sampleIds } });
+      for (const dayRef of subjects.schoolDays)
+        links.push({
+          entityType: "MEAL_DISTRIBUTION",
+          schoolId: dayRef.schoolId,
+          subjectDate: new Date(`${dayRef.date}T00:00:00.000Z`),
+        });
+      if (!links.length) return [];
+      const rows = await db.blockchainProof.findMany({
+        where: { OR: links },
+        select: proofSelect,
+        orderBy: [{ createdAt: "asc" }, { version: "asc" }],
+        take: TRACE_TIER_CAP,
+      });
+      return rows.map(toVersion);
+    },
+
     /** Record the sent transaction before waiting, so a timeout keeps its hash. */
     async markSubmitted(
       db: Db,

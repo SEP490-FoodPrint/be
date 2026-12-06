@@ -11,6 +11,9 @@ import type {
   publicGradeParamsSchema,
   publicSchoolParamsSchema,
   recordParamsSchema,
+  traceParamsSchema,
+  traceQuerySchema,
+  traceSearchQuerySchema,
   versionParamsSchema,
 } from "./blockchain-proof.validation";
 
@@ -40,3 +43,8 @@ export type BlockchainProofPublicGradeParamsDTO = z.output<
 export type BlockchainProofPublicGradeChainQueryDTO = z.output<
   typeof publicGradeChainQuerySchema
 >;
+export type BlockchainProofTraceSearchQueryDTO = z.output<
+  typeof traceSearchQuerySchema
+>;
+export type BlockchainProofTraceParamsDTO = z.output<typeof traceParamsSchema>;
+export type BlockchainProofTraceQueryDTO = z.output<typeof traceQuerySchema>;

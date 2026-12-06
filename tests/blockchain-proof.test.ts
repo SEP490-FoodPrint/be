@@ -450,6 +450,9 @@ function proofHarness(
   const usage: LotUsage[] = [];
   const mealNames = new Map<string, string>();
   const find = (id: string) => versions.find((v) => v.id === id) ?? null;
+  /** Trace queries are school-scoped in the query itself; null means SYSTEM. */
+  const inTraceScope = (schoolId: string | null) =>
+    schoolId === null || schoolId === testStaff.schoolId;
   const repository = {
     readDelivery: () => Promise.resolve(deliveryRow),
     readCookingBatch: () => Promise.resolve(batchRow),
@@ -630,6 +633,174 @@ function proofHarness(
       Promise.resolve(
         code.toLowerCase() === "th-demo" ? { id: C, name: "TH Demo" } : null,
       ),
+    // Investigation trace (specs/reverse-trace-graph): one delivery A of
+    // supplier C with lots C and A, batch B cooking lot C for dish A, sample C,
+    // one allocation A feeding class "3A" with 8 portions on 2026-11-15.
+    searchTraceEntries: (
+      _db: unknown,
+      schoolId: string | null,
+      type: string,
+      q: string,
+    ) =>
+      Promise.resolve(
+        type === "delivery" &&
+          inTraceScope(schoolId) &&
+          "DL-1".includes(q.toUpperCase())
+          ? [
+              {
+                nodeType: "delivery",
+                id: A,
+                code: "DL-1",
+                name: "NCC A",
+                date: at,
+              },
+            ]
+          : [],
+      ),
+    traceDeliveries: (_db: unknown, ids: string[], schoolId: string | null) =>
+      Promise.resolve(
+        ids.includes(A) && inTraceScope(schoolId)
+          ? [
+              {
+                id: A,
+                deliveryNo: "DL-1",
+                status: "RECEIVED",
+                receivedAt: at,
+                supplierId: C,
+                supplierName: "NCC A",
+              },
+            ]
+          : [],
+      ),
+    traceLots: (
+      _db: unknown,
+      by: { deliveryIds?: string[]; lotIds?: string[] },
+      schoolId: string | null,
+    ) => {
+      const world = [
+        { id: C, lotCode: "L2", ingredientName: "Thịt gà", deliveryId: A },
+        { id: A, lotCode: "L1", ingredientName: "Thịt gà", deliveryId: A },
+      ];
+      const rows = !inTraceScope(schoolId)
+        ? []
+        : world.filter((lot) =>
+            by.deliveryIds
+              ? by.deliveryIds.includes(lot.deliveryId)
+              : (by.lotIds ?? []).includes(lot.id),
+          );
+      return Promise.resolve({ rows, total: rows.length });
+    },
+    traceBatchLinks: (
+      _db: unknown,
+      by: { lotIds?: string[]; batchIds?: string[] },
+    ) => {
+      const world = [{ cookingBatchId: B, dishId: A, ingredientLotId: C }];
+      const rows = world.filter((link) =>
+        by.lotIds
+          ? by.lotIds.includes(link.ingredientLotId)
+          : (by.batchIds ?? []).includes(link.cookingBatchId),
+      );
+      return Promise.resolve({ rows, total: rows.length });
+    },
+    traceBatches: (_db: unknown, ids: string[], schoolId: string | null) =>
+      Promise.resolve(
+        ids.includes(B) && inTraceScope(schoolId)
+          ? [
+              {
+                id: B,
+                batchCode: "B-1",
+                status: "COMPLETED",
+                completedAt: at,
+                serviceDate: new Date("2026-11-15T00:00:00.000Z"),
+                mealType: "LUNCH",
+                mealName: "Bữa trưa",
+                dishes: [{ dishId: A, name: "Gà kho" }],
+              },
+            ]
+          : [],
+      ),
+    traceSamples: (_db: unknown, batchIds: string[]) =>
+      Promise.resolve(
+        batchIds.includes(B)
+          ? [
+              {
+                id: C,
+                cookingBatchId: B,
+                dishId: A,
+                dishName: "Gà kho",
+                status: "STORED",
+                sampledAt: at,
+                disposedAt: null,
+              },
+            ]
+          : [],
+      ),
+    traceSampleRoot: (_db: unknown, id: string, schoolId: string | null) =>
+      Promise.resolve(
+        id === C && inTraceScope(schoolId)
+          ? { id: C, cookingBatchId: B, dishId: A }
+          : null,
+      ),
+    traceAllocations: (
+      _db: unknown,
+      by: { batchIds?: string[]; allocationIds?: string[] },
+      schoolId: string | null,
+    ) => {
+      const row = {
+        mealAllocationId: A,
+        cookingBatchId: B,
+        dishId: A,
+        dishName: "Gà kho",
+        allocatedPortions: 8,
+        status: "DISTRIBUTED",
+        distributedAt: at,
+        classId: A,
+        className: "3A",
+        mealDate: new Date("2026-11-15T00:00:00.000Z"),
+        mealType: "LUNCH",
+        mealName: "Bữa trưa",
+        schoolId: C,
+      };
+      const rows =
+        inTraceScope(schoolId) &&
+        (by.batchIds
+          ? by.batchIds.includes(B)
+          : (by.allocationIds ?? []).includes(A))
+          ? [row]
+          : [];
+      return Promise.resolve({ rows, total: rows.length });
+    },
+    traceAllocationKeysByLots: (_db: unknown, lotIds: string[]) =>
+      Promise.resolve(
+        lotIds.includes(C)
+          ? [{ mealAllocationId: A, cookingBatchId: B, dishId: A }]
+          : [],
+      ),
+    traceSeasonings: () => Promise.resolve([]),
+    traceProofs: (
+      _db: unknown,
+      subjects: {
+        deliveryIds: string[];
+        cookingBatchIds: string[];
+        sampleIds: string[];
+        schoolDays: { schoolId: string; date: string }[];
+      },
+    ) =>
+      Promise.resolve(
+        versions.filter(
+          (v) =>
+            ((v.kind === "deliveries" || v.kind === "delivery-declarations") &&
+              subjects.deliveryIds.includes(v.recordId)) ||
+            (v.kind === "cooking-batches" &&
+              subjects.cookingBatchIds.includes(v.recordId)) ||
+            (v.kind === "retained-samples" &&
+              subjects.sampleIds.includes(v.recordId)) ||
+            (v.kind === "meal-distributions" &&
+              subjects.schoolDays.some(
+                (dayRef) => v.recordId === `${dayRef.schoolId}:${dayRef.date}`,
+              )),
+        ),
+      ),
     chainSubjects: (_db: unknown, id: string, school: string | null) =>
       Promise.resolve(id === A && school === C ? chainSubjects : null),
     gradeChainSubjects: (
@@ -695,10 +866,16 @@ function proofHarness(
   };
 }
 
+// Board principal: `lookup` and the investigation trace need `traceability.investigate`
+// (specs/reverse-trace-graph), which only SCHOOL_MANAGEMENT_BOARD holds.
 const verifier = {
   ...testStaff,
-  role: "SCHOOL_NUTRITION_OFFICER",
-  permissions: ["traceability.view", "traceability.verify"],
+  role: "SCHOOL_MANAGEMENT_BOARD",
+  permissions: [
+    "traceability.view",
+    "traceability.verify",
+    "traceability.investigate",
+  ],
 };
 const tx = {} as never;
 
@@ -2511,4 +2688,149 @@ void test("lookup of a delivery shows which items were used, and where", async (
   assert.deepEqual(used.summary.sections[0].rows[0].usedBy, [
     "Canh bí · mẻ B-9 · Bữa trưa 18/11/2026",
   ]);
+});
+
+const FOREIGN_SCHOOL = "00000000-0000-4000-8000-000000000099";
+
+void test("trace search is board-only and school-scoped in the query", async () => {
+  const h = proofHarness();
+  const results = await h.service.traceSearch(
+    { type: "delivery", q: "dl-1" },
+    verifier,
+  );
+  assert.equal(results.length, 1);
+  assert.equal(results[0].nodeType, "delivery");
+  assert.equal(results[0].id, A);
+  assert.match(results[0].title, /Phiếu giao DL-1/);
+  assert.equal(results[0].subtitle, "NCC A");
+  // Cán bộ dinh dưỡng (view + verify, không investigate) không còn gọi được.
+  await assert.rejects(
+    () =>
+      h.service.traceSearch(
+        { type: "delivery", q: "dl-1" },
+        {
+          ...verifier,
+          permissions: ["traceability.view", "traceability.verify"],
+        },
+      ),
+    { statusCode: 403 },
+  );
+  // Trường khác không thấy gì: lọc ngay trong câu truy vấn.
+  assert.deepEqual(
+    await h.service.traceSearch(
+      { type: "delivery", q: "dl-1" },
+      { ...verifier, schoolId: FOREIGN_SCHOOL },
+    ),
+    [],
+  );
+});
+
+void test("trace from a lot climbs to its delivery and descends to classes with the impact scope", async () => {
+  const h = proofHarness();
+  const inspected = (await h.service.prepareDeliveryInspected(tx, A, B))!;
+  const cooked = (await h.service.prepareCookingCompleted(tx, B, B))!;
+  await h.service.anchorVersion(inspected);
+  await h.service.anchorVersion(cooked);
+
+  const result = await h.service.trace(
+    { nodeType: "lot", id: C },
+    { verify: false },
+    verifier,
+  );
+  assert.match(result.root.label, /Lô L2/);
+  assert.equal(result.upstream.suppliers[0].name, "NCC A");
+  assert.equal(result.upstream.suppliers[0].deliveries[0].deliveryNo, "DL-1");
+  const batch = result.downstream.batches[0];
+  assert.equal(batch.batchCode, "B-1");
+  assert.deepEqual(batch.lotIds, [C]);
+  assert.equal(batch.samples[0].dishName, "Gà kho");
+  assert.deepEqual(
+    batch.classes.map((item) => item.className),
+    ["3A"],
+  );
+  assert.deepEqual(result.impact, {
+    suppliers: 1,
+    deliveries: 1,
+    lots: 1,
+    batches: 1,
+    dishes: 1,
+    samples: 1,
+    classes: 1,
+    allocations: 1,
+    portionsByDish: [{ dish: "Gà kho", portions: 8 }],
+    meals: [{ date: "2026-11-15", mealType: "LUNCH", mealName: "Bữa trưa" }],
+    seasoningMeals: [],
+    truncated: false,
+  });
+  assert.deepEqual(result.proofs.map((proof) => proof.eventType).sort(), [
+    "COOKING_COMPLETED",
+    "DELIVERY_INSPECTED",
+  ]);
+  const cookingProof = result.proofs.find(
+    (proof) => proof.eventType === "COOKING_COMPLETED",
+  )!;
+  assert.equal(cookingProof.links[0]?.status, "MATCH");
+  assert.equal(result.verification, null);
+  assert.deepEqual(result.truncated, []);
+
+  // Không có quyền investigate: 403 dù có view.
+  await assert.rejects(
+    () =>
+      h.service.trace(
+        { nodeType: "lot", id: C },
+        { verify: false },
+        { ...verifier, permissions: ["traceability.view"] },
+      ),
+    { statusCode: 403 },
+  );
+  // Ngoài phạm vi trường: 404, cùng câu với "không tồn tại" để không lộ thông tin.
+  await assert.rejects(
+    () =>
+      h.service.trace(
+        { nodeType: "lot", id: C },
+        { verify: false },
+        { ...verifier, schoolId: FOREIGN_SCHOOL },
+      ),
+    { statusCode: 404 },
+  );
+});
+
+void test("trace verify re-hashes live business data for every confirmed proof in scope", async () => {
+  const h = proofHarness();
+  const inspected = (await h.service.prepareDeliveryInspected(tx, A, B))!;
+  const cooked = (await h.service.prepareCookingCompleted(tx, B, B))!;
+  await h.service.anchorVersion(inspected);
+  await h.service.anchorVersion(cooked);
+
+  const result = await h.service.trace(
+    { nodeType: "sample", id: C },
+    { verify: true },
+    verifier,
+  );
+  assert.match(result.root.label, /Mẫu lưu Gà kho · B-1/);
+  assert.deepEqual(result.verification, { verifiedCount: 2, truncated: false });
+  assert.ok(
+    result.proofs.every((proof) => proof.verificationStatus === "VERIFIED"),
+  );
+  // Kết quả kiểm được lưu lại như POST /verify, không chỉ trả về.
+  assert.equal(h.saved.length, 2);
+
+  // Blockchain tắt: verify bị chặn 409, xem không verify vẫn hoạt động.
+  const off = proofHarness({ enabled: false });
+  await assert.rejects(
+    () =>
+      off.service.trace(
+        { nodeType: "sample", id: C },
+        { verify: true },
+        verifier,
+      ),
+    { statusCode: 409 },
+  );
+  const view = await off.service.trace(
+    { nodeType: "sample", id: C },
+    { verify: false },
+    verifier,
+  );
+  assert.equal(view.downstream.batches[0].samples.length, 1);
+  assert.deepEqual(view.proofs, []);
 });
