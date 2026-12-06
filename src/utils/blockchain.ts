@@ -6,7 +6,6 @@ import {
   JsonRpcProvider,
   Wallet,
   isError,
-  type ContractTransactionResponse,
 } from "ethers";
 import { z } from "zod";
 
@@ -19,31 +18,18 @@ const deploymentSchema = z.object({
 
 export type DeploymentInfo = z.infer<typeof deploymentSchema>;
 
-export interface BlockchainAnchorResult {
-  recordId: string;
-  dataHash: string;
-  txHash: string;
-  blockNumber: number;
-  networkName: string;
-  contractAddress: string;
-}
-
-export interface BlockchainVerificationResult {
-  recordId: string;
-  expectedHash: string;
-  onChainHash: string | null;
-  matches: boolean;
-  networkName: string;
-  contractAddress: string;
-}
-
+/**
+ * `BLOCKCHAIN_DEPLOYMENT_PATH` is meant to always be set (see `.env.example` and
+ * `be/blockchain/README.md`: `./blockchain/FoodPrintHashRegistry.json`); this fallback only
+ * covers a missing env var, so it points at that same documented default.
+ */
 function resolveDeploymentPath(): string {
-  if (process.env.BLOCKCHAIN_DEPLOYMENT_PATH) {
-    return resolve(process.cwd(), process.env.BLOCKCHAIN_DEPLOYMENT_PATH);
-  }
+  const configured = process.env.BLOCKCHAIN_DEPLOYMENT_PATH;
   return resolve(
-    __dirname,
-    "../../../../FoodPrintBlockChain/deployments/localhost/FoodPrintHashRegistry.json",
+    process.cwd(),
+    configured && configured.length > 0
+      ? configured
+      : "blockchain/FoodPrintHashRegistry.json",
   );
 }
 
@@ -109,43 +95,6 @@ export async function getContractInstance(
 }
 
 /**
- * Anchors a recordId and dataHash onto the blockchain registry.
- */
-export async function anchorHashOnChain(
-  recordId: string,
-  dataHash: string,
-): Promise<BlockchainAnchorResult> {
-  const provider = createBlockchainProvider();
-  try {
-    const { contract, deployment } = await getContractInstance(provider, true);
-    const confirmHashFn: (rId: string, hash: string) => Promise<unknown> =
-      contract.getFunction("confirmHash");
-
-    const tx = (await confirmHashFn(
-      recordId,
-      dataHash,
-    )) as ContractTransactionResponse;
-
-    const receipt = await tx.wait(1, 15000);
-    if (!receipt) {
-      throw new Error("Không nhận được biên nhận giao dịch (receipt timeout).");
-    }
-
-    return {
-      recordId,
-      dataHash,
-      txHash: tx.hash,
-      blockNumber: receipt.blockNumber,
-      networkName:
-        deployment.chainId === 31337 ? "Hardhat Local" : "Polygon Amoy",
-      contractAddress: deployment.address,
-    };
-  } finally {
-    provider.destroy();
-  }
-}
-
-/**
  * Reads hash from the blockchain registry for a given recordId.
  */
 export async function readHashFromChain(
@@ -172,27 +121,4 @@ export async function readHashFromChain(
   } finally {
     provider.destroy();
   }
-}
-
-/**
- * Verifies if expectedHash matches the hash recorded on chain.
- */
-export async function verifyHashOnChain(
-  recordId: string,
-  expectedHash: string,
-): Promise<BlockchainVerificationResult> {
-  const { onChainHash, deployment } = await readHashFromChain(recordId);
-  const matches =
-    onChainHash !== null &&
-    onChainHash.toLowerCase() === expectedHash.toLowerCase();
-
-  return {
-    recordId,
-    expectedHash,
-    onChainHash,
-    matches,
-    networkName:
-      deployment.chainId === 31337 ? "Hardhat Local" : "Polygon Amoy",
-    contractAddress: deployment.address,
-  };
 }

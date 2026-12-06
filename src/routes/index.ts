@@ -286,7 +286,6 @@ export function createApiRouter(
     "/sample-storage-units",
     createSampleStorageRouter(undefined, authHandler),
   );
-  router.use("/meal-traceability", createMealTraceabilityRouter());
 
   return router;
 }
