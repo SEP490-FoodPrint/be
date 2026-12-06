@@ -9,6 +9,19 @@ import { mealCodeOf, type MealCodeSource } from "./blockchain-proof.meal-code";
 export const PAYLOAD_VERSION = 1;
 /** v2 adds `declarationHash`, linking the inspection to the supplier declaration. */
 export const DELIVERY_INSPECTED_VERSION = 2;
+/**
+ * Payload versions that pin each source hash to its proof row (`...ProofId` fields,
+ * specs/blockchain-hash-include). A builder emits this format only when its `refs` input is
+ * given; `rebuild` passes `refs` only when the anchored snapshot already carries it, so
+ * older proofs keep hashing to their original value.
+ */
+export const SOURCE_REF_VERSIONS = {
+  DELIVERY_INSPECTED: 3,
+  COOKING_COMPLETED: 3,
+  SAMPLE_STORED: 2,
+  SAMPLE_DISPOSED: 2,
+  MEAL_DISTRIBUTED: 3,
+} as const;
 export const HASH_ALGORITHM = "KECCAK-256";
 
 type DecimalLike = { toFixed(decimalPlaces: number): string };
@@ -86,6 +99,8 @@ export type DeliveryInspectedInput = {
   receivedByUserId: string | null;
   vehiclePlate: string | null;
   declarationHash: string | null;
+  /** Present → v3: the declaration proof row the hash came from. */
+  refs?: { declarationProofId: string | null };
   approvals: {
     roleCode: string;
     userId: string;
@@ -118,7 +133,9 @@ export function buildDeliveryInspectedPayload(
   input: DeliveryInspectedInput,
 ): ProofPayload {
   return {
-    v: DELIVERY_INSPECTED_VERSION,
+    v: input.refs
+      ? SOURCE_REF_VERSIONS.DELIVERY_INSPECTED
+      : DELIVERY_INSPECTED_VERSION,
     type: "DELIVERY_INSPECTED",
     deliveryId: input.id,
     deliveryNo: input.deliveryNo,
@@ -133,6 +150,9 @@ export function buildDeliveryInspectedPayload(
     receivedByUserId: input.receivedByUserId,
     vehiclePlate: input.vehiclePlate,
     declarationHash: input.declarationHash,
+    ...(input.refs
+      ? { declarationProofId: input.refs.declarationProofId }
+      : {}),
     approvals: [...input.approvals].sort(byKey((a) => a.roleCode)).map((a) => ({
       roleCode: a.roleCode,
       userId: a.userId,
@@ -261,6 +281,12 @@ export type MealDistributedInput = {
     }[];
   }[];
   cookingCompletedHash: (cookingBatchId: string) => string | null;
+  /** Present → v3: each batch pins its cooking proof; the previous school-day version is chained. */
+  refs?: {
+    cookingCompletedProofId: (cookingBatchId: string) => string | null;
+    previousProofId: string | null;
+    previousHash: string | null;
+  };
 };
 
 /** One school-day of confirmed distribution (UC-23). */
@@ -273,15 +299,17 @@ export function buildMealDistributedPayload(
     .filter((value): value is Date => value !== null)
     .sort((a, b) => a.getTime() - b.getTime());
   return {
-    v: allocations.some((a) =>
-      a.mealAllocationBatches.some(
-        (b) =>
-          b.allocationVersion === 2 ||
-          !new Prisma.Decimal(b.allocatedPortions).isInteger(),
-      ),
-    )
-      ? 2
-      : PAYLOAD_VERSION,
+    v: input.refs
+      ? SOURCE_REF_VERSIONS.MEAL_DISTRIBUTED
+      : allocations.some((a) =>
+            a.mealAllocationBatches.some(
+              (b) =>
+                b.allocationVersion === 2 ||
+                !new Prisma.Decimal(b.allocatedPortions).isInteger(),
+            ),
+          )
+        ? 2
+        : PAYLOAD_VERSION,
     type: "MEAL_DISTRIBUTED",
     schoolId: input.schoolId,
     date: input.date,
@@ -338,7 +366,20 @@ export function buildMealDistributedPayload(
             }
           : {}),
         cookingCompletedHash: input.cookingCompletedHash(batch.cookingBatchId),
+        ...(input.refs
+          ? {
+              cookingCompletedProofId: input.refs.cookingCompletedProofId(
+                batch.cookingBatchId,
+              ),
+            }
+          : {}),
       })),
+    ...(input.refs
+      ? {
+          previousProofId: input.refs.previousProofId,
+          previousHash: input.refs.previousHash,
+        }
+      : {}),
   };
 }
 
@@ -364,9 +405,18 @@ export type CookingCompletedInput = MealCodeSource & {
     ingredientLotId: string;
     dishId: string;
     quantityUsed: DecimalLike;
+    /** Raw ingredient set aside for the retained sample; only hashed in v3. */
+    sampleQuantity?: DecimalLike | null;
     unit: string;
     deliveryInspectionHash: string | null;
   }[];
+  /** Present → v3: each lot pins the inspection proof its hash came from, plus sampleQuantity. */
+  refs?: {
+    inspectionProofId: (lot: {
+      ingredientLotId: string;
+      dishId: string;
+    }) => string | null;
+  };
 };
 
 export function buildCookingCompletedPayload(
@@ -390,7 +440,11 @@ export function buildCookingCompletedPayload(
     );
   const shared = new Set(menus.map((row) => row.menuDayId)).size > 1;
   return {
-    v: shared ? 2 : PAYLOAD_VERSION,
+    v: input.refs
+      ? SOURCE_REF_VERSIONS.COOKING_COMPLETED
+      : shared
+        ? 2
+        : PAYLOAD_VERSION,
     type: "COOKING_COMPLETED",
     batchId: input.id,
     batchCode: input.batchCode,
@@ -420,6 +474,12 @@ export function buildCookingCompletedPayload(
         quantityUsed: decimal(lot.quantityUsed),
         unit: lot.unit,
         deliveryInspectionHash: lot.deliveryInspectionHash,
+        ...(input.refs
+          ? {
+              inspectionProofId: input.refs.inspectionProofId(lot),
+              sampleQuantity: decimal(lot.sampleQuantity),
+            }
+          : {}),
       })),
     ...(shared ? { menus } : {}),
   };
@@ -437,13 +497,15 @@ export type SampleStoredInput = {
   storageLocation: string | null;
   photoHash: string | null;
   cookingCompletedHash: string | null;
+  /** Present → v2: the cooking-batch proof row the hash came from. */
+  refs?: { cookingCompletedProofId: string | null };
 };
 
 export function buildSampleStoredPayload(
   input: SampleStoredInput,
 ): ProofPayload {
   return {
-    v: PAYLOAD_VERSION,
+    v: input.refs ? SOURCE_REF_VERSIONS.SAMPLE_STORED : PAYLOAD_VERSION,
     type: "SAMPLE_STORED",
     sampleId: input.id,
     cookingBatchId: input.cookingBatchId,
@@ -456,6 +518,9 @@ export function buildSampleStoredPayload(
     storageLocation: input.storageLocation,
     photoHash: input.photoHash,
     cookingCompletedHash: input.cookingCompletedHash,
+    ...(input.refs
+      ? { cookingCompletedProofId: input.refs.cookingCompletedProofId }
+      : {}),
   };
 }
 
@@ -465,19 +530,22 @@ export type SampleDisposedInput = {
   disposalNote: string | null;
   disposedByUserId: string;
   previousHash: string | null;
+  /** Present → v2: the SAMPLE_STORED proof row `previousHash` came from. */
+  refs?: { previousProofId: string | null };
 };
 
 export function buildSampleDisposedPayload(
   input: SampleDisposedInput,
 ): ProofPayload {
   return {
-    v: PAYLOAD_VERSION,
+    v: input.refs ? SOURCE_REF_VERSIONS.SAMPLE_DISPOSED : PAYLOAD_VERSION,
     type: "SAMPLE_DISPOSED",
     sampleId: input.id,
     disposedAt: iso(input.disposedAt),
     disposalNote: input.disposalNote,
     disposedByUserId: input.disposedByUserId,
     previousHash: input.previousHash,
+    ...(input.refs ? { previousProofId: input.refs.previousProofId } : {}),
   };
 }
 
