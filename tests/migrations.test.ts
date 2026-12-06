@@ -843,6 +843,8 @@ void test("versioned migrations on a fresh disposable local PostgreSQL database"
         "SUPPLY_REQUEST_BATCH_2",
         "DELIVERY_RECEIPT_BATCH_2",
         "MEAL",
+        // specs/batch1-meal-attendance
+        "BATCH1_MEAL_ATTENDANCE",
       ]);
       // Expand-only: trường cũ chưa cấu hình ngưỡng hạn dùng; migration không seed cấu hình cảnh báo.
       assert.equal(
