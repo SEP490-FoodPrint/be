@@ -58,6 +58,14 @@ export interface CalendarFixture {
   windows?: { process: string; timeOfDay: Date }[];
   /** Giờ bắt đầu phát của MEAL_3. */
   thirdMealServingStart?: Date;
+  /**
+   * Phân bổ ngày học trước (specs/next-day-attendance), thực đơn có bữa trưa và bữa chiều (bữa cuối):
+   * "none" không có thực đơn, "pending" mới phân bổ bữa trưa, "allocated" đã phân bổ cả bữa chiều
+   * (chưa bàn giao), "served" đã bàn giao hết. Mặc định "none".
+   */
+  today?: "none" | "pending" | "allocated" | "served";
+  /** Ngày điểm danh đã có đơn đồ tươi gửi NCC (specs/next-day-attendance). */
+  orderSent?: boolean;
 }
 
 export function database(
@@ -143,6 +151,61 @@ export function database(
     menuDay: {
       findFirst: () =>
         Promise.resolve(calendar.hasMenu === false ? null : { id: "menu-day" }),
+      count: () =>
+        Promise.resolve((calendar.today ?? "none") === "none" ? 0 : 1),
+      findMany: () =>
+        Promise.resolve([
+          {
+            WeeklyMenu: { isSchoolWide: true, grades: [] },
+            menuDayDishes: [
+              { schoolMeal: { code: "LUNCH" } },
+              { schoolMeal: { code: "AFTERNOON" } },
+            ],
+          },
+        ]),
+    },
+    class: {
+      findMany: () =>
+        Promise.resolve([
+          {
+            gradeId: null,
+            dailyMealPortions: ["LUNCH", "AFTERNOON"].map((code) => ({
+              schoolMeal: { code },
+              status: "FINALIZED",
+              totalPortions: 25,
+              MealAllocation:
+                calendar.today === "served"
+                  ? { status: "DISTRIBUTED" }
+                  : calendar.today === "allocated" || code === "LUNCH"
+                    ? { status: "ALLOCATED" }
+                    : null,
+            })),
+          },
+        ]),
+    },
+    // Gửi lại suất đã chốt (specs/next-day-attendance): chia lại nhóm suất, đếm lớp còn chưa chốt.
+    dailyMealPortionGroup: {
+      deleteMany: (args: unknown) => {
+        writes.push({ operation: "clearPortionGroups", args });
+        return Promise.resolve({ count: 1 });
+      },
+    },
+    menuMealPortionGroup: { findMany: () => Promise.resolve([]) },
+    supplyRequest: {
+      count: () => Promise.resolve(calendar.orderSent ? 1 : 0),
+    },
+    supplyRound: { findMany: () => Promise.resolve([]) },
+    cookingBatch: { count: () => Promise.resolve(0) },
+    // Ngày có bữa tối chưa lớp nào chốt: chưa đủ để chạy bước sau điểm danh.
+    weeklyMenu: {
+      findMany: () =>
+        Promise.resolve([
+          {
+            isSchoolWide: true,
+            grades: [],
+            menuDays: [{ menuDayDishes: [{ schoolMeal: { code: "DINNER" } }] }],
+          },
+        ]),
     },
     classHomeroomAssignment: {
       findFirst: (args: { select?: { Class?: unknown } }) =>
@@ -167,7 +230,8 @@ export function database(
         writes.push({ operation: "update", args });
         return Promise.resolve({ ...demand, status: "FINALIZED" });
       },
-      findUniqueOrThrow: () => Promise.resolve(demand),
+      findUniqueOrThrow: () =>
+        Promise.resolve({ ...demand, _count: { portionGroups: 0 } }),
     },
     dailyAllergyPortion: {
       deleteMany: (args: unknown) => {

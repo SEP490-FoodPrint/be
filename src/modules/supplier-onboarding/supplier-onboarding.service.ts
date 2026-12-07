@@ -13,6 +13,12 @@ import {
   saveBatch1Snapshot,
 } from "../supply-order/fresh-demand.service";
 import { HttpError } from "../../utils/http-error";
+import {
+  batch1AttendanceDeadline,
+  formatVietnamDateTime,
+  minuteOfTime,
+} from "../school-time-window/batch1-meal";
+import { loadFullBatch1Meals } from "../supply-order/batch1-full-meals";
 import { assertIngredientHandlingUnlocked } from "../supply-round/pipeline-lock";
 import { uuid } from "../../utils/auth-validation";
 import { listScopes } from "../../utils/resource-access";
@@ -1119,8 +1125,10 @@ export function createOrderIntakeService(
       load: typeof loadFreshDemand;
       saveBatch1: typeof saveBatch1Snapshot;
     };
+    now?: () => Date;
   } = {},
 ) {
+  const now = dependencies.now ?? (() => new Date());
   const freshDemand = dependencies.freshDemand ?? {
     load: loadFreshDemand,
     saveBatch1: saveBatch1Snapshot,
@@ -1128,6 +1136,50 @@ export function createOrderIntakeService(
   const orderRepository = dependencies.repository ?? supplierOrderRepository;
   const guard = dependencies.guard ?? intakeAccess;
   const writeOrder = dependencies.write ?? write;
+  /**
+   * Đợt 1 đồ tươi theo ngày của ngày giao D (specs/next-day-attendance FR-010, FR-011): mốc "Tạo yêu cầu
+   * nhập hàng đợt 1" của BGH tính trên chính ngày D là hạn chót: tạo/gửi trước mốc được, sau mốc thì không.
+   * Khi tạo (`checkOpen`), trường có bữa sáng còn phải đợi điểm danh ngày D đóng (mốc − 30 phút) để bản
+   * chụp suất là số cuối. Chưa cấu hình mốc thì không chặn.
+   */
+  async function assertDailyBatch1Window(
+    tx: Prisma.TransactionClient,
+    schoolId: string,
+    deliveryDate: Date,
+    checkOpen: boolean,
+  ) {
+    const milestone = await tx.schoolProcessWindow.findFirst({
+      where: { schoolId, process: "SUPPLY_REQUEST_BATCH_1" },
+      select: { timeOfDay: true },
+    });
+    if (!milestone) return;
+    const day = deliveryDate
+      .toISOString()
+      .slice(0, 10)
+      .split("-")
+      .reverse()
+      .join("/");
+    const dueAt = new Date(
+      deliveryDate.getTime() +
+        (minuteOfTime(milestone.timeOfDay) - 7 * 60) * 60 * 1000,
+    );
+    if (now() > dueAt)
+      throw new HttpError(
+        409,
+        `Đã qua mốc "Tạo yêu cầu nhập hàng đợt 1" của ngày giao ${day} (${formatVietnamDateTime(dueAt)}): không tạo, gửi Đợt 1 ngày này nữa.`,
+      );
+    if (!checkOpen || !(await loadFullBatch1Meals(tx, schoolId)).size) return;
+    const closesAt = batch1AttendanceDeadline(
+      deliveryDate,
+      milestone.timeOfDay,
+    );
+    if (now() <= closesAt)
+      throw new HttpError(
+        409,
+        `Điểm danh ngày giao ${day} chưa đóng (đóng lúc ${formatVietnamDateTime(closesAt)}). Tạo yêu cầu Đợt 1 sau thời điểm này.`,
+      );
+  }
+
   async function createOrderDraft(
     principal: AuthPrincipal,
     body: OrderDraftRequestDTO,
@@ -1192,6 +1244,7 @@ export function createOrderIntakeService(
               409,
               'Đợt 1 đồ tươi tạo theo tuần: dùng "Tạo yêu cầu Đợt 1 theo tuần" ở màn Đồ tươi.',
             );
+          await assertDailyBatch1Window(tx, schoolId, body.deliveryDate, true);
         }
         if (body.orderType === "DIRECT_USE" && body.batchNo === 2) {
           // Mỗi lớp chốt đủ các bữa có thực đơn cho khối (UC 22).
@@ -1337,6 +1390,18 @@ export function createOrderIntakeService(
           operation: "SCHOOL_SEND_ORDER",
           orderId: id,
         });
+        // Đợt 1 theo ngày (đơn tuần tạo thẳng trạng thái đã gửi, không qua đây): không gửi sau mốc BGH.
+        if (
+          order.orderType === "DIRECT_USE" &&
+          order.batchNo === 1 &&
+          !order.weekId
+        )
+          await assertDailyBatch1Window(
+            tx,
+            schoolId,
+            order.requestedDeliveryDate,
+            false,
+          );
         const contract = await orderRepository.findEligibleContract(
           tx,
           contractId,

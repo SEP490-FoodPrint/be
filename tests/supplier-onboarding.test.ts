@@ -415,6 +415,7 @@ function draftService(
   notFinalized: { name: string }[],
   batch1OrderMode: "WEEKLY_AUTO" | "DAILY_MANUAL" = "WEEKLY_AUTO",
   autoSentOrders = 0,
+  options: { batch1Milestone?: Date; now?: Date; breakfast?: boolean } = {},
 ) {
   const schoolActor = { ...testStaff, permissions: ["supply_request.create"] };
   // Lớp chưa chốt: thiếu bản chốt của bữa có thực đơn (thực đơn toàn trường bữa trưa).
@@ -424,6 +425,31 @@ function draftService(
     },
     // specs/batch1-auto-send-run: số đơn hệ thống đã tự gửi cùng ngày, cùng đợt.
     supplyRequest: { count: () => Promise.resolve(autoSentOrders) },
+    // specs/next-day-attendance FR-010: mốc tạo yêu cầu Đợt 1 của BGH; trường có bữa sáng khi có
+    // hai mốc nhận hàng và bữa phát giữa hai mốc.
+    schoolProcessWindow: {
+      findMany: () =>
+        Promise.resolve(
+          options.breakfast
+            ? [
+                {
+                  process: "DELIVERY_RECEIPT_BATCH_1",
+                  timeOfDay: new Date("1970-01-01T06:00:00.000Z"),
+                },
+                {
+                  process: "DELIVERY_RECEIPT_BATCH_2",
+                  timeOfDay: new Date("1970-01-01T09:00:00.000Z"),
+                },
+              ]
+            : [],
+        ),
+      findFirst: () =>
+        Promise.resolve(
+          options.batch1Milestone
+            ? { timeOfDay: options.batch1Milestone }
+            : null,
+        ),
+    },
     class: {
       findMany: () =>
         Promise.resolve(
@@ -451,11 +477,20 @@ function draftService(
         ]),
     },
     schoolMeal: {
-      findMany: () => Promise.resolve([{ code: "LUNCH", sortOrder: 10 }]),
+      findMany: () =>
+        Promise.resolve([
+          { code: "LUNCH", sortOrder: 10, servingStart: null },
+          {
+            code: "MEAL_3",
+            sortOrder: 5,
+            servingStart: new Date("1970-01-01T07:00:00.000Z"),
+          },
+        ]),
     },
   } as unknown as Prisma.TransactionClient;
   let created: Record<string, unknown> | undefined;
   const service = createOrderIntakeService({
+    ...(options.now ? { now: () => options.now! } : {}),
     write: (_p, _s, operation) =>
       operation(tx, schoolActor, schoolActor.schoolId!),
     guard: { assertAccess: () => Promise.resolve(schoolActor) },
@@ -534,6 +569,110 @@ void test("auto-send: manual fresh order is blocked once the system already sent
     { statusCode: 409, message: /Hệ thống đã tự gửi đơn Đợt 1/ },
   );
   assert.equal(created(), undefined);
+});
+
+void test("specs/next-day-attendance FR-010: trường có bữa sáng tạo Đợt 1 sau khi điểm danh ngày giao đã đóng, trước mốc BGH vẫn được", async () => {
+  const principal = { ...testStaff, permissions: ["supply_request.create"] };
+  const milestone = new Date("1970-01-01T05:00:00.000Z");
+  const attempt = async (now: string, breakfast = true) => {
+    const { service, created } = draftService(
+      "DIRECT_USE",
+      [],
+      "DAILY_MANUAL",
+      0,
+      { batch1Milestone: milestone, now: new Date(now), breakfast },
+    );
+    try {
+      await service.createOrderDraft(
+        principal,
+        orderPayload({ ...baseOrder, orderType: "DIRECT_USE", batchNo: 1 }),
+      );
+      return { message: "", created: created() };
+    } catch (error) {
+      return { message: (error as Error).message, created: created() };
+    }
+  };
+  // Giao 21/11, mốc BGH 05:00 -> điểm danh đóng 04:30 21/11 (20/11 21:30Z).
+  const afternoon = await attempt("2026-11-20T07:00:00.000Z");
+  assert.match(
+    afternoon.message,
+    /Điểm danh ngày giao 21\/11\/2026 chưa đóng \(đóng lúc 04:30 21\/11\/2026\)/,
+  );
+  assert.equal(afternoon.created, undefined);
+  assert.match(
+    (await attempt("2026-11-20T21:30:00.000Z")).message,
+    /chưa đóng/,
+  );
+  // 04:31: điểm danh đã đóng, chưa tới mốc 05:00 của BGH vẫn tạo được (qua bước chặn giờ).
+  assert.doesNotMatch(
+    (await attempt("2026-11-20T21:31:00.000Z")).message,
+    /chưa đóng/,
+  );
+  // Trường không có bữa sáng: không chặn theo điểm danh.
+  assert.doesNotMatch(
+    (await attempt("2026-11-20T07:00:00.000Z", false)).message,
+    /chưa đóng/,
+  );
+  // Mốc 05:00 của BGH là hạn chót: đúng 05:00 vẫn tạo được, 05:01 thì không (cả trường không có bữa sáng).
+  assert.doesNotMatch(
+    (await attempt("2026-11-20T22:00:00.000Z")).message,
+    /chưa đóng|Đã qua mốc/,
+  );
+  const late = await attempt("2026-11-20T22:01:00.000Z");
+  assert.match(
+    late.message,
+    /Đã qua mốc "Tạo yêu cầu nhập hàng đợt 1" của ngày giao 21\/11\/2026 \(05:00 21\/11\/2026\)/,
+  );
+  assert.equal(late.created, undefined);
+  assert.match(
+    (await attempt("2026-11-20T22:01:00.000Z", false)).message,
+    /Đã qua mốc/,
+  );
+});
+
+void test("specs/next-day-attendance FR-011: đơn nháp Đợt 1 theo ngày không gửi NCC sau mốc BGH; đơn tuần không bị chặn", async () => {
+  const schoolActor = { ...testStaff, permissions: ["supply_request.create"] };
+  const tx = {
+    schoolProcessWindow: {
+      findFirst: () =>
+        Promise.resolve({ timeOfDay: new Date("1970-01-01T05:00:00.000Z") }),
+    },
+  } as unknown as Prisma.TransactionClient;
+  const serviceFor = (weekId: string | null) =>
+    createOrderIntakeService({
+      now: () => new Date("2026-11-20T22:01:00.000Z"),
+      write: (_p, _s, operation) =>
+        operation(tx, schoolActor, schoolActor.schoolId!),
+      guard: { assertAccess: () => Promise.resolve(schoolActor) },
+      repository: {
+        ...supplierOrderRepository,
+        findOwner: () => Promise.resolve({ supplierId: id }),
+        findOrderForSend: () =>
+          Promise.resolve({
+            id,
+            supplierId: id,
+            status: "DRAFT",
+            contractId: null,
+            orderType: "DIRECT_USE",
+            batchNo: 1,
+            weekId,
+            requestedDeliveryDate: new Date("2026-11-21T00:00:00.000Z"),
+            supplyRequestItems: [{ id }],
+          } as unknown as NonNullable<
+            Awaited<ReturnType<typeof supplierOrderRepository.findOrderForSend>>
+          >),
+        findEligibleContract: () => Promise.resolve(null),
+      },
+    });
+  await assert.rejects(
+    () => serviceFor(null).sendOrder(schoolActor, { id }, { contractId: id }),
+    { statusCode: 409, message: /Đã qua mốc/ },
+  );
+  // Đơn tuần đi qua bước hợp đồng (ở đây không có hợp đồng), không bị chặn theo mốc ngày.
+  await assert.rejects(
+    () => serviceFor(id).sendOrder(schoolActor, { id }, { contractId: id }),
+    { statusCode: 409, message: /hợp đồng/ },
+  );
 });
 
 void test("T3/T4: batch 2 rule follows batchNo, never requestNo", async () => {

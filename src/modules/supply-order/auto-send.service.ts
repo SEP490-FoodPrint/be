@@ -2,12 +2,13 @@
  * Nhập tự động (specs/batch1-auto-send-run): trường bật "Nhập tự động" thì hệ thống tự tạo và gửi đơn đồ tươi
  * cho nhà cung cấp đúng mốc của BGH, BQL NL không phải bấm tạo nhưng vẫn theo dõi đơn như bình thường.
  *
- * - Theo ngày + tự động: Đợt 1 gửi lúc mốc "Tạo yêu cầu nhập hàng đợt 1" của ngày liền trước ngày giao
- *   (cho ngày học kế tiếp; đơn Thứ Hai gửi vào Chủ nhật); Đợt 2 gửi lúc mốc "Tạo yêu cầu nhập hàng đợt 2"
- *   của ngày giao, lớp chưa chốt thì lấy đủ sĩ số bán trú.
+ * - Theo ngày + tự động: Đợt 1 gửi lúc mốc "Tạo yêu cầu nhập hàng đợt 1" của chính ngày giao (ngày học),
+ *   như BQL NL tạo tay; Đợt 2 gửi lúc mốc "Tạo yêu cầu nhập hàng đợt 2" của ngày giao, lớp chưa chốt thì
+ *   lấy đủ sĩ số bán trú (specs/next-day-attendance FR-007).
  * - Theo tuần + tự động: chỉ Đợt 2 tự gửi; Đợt 1 vẫn là yêu cầu tuần do BQL NL tạo.
- * - Không gửi được (chưa có thực đơn duyệt, hợp đồng hết hiệu lực...) thì báo email BQL NL, mỗi lý do một lần;
- *   job thử lại ở lượt sau khi trường đã xử lý.
+ * - Mốc của BGH là hạn chót: hệ thống gửi lúc mốc − 2 phút (`AUTO_SEND_LEAD_MINUTES`), chỉ trong khoảng
+ *   [mốc − 2 phút, mốc], không gửi sau mốc (specs/next-day-attendance FR-012).
+ * - Không gửi được (chưa có thực đơn duyệt, hợp đồng hết hiệu lực...) thì báo email BQL NL, mỗi lý do một lần.
  */
 import { createHash } from "node:crypto";
 import type { PrismaClient } from "../../generated/prisma/client";
@@ -55,6 +56,41 @@ export function vietnamAt(date: Date, time: Date): Date {
 
 export type AutoSendDue = { batchNo: 1 | 2; date: Date };
 
+/** Hệ thống gửi đơn trước mốc của BGH bao nhiêu phút (specs/next-day-attendance FR-012). */
+export const AUTO_SEND_LEAD_MINUTES = 2;
+const LEAD_MS = AUTO_SEND_LEAD_MINUTES * 60 * 1000;
+
+/** Mốc tạo yêu cầu của từng đợt trường tự gửi (theo ngày: Đợt 1 và Đợt 2; theo tuần: Đợt 2). */
+function autoSendMilestones(school: DueSchool) {
+  const time = (process: string) =>
+    school.processWindows.find((row) => row.process === process)?.timeOfDay ??
+    null;
+  const rows: { batchNo: 1 | 2; time: Date }[] = [];
+  const batch1 = time("SUPPLY_REQUEST_BATCH_1");
+  if (school.batch1OrderMode === "DAILY_MANUAL" && batch1)
+    rows.push({ batchNo: 1, time: batch1 });
+  const batch2 = time("SUPPLY_REQUEST_BATCH_2");
+  if (batch2) rows.push({ batchNo: 2, time: batch2 });
+  return rows;
+}
+
+/** Lần chạy kế tiếp sau `now` của trường: mốc − 2 phút gần nhất của ngày học (tìm trong 31 ngày). */
+export function nextAutoSendAt(school: DueSchool, now: Date): Date | null {
+  const milestones = autoSendMilestones(school);
+  if (!milestones.length) return null;
+  const today = vietnamDate(now);
+  for (let offset = 0; offset <= 31; offset++) {
+    const day = addDays(today, offset);
+    if (!isSchoolDay(day, school.academicYears)) continue;
+    const next = milestones
+      .map(({ time }) => vietnamAt(day, time).getTime() - LEAD_MS)
+      .filter((at) => at > now.getTime())
+      .sort((a, b) => a - b)[0];
+    if (next !== undefined) return new Date(next);
+  }
+  return null;
+}
+
 type DueSchool = Pick<AutoSendSchool, "batch1OrderMode" | "processWindows"> & {
   academicYears: readonly ReminderAcademicYear[];
 };
@@ -73,25 +109,14 @@ export function nextSchoolDay(
 
 /** Đợt cần tự gửi lúc `now` (thuần, test được). */
 export function dueAutoSends(school: DueSchool, now: Date): AutoSendDue[] {
-  const time = (process: string) =>
-    school.processWindows.find((row) => row.process === process)?.timeOfDay ??
-    null;
   const today = vietnamDate(now);
-  const due: AutoSendDue[] = [];
-  const batch1 = time("SUPPLY_REQUEST_BATCH_1");
-  if (school.batch1OrderMode === "DAILY_MANUAL" && batch1) {
-    const date = nextSchoolDay(today, school.academicYears);
-    if (date && now >= vietnamAt(addDays(date, -1), batch1))
-      due.push({ batchNo: 1, date });
-  }
-  const batch2 = time("SUPPLY_REQUEST_BATCH_2");
-  if (
-    batch2 &&
-    isSchoolDay(today, school.academicYears) &&
-    now >= vietnamAt(today, batch2)
-  )
-    due.push({ batchNo: 2, date: today });
-  return due;
+  if (!isSchoolDay(today, school.academicYears)) return [];
+  return autoSendMilestones(school)
+    .filter(({ time }) => {
+      const at = vietnamAt(today, time).getTime();
+      return now.getTime() >= at - LEAD_MS && now.getTime() <= at;
+    })
+    .map(({ batchNo }) => ({ batchNo, date: today }));
 }
 
 /** Lượng đặt của một dòng (Đợt 2 đơn vị đếm đã làm tròn trần). */
@@ -150,7 +175,7 @@ export function createAutoSendService(
         intro: [
           `Trường đang bật "Nhập tự động" nhưng hệ thống chưa tự gửi được đơn đồ tươi ${batch} giao ngày ${day} cho nhà cung cấp.`,
           `Lý do: ${reason}`,
-          "Vui lòng xử lý (duyệt thực đơn, gia hạn hợp đồng...). Hệ thống tự thử gửi lại sau vài phút.",
+          "Hệ thống không tự gửi lại sau mốc của Ban Giám hiệu. Vui lòng xử lý (duyệt thực đơn, gia hạn hợp đồng...) và tạo đơn ở màn Đồ tươi trước mốc nếu còn kịp.",
         ],
         fields: [
           { label: "Trường", value: school.name },
@@ -379,6 +404,23 @@ export function createAutoSendService(
         }
       }
       return sent;
+    },
+
+    /** Thời điểm cần chạy tiếp theo (mốc − 2 phút gần nhất của mọi trường bật nhập tự động). */
+    async nextRunAt(): Promise<Date | null> {
+      const db = await deps.connect();
+      const now = deps.now();
+      const today = vietnamDate(now);
+      const schools = await deps.repository.schools(db, {
+        from: today,
+        to: addDays(today, 31),
+      });
+      let next: Date | null = null;
+      for (const school of schools) {
+        const at = nextAutoSendAt(school, now);
+        if (at && (!next || at < next)) next = at;
+      }
+      return next;
     },
   };
 }
