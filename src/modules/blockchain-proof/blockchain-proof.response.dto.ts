@@ -157,6 +157,117 @@ export interface BlockchainProofChainResponseDTO {
   nodes: (BlockchainProofVersionResponseDTO & { links: ProofLinkCheckDTO[] })[];
 }
 
+/** Entry points of the investigation trace (specs/reverse-trace-graph). */
+export type TraceNodeType =
+  "delivery" | "lot" | "cooking-batch" | "sample" | "allocation";
+
+/** One candidate found for a business code; the board picks one to trace. */
+export interface TraceSearchResultDTO {
+  nodeType: TraceNodeType;
+  id: string;
+  title: string;
+  subtitle: string | null;
+  /** The day the record belongs to, when one is known. */
+  date: string | null;
+}
+
+export interface TraceMealDTO {
+  date: string;
+  mealType: string;
+  mealName: string | null;
+}
+
+/**
+ * "Phạm vi cần kiểm tra": distinct counts over the traversal, portions per
+ * dish (never summed across dishes). Not an incident conclusion.
+ */
+export interface TraceImpactDTO {
+  suppliers: number;
+  deliveries: number;
+  lots: number;
+  batches: number;
+  dishes: number;
+  samples: number;
+  classes: number;
+  allocations: number;
+  portionsByDish: { dish: string; portions: number }[];
+  meals: TraceMealDTO[];
+  /** Shared-seasoning use of a lot: whole-school meals, listed apart on purpose. */
+  seasoningMeals: TraceMealDTO[];
+  truncated: boolean;
+}
+
+/** The two-direction tree around the traced record. */
+export interface TraceResultTreeDTO {
+  upstream: {
+    suppliers: {
+      id: string;
+      name: string;
+      deliveries: {
+        id: string;
+        deliveryNo: string;
+        status: string;
+        receivedAt: string | null;
+        lots: { id: string; lotCode: string; ingredientName: string }[];
+      }[];
+    }[];
+  };
+  downstream: {
+    batches: {
+      id: string;
+      batchCode: string;
+      status: string;
+      completedAt: string | null;
+      serviceDate: string;
+      mealType: string;
+      mealName: string | null;
+      dishes: string[];
+      /** Lots of the traversal this batch used; keys into upstream lots. */
+      lotIds: string[];
+      samples: {
+        id: string;
+        dishName: string;
+        status: string;
+        sampledAt: string | null;
+        disposedAt: string | null;
+      }[];
+      classes: {
+        classId: string;
+        className: string;
+        dishName: string;
+        portions: number;
+        status: string;
+        distributedAt: string | null;
+        date: string;
+        mealType: string;
+      }[];
+    }[];
+    /** Meals where a traced lot was shared seasoning: applies to the whole school. */
+    seasoningMeals: TraceMealDTO[];
+  };
+}
+
+export interface BlockchainProofTraceResponseDTO extends TraceResultTreeDTO {
+  root: {
+    nodeType: TraceNodeType;
+    id: string;
+    label: string;
+  };
+  /** Every proof of a record inside the traversal, newest version last. */
+  proofs: (BlockchainProofVersionResponseDTO & {
+    links: ProofLinkCheckDTO[];
+  })[];
+  impact: TraceImpactDTO;
+  /** Tiers cut at their cap, with the real total; nothing is dropped silently. */
+  truncated: { layer: string; total: number }[];
+  /** Present when `verify=true`: how many confirmed proofs were re-checked now. */
+  verification: {
+    verifiedCount: number;
+    /** True when more confirmed proofs existed than the per-request cap. */
+    truncated: boolean;
+  } | null;
+}
+
 /** Result of looking a transaction hash or record id up (specs/blockchain-hash-lookup). */
 export type BlockchainProofLookupVerdict =
   "MATCH" | "MISMATCH" | "NOT_ON_CHAIN" | "UNCHECKED";

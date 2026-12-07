@@ -77,6 +77,31 @@ export const publicGradeChainQuerySchema = z.strictObject({
   verify,
 });
 
+/** Entry points of the investigation trace (specs/reverse-trace-graph). */
+const traceNodeType = z.enum(
+  ["delivery", "lot", "cooking-batch", "sample", "allocation"],
+  { error: "Loại bản ghi truy xuất không hợp lệ" },
+);
+
+/** Business-code searches; transaction hashes keep using `GET /lookup`. */
+export const traceSearchQuerySchema = z.strictObject({
+  type: z.enum(["delivery", "lot", "cooking-batch"], {
+    error: "Loại tìm kiếm không hợp lệ",
+  }),
+  q: z
+    .string({ error: "Từ khóa tìm kiếm không hợp lệ" })
+    .trim()
+    .min(2, { error: "Từ khóa tìm kiếm cần ít nhất 2 ký tự" })
+    .max(120, { error: "Từ khóa tìm kiếm tối đa 120 ký tự" }),
+});
+
+export const traceParamsSchema = z.strictObject({
+  nodeType: traceNodeType,
+  id: requestUuidSchema,
+});
+
+export const traceQuerySchema = z.strictObject({ verify });
+
 /** A transaction hash or on-chain record id: `0x` + 64 hex, kept lowercase as stored. */
 export const lookupQuerySchema = z.strictObject({
   hash: z
@@ -112,3 +137,9 @@ export const validatePublicGradeChainQuery = (value: unknown) =>
   parseRequest(publicGradeChainQuerySchema, value);
 export const validateLookupQuery = (value: unknown) =>
   parseRequest(lookupQuerySchema, value);
+export const validateTraceSearchQuery = (value: unknown) =>
+  parseRequest(traceSearchQuerySchema, value);
+export const validateTraceParams = (value: unknown) =>
+  parseRequest(traceParamsSchema, value);
+export const validateTraceQuery = (value: unknown) =>
+  parseRequest(traceQuerySchema, value);
