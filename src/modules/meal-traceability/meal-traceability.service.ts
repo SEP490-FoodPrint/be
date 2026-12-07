@@ -8,6 +8,7 @@ import type {
   GradeDeliveryDto,
   GradeDeliveryLotDto,
   GradeBatchDto,
+  GradeBatchLotDto,
   RetainedSampleDto,
   DeliveryApprovalDto,
 } from "./meal-traceability.response.dto";
@@ -241,6 +242,7 @@ function buildDishTraceDto(input: DishBuildInput): GradeDishTraceDto {
       confirmedAt: iso(cb.confirmedAt),
       completedAt: iso(cb.completedAt),
       retainedSample: retainedSampleOf(cbd),
+      lots: batchLotsOf(cb, dishId),
     }))
     .sort((a, b) => a.batchCode.localeCompare(b.batchCode));
 
@@ -292,6 +294,38 @@ function buildDishTraceDto(input: DishBuildInput): GradeDishTraceDto {
     suppliers: supplierList,
     batches,
   };
+}
+
+/**
+ * Các lô đã dùng cho một món trong một mẻ nấu. Không truy vấn thêm: quan hệ này
+ * đã nằm trong `cookingBatchTraceInclude`, cùng chỗ mà `attachCookingBatchLots`
+ * dùng để dựng cây nhà cung cấp.
+ *
+ * Trước đây trang chỉ nói "mẻ này có mẫu lưu" và, ở một nhánh khác, "nhà cung
+ * cấp này đã giao những lô này" — không chỗ nào nối hai việc lại, nên người đọc
+ * thấy một mẻ nấu mà không truy được nó dùng lô nào của ai.
+ */
+function batchLotsOf(
+  cb: ProgressiveCookingBatchRecord,
+  dishId: string,
+): GradeBatchLotDto[] {
+  const seen = new Set<string>();
+  const lots: GradeBatchLotDto[] = [];
+  for (const entry of cb.cookingBatchLots) {
+    if (entry.dishId !== dishId) continue;
+    const lot = entry.IngredientLot;
+    if (seen.has(lot.id)) continue;
+    seen.add(lot.id);
+    const item = lot.DeliveryItem;
+    lots.push({
+      ingredientLotId: lot.id,
+      lotCode: lot.lotCode,
+      ingredientName: item.ingredientNameSnapshot ?? item.Ingredient.name,
+      deliveryNo: item.Delivery.deliveryNo,
+      supplierName: item.Delivery.Supplier.name,
+    });
+  }
+  return lots.sort((a, b) => a.lotCode.localeCompare(b.lotCode, "vi"));
 }
 
 function attachCookingBatchLots(
