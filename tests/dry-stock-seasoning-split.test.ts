@@ -102,6 +102,10 @@ function dishFixture(savedLines: Line[] = [main(RICE)]) {
       }),
     },
     menuDayDish: { findMany: () => Promise.resolve([]) },
+    cookingBatch: { findMany: () => Promise.resolve([]) },
+    cookingBatchDish: { findMany: () => Promise.resolve([]) },
+    supplyRoundDishPlan: { findMany: () => Promise.resolve([]) },
+    supplyRoundLeftover: { findMany: () => Promise.resolve([]) },
     schoolDishCategory: { findMany: () => Promise.resolve([]) },
     dishIngredientEntry: { deleteMany: () => Promise.resolve({ count: 1 }) },
     dish: {

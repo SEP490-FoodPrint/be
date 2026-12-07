@@ -6919,4 +6919,134 @@ void test("versioned migrations on a fresh disposable local PostgreSQL database"
       }
     },
   );
+
+  await context.test(
+    "dish_versions: enforces version chain FK/unique/self-check and active-only dish name uniqueness",
+    async () => {
+      const migration = "20261231000200_dish_versions";
+      assert(migrationNames.includes(migration));
+      const name = `foodprint_migration_test_dish_ver_${randomUUID().replaceAll("-", "").slice(0, 16)}`;
+      await db.query(`CREATE DATABASE "${name}"`);
+      recordLocalTestDatabase(name);
+      const isolated = new URL(url);
+      isolated.pathname = `/${name}`;
+      const client = new Client({ connectionString: isolated.toString() });
+      const one = async (sql: string, values: unknown[] = []) =>
+        (await client.query<{ id: string }>(sql, values)).rows[0].id;
+      try {
+        await client.connect();
+        await client.query(
+          "CREATE SCHEMA IF NOT EXISTS foodprint; SET search_path = foodprint, public;",
+        );
+        for (const previous of migrationNames.filter(
+          (value) => value < migration,
+        ))
+          await client.query(
+            await readFile(
+              path.join(root, "prisma/migrations", previous, "migration.sql"),
+              "utf8",
+            ),
+          );
+
+        const schoolId = await one(
+          "INSERT INTO foodprint.schools(name) VALUES ('Dish version school') RETURNING id",
+        );
+        const v1 = await one(
+          "INSERT INTO foodprint.dishes(school_id,name,standard_quantity,standard_unit) VALUES ($1,'Canh chua',150,'g') RETURNING id",
+          [schoolId],
+        );
+
+        await client.query(
+          await readFile(
+            path.join(root, "prisma/migrations", migration, "migration.sql"),
+            "utf8",
+          ),
+        );
+
+        // Ràng buộc UNIQUE cũ (school_id, name) đã bị gỡ.
+        assert.equal(
+          (
+            await client.query<{ count: number }>(
+              "SELECT count(*)::int AS count FROM pg_constraint WHERE conrelid='foodprint.dishes'::regclass AND conname='dishes_school_id_name_key'",
+            )
+          ).rows[0].count,
+          0,
+        );
+
+        // FK previous_dish_id chặn id không tồn tại.
+        await assert.rejects(
+          client.query(
+            "INSERT INTO foodprint.dishes(school_id,name,standard_quantity,standard_unit,previous_dish_id) VALUES ($1,'Món mồ côi',100,'g',$2)",
+            [schoolId, randomUUID()],
+          ),
+          (error) => sqlState(error, "23503", "dishes_previous_dish_id_fkey"),
+        );
+
+        // CHECK chk_dishes_previous_not_self chặn tự trỏ chính mình.
+        const selfId = randomUUID();
+        await assert.rejects(
+          client.query(
+            "INSERT INTO foodprint.dishes(id,school_id,name,standard_quantity,standard_unit,previous_dish_id) VALUES ($1,$2,'Tự trỏ',100,'g',$1)",
+            [selfId, schoolId],
+          ),
+          (error) => sqlState(error, "23514", "chk_dishes_previous_not_self"),
+        );
+        await assert.rejects(
+          client.query(
+            "UPDATE foodprint.dishes SET previous_dish_id=id WHERE id=$1",
+            [v1],
+          ),
+          (error) => sqlState(error, "23514", "chk_dishes_previous_not_self"),
+        );
+
+        // Chuyển v1 sang INACTIVE thì tạo v2 trùng tên thành công.
+        await client.query(
+          "UPDATE foodprint.dishes SET status='INACTIVE' WHERE id=$1",
+          [v1],
+        );
+        const v2 = await one(
+          "INSERT INTO foodprint.dishes(school_id,name,standard_quantity,standard_unit,previous_dish_id) VALUES ($1,'Canh chua',160,'g',$2) RETURNING id",
+          [schoolId, v1],
+        );
+
+        // Chặn tạo thêm bản thứ hai trỏ tới cùng previous_dish_id (uq_dishes_previous_dish_id).
+        await assert.rejects(
+          client.query(
+            "INSERT INTO foodprint.dishes(school_id,name,standard_quantity,standard_unit,previous_dish_id) VALUES ($1,'Canh chua nhánh 2',160,'g',$2)",
+            [schoolId, v1],
+          ),
+          (error) => sqlState(error, "23505", "uq_dishes_previous_dish_id"),
+        );
+
+        // Chặn hai món ACTIVE trùng tên trong cùng trường (uq_dishes_school_active_name).
+        await assert.rejects(
+          client.query(
+            "INSERT INTO foodprint.dishes(school_id,name,standard_quantity,standard_unit) VALUES ($1,'Canh chua',200,'g')",
+            [schoolId],
+          ),
+          (error) => sqlState(error, "23505", "uq_dishes_school_active_name"),
+        );
+
+        // Cho phép nhiều món INACTIVE trùng tên và nhiều món có previous_dish_id IS NULL.
+        await client.query(
+          "INSERT INTO foodprint.dishes(school_id,name,standard_quantity,standard_unit,status) VALUES ($1,'Canh chua',140,'g','INACTIVE'),($1,'Món khác',100,'g','ACTIVE')",
+          [schoolId],
+        );
+
+        // FK RESTRICT chặn xoá bản cũ khi đang được bản mới trỏ tới.
+        await assert.rejects(
+          client.query("DELETE FROM foodprint.dishes WHERE id=$1", [v1]),
+          (error) =>
+            (sqlState(error, "23503") || sqlState(error, "23001")) &&
+            "constraint" in (error as object) &&
+            (error as { constraint?: string }).constraint ===
+              "dishes_previous_dish_id_fkey",
+        );
+        assert.ok(v2);
+      } finally {
+        await client.end();
+        await db.query(`DROP DATABASE "${name}"`);
+      }
+    },
+  );
 });

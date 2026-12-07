@@ -17,10 +17,17 @@ import {
   DUPLICATE_DISH_NAME,
   createDishListRepository,
   dishRecipeRepository as recipes,
+  type DishEditState,
   type DishListReader,
 } from "./dish.repository";
+import { replaceDishInEditableMenus } from "../menu/menu-dish-replacement";
 import type { DishRecipeWrite } from "./dish.request.dto";
-import type { DishListItemDTO, DishRecipeDTO } from "./dish.response.dto";
+import type {
+  DishListItemDTO,
+  DishRecipeDTO,
+  DishSaveResponseDTO,
+  DishVersionListDTO,
+} from "./dish.response.dto";
 import type { DishCategoryOptionDTO } from "./dish.response.dto";
 import { listScopes } from "../../utils/resource-access";
 import type { PrismaClient } from "../../generated/prisma/client";
@@ -67,7 +74,10 @@ export const dishCategoryOptions: DishCategoryOptionDTO[] = [
   { key: "SOUP", label: "Món canh" },
   { key: "DESSERT", label: "Món phụ / Tráng miệng" },
 ];
-function recipeDTO(row: RecipeRows[number], lockedUntil?: Date): DishRecipeDTO {
+function recipeDTO(
+  row: RecipeRows[number],
+  editState?: DishEditState,
+): DishRecipeDTO {
   const lines = row.dishIngredientEntries.map((r) => ({
     ingredientEntryId: r.ingredientEntryId,
     ingredientId: r.IngredientEntry.ingredientId,
@@ -81,6 +91,7 @@ function recipeDTO(row: RecipeRows[number], lockedUntil?: Date): DishRecipeDTO {
     requiredQuantity: r.requiredQuantity.toString(),
     unit: r.unit,
   }));
+  const previousDishId = row.previousDishId ?? null;
   return {
     id: row.id,
     name: row.name,
@@ -89,9 +100,14 @@ function recipeDTO(row: RecipeRows[number], lockedUntil?: Date): DishRecipeDTO {
     categoryLabel: row.schoolCategory?.name ?? null,
     description: row.description,
     editLock: {
-      locked: Boolean(lockedUntil),
-      lockedUntil: lockedUntil ? isoDateOnly(lockedUntil) : null,
+      locked: editState?.mode === "LOCKED",
+      lockedUntil: editState?.lockedUntil
+        ? isoDateOnly(editState.lockedUntil)
+        : null,
     },
+    editMode: editState?.mode ?? "IN_PLACE",
+    previousDishId,
+    hasVersions: previousDishId !== null,
     standardQuantity: row.standardQuantity.toString(),
     standardUnit: row.standardUnit,
     gradeRecipes: (row.gradeRecipes ?? []).map((profile) => ({
@@ -321,18 +337,13 @@ export function assertDishEditable(lockedUntil: Date | undefined) {
   );
 }
 
-/** Tên món không phân biệt hoa thường phải chưa có trong trường (trừ chính món đang sửa). */
+/** Tên món không phân biệt hoa thường phải chưa có trong các món ACTIVE của trường (trừ id đang sửa/thay thế). */
 export function assertDishNameFree(
   found: { id: string; status: string } | null,
   id?: string,
 ) {
-  if (!found || found.id === id) return;
-  throw new HttpError(
-    409,
-    found.status === "ACTIVE"
-      ? DUPLICATE_DISH_NAME
-      : "Tên món trùng với món đã ngừng dùng. Đặt tên khác.",
-  );
+  if (!found || found.status !== "ACTIVE" || found.id === id) return;
+  throw new HttpError(409, DUPLICATE_DISH_NAME);
 }
 
 export function createDishRecipeService(
@@ -419,7 +430,7 @@ export function createDishRecipeService(
             (query.page - 1) * query.limit,
             query.limit,
           );
-          const locks = await recipes.editLocks(
+          const modes = await recipes.editModes(
             tx,
             schoolId,
             rows.map((row) => row.id),
@@ -432,7 +443,35 @@ export function createDishRecipeService(
                 label: item.name,
               }),
             ),
-            items: rows.map((row) => recipeDTO(row, locks.get(row.id))),
+            items: rows.map((row) => recipeDTO(row, modes.get(row.id))),
+          };
+        },
+      );
+    },
+    async versions(
+      id: string,
+      principal: AuthPrincipal,
+    ): Promise<DishVersionListDTO> {
+      const db = await connect();
+      return withSchoolTransaction(
+        db,
+        principal,
+        "menu.view",
+        async (tx, _actor, schoolId) => {
+          const rows = await recipes.versionChain(tx, schoolId, id);
+          if (!rows.length)
+            throw new HttpError(404, "Không tìm thấy món của trường");
+          return {
+            items: rows.map((row) => ({
+              id: row.id,
+              name: row.name,
+              status: row.status,
+              createdAt:
+                row.createdAt instanceof Date
+                  ? row.createdAt.toISOString()
+                  : new Date(row.createdAt).toISOString(),
+              isCurrent: row.status === "ACTIVE",
+            })),
           };
         },
       );
@@ -485,19 +524,25 @@ export function createDishRecipeService(
       id: string | undefined,
       input: DishRecipeWrite,
       principal: AuthPrincipal,
-    ) {
+    ): Promise<DishSaveResponseDTO> {
       const db = await connect();
       return withSchoolTransaction(
         db,
         principal,
         id ? "menu.update" : "menu.create",
         async (tx, _actor, schoolId) => {
-          if (id)
-            assertDishEditable(
-              (await recipes.editLocks(tx, schoolId, [id], vietnamToday())).get(
+          const previous = id
+            ? (await recipes.recipes(tx, schoolId, [id]))[0]
+            : undefined;
+          if (id && !previous)
+            throw new HttpError(404, "Không tìm thấy món của trường");
+          const editState = id
+            ? (await recipes.editModes(tx, schoolId, [id], vietnamToday())).get(
                 id,
-              ),
-            );
+              )
+            : undefined;
+          if (editState?.mode === "LOCKED")
+            assertDishEditable(editState.lockedUntil ?? undefined);
           assertDishNameFree(
             await recipes.dishByName(tx, schoolId, input.name),
             id,
@@ -546,9 +591,6 @@ export function createDishRecipeService(
               422,
               "Nguyên liệu phải thuộc kho trường và đang hoạt động",
             );
-          const previous = id
-            ? (await recipes.recipes(tx, schoolId, [id]))[0]
-            : undefined;
           const standardUnit = await resolveMeasurementUnit(
             tx,
             input.standardUnit,
@@ -610,6 +652,87 @@ export function createDishRecipeService(
               );
             schoolMealIds = meals.map((meal) => meal.id);
           }
+          if (editState?.mode === "NEW_VERSION" && id) {
+            const nextCategoryId =
+              categoryId !== undefined
+                ? categoryId
+                : (previous?.categoryId ?? null);
+            const row = await recipes.forkDish(
+              tx,
+              schoolId,
+              id,
+              input.name,
+              input.description ?? null,
+              { quantity: input.standardQuantity, unit: standardUnit.symbol },
+              nextCategoryId,
+              input.lines,
+            );
+            if (!row) throw new HttpError(404, "Không tìm thấy món của trường");
+            let forkMealIds = schoolMealIds;
+            if (forkMealIds === undefined && previous?.schoolMeals?.length) {
+              if (
+                previous.schoolMeals.every(
+                  (link) =>
+                    "schoolMealId" in link &&
+                    typeof link.schoolMealId === "string",
+                )
+              ) {
+                forkMealIds = previous.schoolMeals.map(
+                  (link) => link.schoolMealId,
+                );
+              } else {
+                forkMealIds = (
+                  await recipes.schoolMealsByCode(
+                    tx,
+                    schoolId,
+                    previous.schoolMeals.map((link) => link.schoolMeal.code),
+                  )
+                ).map((meal) => meal.id);
+              }
+            }
+            if (forkMealIds?.length) {
+              await recipes.replaceSchoolMeals(
+                tx,
+                schoolId,
+                row.id,
+                forkMealIds,
+                false,
+              );
+            }
+            const nextGradeRecipes =
+              input.gradeRecipes ??
+              previous?.gradeRecipes?.map((profile) => ({
+                gradeId: profile.gradeId,
+                portionQuantity: profile.portionQuantity.toString(),
+              }));
+            if (nextGradeRecipes?.length) {
+              await recipes.saveGradeRecipes(
+                tx,
+                schoolId,
+                row.id,
+                nextGradeRecipes,
+              );
+            }
+            const updatedMenuIds = await replaceDishInEditableMenus(
+              tx,
+              schoolId,
+              id,
+              row.id,
+              readDatabaseMealRecipe,
+            );
+            const finalRow =
+              forkMealIds?.length || nextGradeRecipes?.length
+                ? ((await recipes.recipes(tx, schoolId, [row.id]))[0] ?? row)
+                : row;
+            const finalEditState = (
+              await recipes.editModes(tx, schoolId, [row.id], vietnamToday())
+            ).get(row.id);
+            return {
+              ...recipeDTO(finalRow, finalEditState),
+              replacedDishId: id,
+              updatedMenuIds,
+            };
+          }
           const row = await recipes.save(
             tx,
             schoolId,
@@ -637,11 +760,15 @@ export function createDishRecipeService(
               input.gradeRecipes,
             );
           }
-          return recipeDTO(
+          const finalRow =
             schoolMealIds || input.gradeRecipes
-              ? (await recipes.recipes(tx, schoolId, [row.id]))[0]
-              : row,
-          );
+              ? ((await recipes.recipes(tx, schoolId, [row.id]))[0] ?? row)
+              : row;
+          return {
+            ...recipeDTO(finalRow, editState),
+            replacedDishId: null,
+            updatedMenuIds: [],
+          };
         },
       );
     },

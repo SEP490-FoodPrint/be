@@ -67,6 +67,15 @@ export const dishRecipeController = {
       ),
     );
   }),
+  versions: asyncHandler(async (req, res) => {
+    sendSuccess(
+      res,
+      await dishRecipeService.versions(
+        uuid(req.params.id),
+        requirePrincipal(req),
+      ),
+    );
+  }),
   options: asyncHandler(async (req, res) => {
     sendSuccess(res, await dishRecipeService.options(requirePrincipal(req)));
   }),

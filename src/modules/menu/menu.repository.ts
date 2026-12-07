@@ -755,6 +755,12 @@ export const menuRepository = {
   deleteMealSeasonings(client: Tx, meal: MealReference) {
     return client.menuMealSeasoning.deleteMany({ where: mealWhere(meal) });
   },
+  deleteMealIngredientsByMealId(client: Tx, meal: MealWriteReference) {
+    return client.menuDayDishIngredient.deleteMany({ where: meal });
+  },
+  deleteMealSeasoningsByMealId(client: Tx, meal: MealWriteReference) {
+    return client.menuMealSeasoning.deleteMany({ where: meal });
+  },
   insertMealIngredients(
     client: Tx,
     meal: MealWriteReference,
@@ -1001,7 +1007,7 @@ export const menuRepository = {
   },
   namedSchoolDish(client: Tx, schoolId: string, name: string) {
     return client.dish.findFirst({
-      where: { schoolId, name: name },
+      where: { schoolId, name: name, status: "ACTIVE" },
     });
   },
   saveMealDish(

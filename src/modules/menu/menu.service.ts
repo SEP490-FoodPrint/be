@@ -4,6 +4,11 @@ import { allergenMatches, avoidanceCovers } from "../../utils/allergy-match";
 import { kitchenRepository } from "../kitchen/kitchen.repository";
 import { Prisma, type PrismaClient } from "../../generated/prisma/client";
 import { readDatabaseMealRecipe } from "../dish/dish.service";
+import { dishRecipeRepository } from "../dish/dish.repository";
+import {
+  EDITABLE_MENU_STATUSES,
+  canEditMenuDay,
+} from "./menu-dish-replacement";
 
 import {
   menuRepository as repository,
@@ -1210,16 +1215,7 @@ function schoolToday() {
 }
 
 export { expandMenuHolidays } from "../../utils/menu-week";
-
-/** Chỉ sửa được thực đơn chưa gửi (DRAFT) hoặc bị BGH trả về (REVISION_REQUIRED); chờ duyệt và đã duyệt chỉ xem. */
-const EDITABLE_MENU_STATUSES = ["DRAFT", "REVISION_REQUIRED"];
-
-export function canEditMenuDay(dayStatus: string, weekStatus: string) {
-  return (
-    EDITABLE_MENU_STATUSES.includes(weekStatus) &&
-    EDITABLE_MENU_STATUSES.includes(dayStatus)
-  );
-}
+export { canEditMenuDay };
 
 export function assertMenuWeekEditable(
   status: string,
@@ -1227,7 +1223,7 @@ export function assertMenuWeekEditable(
 ) {
   if (status === "PENDING_APPROVAL")
     throw new HttpError(409, "Thực đơn đang chờ duyệt, không sửa được.");
-  if (!EDITABLE_MENU_STATUSES.includes(status))
+  if (!(EDITABLE_MENU_STATUSES as readonly string[]).includes(status))
     throw new HttpError(409, approvedMessage);
 }
 
@@ -1854,7 +1850,37 @@ function createMenuOperations(
 
       const desired: { dishId: string; mealType: string }[] = [];
 
+      const rawDayDishIds = [
+        ...new Set(
+          day.meals.flatMap((meal) =>
+            meal.dishes.flatMap((dish) => (dish.dishId ? [dish.dishId] : [])),
+          ),
+        ),
+      ];
+      const replacedDishes = rawDayDishIds.length
+        ? await dishRecipeRepository.latestActive(tx, schoolId, rawDayDishIds)
+        : new Map<string, string>();
+
       for (const meal of day.meals) {
+        if (replacedDishes.size) {
+          meal.dishes = meal.dishes.map((dish) =>
+            dish.dishId && replacedDishes.has(dish.dishId)
+              ? { ...dish, dishId: replacedDishes.get(dish.dishId)! }
+              : dish,
+          );
+          if (meal.portionGroups !== undefined) {
+            meal.portionGroups = meal.portionGroups.map((group) => ({
+              ...group,
+              dishIds: [
+                ...new Set(
+                  group.dishIds.map(
+                    (dishId) => replacedDishes.get(dishId) ?? dishId,
+                  ),
+                ),
+              ],
+            }));
+          }
+        }
         const write = {
           menuDayId: saved.id,
           ...mealForWrite(

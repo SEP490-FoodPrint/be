@@ -63,6 +63,12 @@ export function createDishRouter(
     requirePermission("menu.view"),
     dishRecipeController.preview,
   );
+  router.get(
+    "/:id/versions",
+    authHandler,
+    requirePermission("menu.view"),
+    dishRecipeController.versions,
+  );
   router.post(
     "/",
     authHandler,
