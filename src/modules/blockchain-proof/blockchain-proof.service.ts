@@ -72,18 +72,34 @@ import type {
   BlockchainProofPublicGradeParamsDTO,
   BlockchainProofPublicSchoolParamsDTO,
   BlockchainProofRecordParamsDTO,
+  BlockchainProofTraceParamsDTO,
+  BlockchainProofTraceQueryDTO,
+  BlockchainProofTraceSearchQueryDTO,
   BlockchainProofVersionParamsDTO,
 } from "./blockchain-proof.request.dto";
+import {
+  assembleTraceTree,
+  traceImpactOf,
+  traceRootLabel,
+  type TraceAllocationRow,
+  type TraceBatchLink,
+  type TraceDeliveryRow,
+  type TraceLotRow,
+  type TraceRows,
+  type TraceSeasoningRow,
+} from "./blockchain-proof.trace";
 import type {
   BlockchainProofGradeMealDTO,
   BlockchainProofChainResponseDTO,
   BlockchainProofLookupCheckDTO,
   BlockchainProofLookupRelatedDTO,
   BlockchainProofLookupResponseDTO,
+  BlockchainProofTraceResponseDTO,
   BlockchainProofVersionResponseDTO,
   ProofLinkCheckDTO,
   RegistrationDocumentCheckDTO,
   SealViewDTO,
+  TraceSearchResultDTO,
 } from "./blockchain-proof.response.dto";
 
 type Tx = Prisma.TransactionClient;
@@ -1563,7 +1579,8 @@ export function createBlockchainProofService(
       query: BlockchainProofLookupQueryDTO,
       principal: AuthPrincipal,
     ): Promise<BlockchainProofLookupResponseDTO> {
-      assertPermission(principal, "traceability.view");
+      // Investigation tooling is the board's alone (specs/reverse-trace-graph).
+      assertPermission(principal, "traceability.investigate");
       const schoolId = blockchainProofScope(principal);
       const scope: ProofScope = schoolId ? { schoolId } : null;
       const db = await connect();
@@ -1636,6 +1653,277 @@ export function createBlockchainProofService(
         checks,
         summary: summarize(snapshot, names, usage, cookingSchoolId),
         related,
+      };
+    },
+    /** Candidates for a business code the board typed; 0, 1 or many to pick from. */
+    async traceSearch(
+      query: BlockchainProofTraceSearchQueryDTO,
+      principal: AuthPrincipal,
+    ): Promise<TraceSearchResultDTO[]> {
+      assertPermission(principal, "traceability.investigate");
+      const schoolId = blockchainProofScope(principal);
+      const db = await connect();
+      const rows = await repo.searchTraceEntries(
+        db,
+        schoolId,
+        query.type,
+        query.q,
+      );
+      const titles = {
+        delivery: "Phiếu giao",
+        lot: "Lô",
+        "cooking-batch": "Mẻ nấu",
+      } as const;
+      return rows.slice(0, 20).map((row) => ({
+        nodeType: row.nodeType,
+        id: row.id,
+        title: `${titles[row.nodeType as keyof typeof titles]} ${row.code}`,
+        subtitle: row.name || null,
+        date: row.date ? row.date.toISOString() : null,
+      }));
+    },
+    /**
+     * Investigation trace around one record: sources above, uses below, the
+     * "phạm vi cần kiểm tra" summary, and every proof in reach. Traversal runs
+     * tier by tier over id sets, so the query count is fixed and cycles are
+     * impossible; each tier is capped and reports its real total. `verify=true`
+     * re-checks every CONFIRMED proof against live business data and the chain
+     * through `verifyRow` — not just the stored snapshot.
+     */
+    async trace(
+      params: BlockchainProofTraceParamsDTO,
+      query: BlockchainProofTraceQueryDTO,
+      principal: AuthPrincipal,
+    ): Promise<BlockchainProofTraceResponseDTO> {
+      assertPermission(principal, "traceability.investigate");
+      const schoolId = blockchainProofScope(principal);
+      const db = await connect();
+      const notFound = () =>
+        new HttpError(404, "Không tìm thấy bản ghi trong phạm vi trường");
+      const truncated: { layer: string; total: number }[] = [];
+      const note = (
+        layer: string,
+        result: { rows: unknown[]; total: number },
+      ) => {
+        if (result.total > result.rows.length)
+          truncated.push({ layer, total: result.total });
+      };
+      const uniq = (values: string[]) => [...new Set(values)];
+
+      let deliveries: TraceDeliveryRow[] = [];
+      let lots: TraceLotRow[] = [];
+      let batchLinks: TraceBatchLink[] = [];
+      let allocations: TraceAllocationRow[] = [];
+      let seasonings: TraceSeasoningRow[] = [];
+      let batchIds: string[];
+      /** Restrict samples and allocations to these (batch, dish) pairs when set. */
+      let dishPairs: Set<string> | null = null;
+      const pair = (batchId: string, dishId: string) => `${batchId}|${dishId}`;
+
+      if (params.nodeType === "delivery" || params.nodeType === "lot") {
+        const lotResult =
+          params.nodeType === "delivery"
+            ? await repo.traceLots(db, { deliveryIds: [params.id] }, schoolId)
+            : await repo.traceLots(db, { lotIds: [params.id] }, schoolId);
+        if (params.nodeType === "lot" && !lotResult.rows.length)
+          throw notFound();
+        note("lots", lotResult);
+        lots = lotResult.rows;
+        deliveries = await repo.traceDeliveries(
+          db,
+          params.nodeType === "delivery"
+            ? [params.id]
+            : uniq(lots.map((lot) => lot.deliveryId)),
+          schoolId,
+        );
+        if (params.nodeType === "delivery" && !deliveries.length)
+          throw notFound();
+        const linkResult = await repo.traceBatchLinks(db, {
+          lotIds: lots.map((lot) => lot.id),
+        });
+        note("batch-links", linkResult);
+        batchLinks = linkResult.rows;
+        batchIds = uniq(batchLinks.map((link) => link.cookingBatchId));
+        dishPairs = new Set(
+          batchLinks.map((link) => pair(link.cookingBatchId, link.dishId)),
+        );
+        seasonings = await repo.traceSeasonings(
+          db,
+          lots.map((lot) => lot.id),
+        );
+      } else if (params.nodeType === "allocation") {
+        const allocationResult = await repo.traceAllocations(
+          db,
+          { allocationIds: [params.id] },
+          schoolId,
+        );
+        if (!allocationResult.rows.length) throw notFound();
+        allocations = allocationResult.rows;
+        batchIds = uniq(allocations.map((row) => row.cookingBatchId));
+        dishPairs = new Set(
+          allocations.map((row) => pair(row.cookingBatchId, row.dishId)),
+        );
+      } else {
+        // cooking-batch or sample
+        const sampleRoot =
+          params.nodeType === "sample"
+            ? await repo.traceSampleRoot(db, params.id, schoolId)
+            : null;
+        if (params.nodeType === "sample" && !sampleRoot) throw notFound();
+        batchIds = [sampleRoot ? sampleRoot.cookingBatchId : params.id];
+        if (sampleRoot)
+          dishPairs = new Set([
+            pair(sampleRoot.cookingBatchId, sampleRoot.dishId),
+          ]);
+      }
+
+      const batches = await repo.traceBatches(db, batchIds, schoolId);
+      if (params.nodeType === "cooking-batch" && !batches.length)
+        throw notFound();
+      batchIds = batches.map((batch) => batch.id);
+
+      // Upstream of batch-side roots: every lot the batches used, then their deliveries.
+      if (
+        params.nodeType === "cooking-batch" ||
+        params.nodeType === "sample" ||
+        params.nodeType === "allocation"
+      ) {
+        const linkResult = await repo.traceBatchLinks(db, { batchIds });
+        note("batch-links", linkResult);
+        batchLinks = dishPairs
+          ? linkResult.rows.filter((link) =>
+              dishPairs.has(pair(link.cookingBatchId, link.dishId)),
+            )
+          : linkResult.rows;
+        const lotResult = await repo.traceLots(
+          db,
+          { lotIds: uniq(batchLinks.map((link) => link.ingredientLotId)) },
+          schoolId,
+        );
+        note("lots", lotResult);
+        lots = lotResult.rows;
+        deliveries = await repo.traceDeliveries(
+          db,
+          uniq(lots.map((lot) => lot.deliveryId)),
+          schoolId,
+        );
+      }
+
+      const inPairs = (batchId: string, dishId: string) =>
+        !dishPairs || dishPairs.has(pair(batchId, dishId));
+
+      const allSamples = await repo.traceSamples(db, batchIds);
+      const samples = allSamples.filter((sample) =>
+        params.nodeType === "sample"
+          ? sample.id === params.id
+          : inPairs(sample.cookingBatchId, sample.dishId),
+      );
+
+      if (params.nodeType !== "allocation") {
+        // Lots name the exact allocations they fed (meal_allocation_materials);
+        // batches without that record fall back to their (batch, dish) allocations.
+        const keys =
+          params.nodeType === "delivery" || params.nodeType === "lot"
+            ? await repo.traceAllocationKeysByLots(
+                db,
+                lots.map((lot) => lot.id),
+              )
+            : [];
+        const allocationResult = keys.length
+          ? await repo.traceAllocations(
+              db,
+              { allocationIds: uniq(keys.map((key) => key.mealAllocationId)) },
+              schoolId,
+            )
+          : await repo.traceAllocations(db, { batchIds }, schoolId);
+        note("allocations", allocationResult);
+        const allowed = keys.length
+          ? new Set(
+              keys.map((key) =>
+                [key.mealAllocationId, key.cookingBatchId, key.dishId].join(
+                  "|",
+                ),
+              ),
+            )
+          : null;
+        allocations = allocationResult.rows.filter((row) =>
+          allowed
+            ? allowed.has(
+                [row.mealAllocationId, row.cookingBatchId, row.dishId].join(
+                  "|",
+                ),
+              )
+            : inPairs(row.cookingBatchId, row.dishId),
+        );
+      }
+
+      const schoolDays = new Map<string, { schoolId: string; date: string }>();
+      for (const allocation of allocations) {
+        const date = allocation.mealDate.toISOString().slice(0, 10);
+        schoolDays.set(`${allocation.schoolId}:${date}`, {
+          schoolId: allocation.schoolId,
+          date,
+        });
+      }
+      const proofRows = await repo.traceProofs(db, {
+        deliveryIds: deliveries.map((delivery) => delivery.id),
+        cookingBatchIds: batchIds,
+        sampleIds: samples.map((sample) => sample.id),
+        schoolDays: [...schoolDays.values()],
+      });
+
+      // verify=true: every CONFIRMED proof is re-hashed from live business data
+      // and compared with the chain, up to a per-request cap.
+      let verification: BlockchainProofTraceResponseDTO["verification"] = null;
+      const verifiedById = new Map<string, BlockchainProofVersionResponseDTO>();
+      if (query.verify) {
+        requireEnabled();
+        const confirmed = proofRows.filter(
+          (row) => row.transactionStatus === "CONFIRMED",
+        );
+        const VERIFY_CAP = 60;
+        for (const row of confirmed.slice(0, VERIFY_CAP)) {
+          try {
+            verifiedById.set(row.id, await verifyRow(db, row));
+          } catch {
+            // Kept with its stored verification fields; verifyRow's own
+            // FAILED outcome already covers RPC errors.
+          }
+        }
+        verification = {
+          verifiedCount: verifiedById.size,
+          truncated: confirmed.length > VERIFY_CAP,
+        };
+      }
+
+      const lotDeliveries = new Map(
+        lots.map((lot) => [lot.id, lot.deliveryId]),
+      );
+      const links = linkChecks(proofRows, lotDeliveries, new Set(batchIds));
+      const rows: TraceRows = {
+        deliveries,
+        lots,
+        batchLinks,
+        batches,
+        samples,
+        allocations,
+        seasonings,
+        truncated,
+      };
+      return {
+        root: {
+          nodeType: params.nodeType,
+          id: params.id,
+          label: traceRootLabel(params.nodeType, params.id, rows),
+        },
+        ...assembleTraceTree(rows),
+        proofs: proofRows.map((row) => ({
+          ...(verifiedById.get(row.id) ?? toDTO(row)),
+          links: links.get(row.id) ?? [],
+        })),
+        impact: traceImpactOf(rows),
+        truncated,
+        verification,
       };
     },
     /** Grade meals of a day to pick from; a school only sees its own. */

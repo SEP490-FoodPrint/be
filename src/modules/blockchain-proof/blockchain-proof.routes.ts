@@ -43,6 +43,16 @@ const requireChainPermission: RequestHandler = (req, _res, next) => {
   }
 };
 
+/** Investigation tooling (reverse trace) is the management board's alone. */
+const requireInvestigatePermission: RequestHandler = (req, _res, next) => {
+  try {
+    assertPermission(requirePrincipal(req), "traceability.investigate");
+    next();
+  } catch (error) {
+    next(error);
+  }
+};
+
 export function createBlockchainProofRouter(
   service: BlockchainProofService = blockchainProofService,
   authHandler: RequestHandler = authenticate,
@@ -81,7 +91,25 @@ export function createBlockchainProofRouter(
     controller.chain,
   );
   // Reverse trace: a transaction hash back to the sealed step (specs/blockchain-hash-lookup).
-  router.get("/lookup", authHandler, requireChainPermission, controller.lookup);
+  router.get(
+    "/lookup",
+    authHandler,
+    requireInvestigatePermission,
+    controller.lookup,
+  );
+  // Investigation trace by business code (specs/reverse-trace-graph).
+  router.get(
+    "/trace/search",
+    authHandler,
+    requireInvestigatePermission,
+    controller.traceSearch,
+  );
+  router.get(
+    "/trace/:nodeType/:id",
+    authHandler,
+    requireInvestigatePermission,
+    controller.trace,
+  );
   router.get(
     "/:kind/:recordId/versions",
     authHandler,

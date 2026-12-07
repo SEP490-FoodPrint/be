@@ -506,6 +506,14 @@ export const INITIAL_PERMISSIONS = [
       "Đối chiếu dữ liệu kiểm nhận, mẻ nấu, mẫu lưu với hash trên blockchain và gửi lại bằng chứng chưa ghi được.",
   },
   {
+    code: "traceability.investigate",
+    name: "Điều tra truy xuất ngược",
+    module: "traceability",
+    action: "investigate",
+    description:
+      "Tra cứu mã giao dịch và mã nghiệp vụ, duyệt quan hệ nguồn - đích và xem phạm vi ảnh hưởng khi điều tra sự cố.",
+  },
+  {
     code: "ingredient_quality_feedback.submit",
     name: "Gửi phản hồi chất lượng nguyên liệu",
     module: "ingredient_quality_feedback",
@@ -824,6 +832,7 @@ export const INITIAL_ROLE_PERMISSIONS = [
   ["SCHOOL_MANAGEMENT_BOARD", "food_safety_incident.alert_schools"],
   ["SCHOOL_MANAGEMENT_BOARD", "traceability.view"],
   ["SCHOOL_MANAGEMENT_BOARD", "traceability.verify"],
+  ["SCHOOL_MANAGEMENT_BOARD", "traceability.investigate"],
   ["SCHOOL_MANAGEMENT_BOARD", "class.view"],
   ["SCHOOL_MANAGEMENT_BOARD", "class_assignment.manage"],
   ["SCHOOL_MANAGEMENT_BOARD", "class.manage"],
