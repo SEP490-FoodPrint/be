@@ -36,6 +36,8 @@ import {
   supplierOrderSourceOptionScope,
 } from "../../utils/resource-access";
 import { createIntakeAccessService } from "../account-lifecycle/intake-access.service";
+import { requiresSupplyRoundSampleStep } from "../school-time-window/batch1-meal";
+import { loadBatch1MealIngredientIds } from "../supply-order/batch1-full-meals";
 import { DEFAULT_DRY_STOCK_MIN_SHELF_DAYS } from "../school-time-window/school-process";
 import {
   supplierOrderRepository,
@@ -743,18 +745,39 @@ export function createSupplierOrderService(
       sourceFacilityIds,
     );
     const deliveryNo = await reserveNextDeliveryNo(tx);
-    // TASK-10 v8: chỉ Đợt 2 của trường nấu riêng có bước NCC xác nhận bổ sung lưu mẫu.
-    // Đợt 1 (cả hai chế độ) và Đợt 2 nấu chung: khai báo lô xong điền xe luôn, mẻ lập sau khi nhận hàng.
-    const needsSampleStep =
+    // Đợt 2 nấu riêng hoặc Đợt 1 nấu riêng có nguyên liệu thuộc món bữa Đợt 1 đi luồng 4 bước (D1, D2).
+    const checksRoundSampleStep =
       requestRow.orderType === "DIRECT_USE" &&
-      requestRow.batchNo === 2 &&
       Boolean(requestRow.requestedDeliveryDate) &&
-      (
-        await tx.school.findUnique({
-          where: { id: requestRow.schoolId },
-          select: { cookingMode: true },
-        })
-      )?.cookingMode === "SEPARATE_BY_LOT";
+      (requestRow.batchNo === 1 || requestRow.batchNo === 2);
+    const cookingMode = checksRoundSampleStep
+      ? ((
+          await tx.school.findUnique({
+            where: { id: requestRow.schoolId },
+            select: { cookingMode: true },
+          })
+        )?.cookingMode ?? null)
+      : null;
+    const batch1MealIngredientEntryIds =
+      checksRoundSampleStep &&
+      requestRow.batchNo === 1 &&
+      cookingMode === "SEPARATE_BY_LOT"
+        ? await loadBatch1MealIngredientIds(
+            tx,
+            requestRow.schoolId,
+            requestRow.requestedDeliveryDate!,
+          )
+        : new Set<string>();
+    const needsSampleStep = requiresSupplyRoundSampleStep({
+      orderType: requestRow.orderType,
+      batchNo: requestRow.batchNo,
+      cookingMode,
+      requestedDeliveryDate: requestRow.requestedDeliveryDate,
+      requestIngredientEntryIds: requestRow.supplyRequestItems.map(
+        (item) => item.ingredientEntryId,
+      ),
+      batch1MealIngredientEntryIds,
+    });
 
     const created = await repository.createDeliveryWithItems(tx, {
       deliveryNo,
@@ -1024,7 +1047,7 @@ export function createSupplierOrderService(
         });
         if (
           result.orderType === "DIRECT_USE" &&
-          result.batchNo === 2 &&
+          (result.batchNo === 1 || result.batchNo === 2) &&
           result.preparationStage === "LOTS_DECLARED" &&
           repository === supplierOrderRepository
         ) {

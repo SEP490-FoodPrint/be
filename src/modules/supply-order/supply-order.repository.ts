@@ -4,6 +4,7 @@ import type {
 } from "../../generated/prisma/client";
 import { getPrisma } from "../../utils/database";
 import { listWindow, type ListQuery } from "../../utils/list-query";
+import { loadBatch1MealIngredientIds } from "./batch1-full-meals";
 
 const listSelect = {
   id: true,
@@ -223,8 +224,19 @@ export function createSupplyOrderRepository(connect = getPrisma) {
       });
       return result.count;
     },
+    async findBatch1MealIngredientIds(schoolId: string, deliveryDate: Date) {
+      const db = await connect();
+      return loadBatch1MealIngredientIds(db, schoolId, deliveryDate);
+    },
   };
 }
-export type SupplyOrderRepository = ReturnType<
-  typeof createSupplyOrderRepository
->;
+// `findBatch1MealIngredientIds` (TASK-24) để optional: nhiều mock repository trong test chưa khai báo.
+export type SupplyOrderRepository = Omit<
+  ReturnType<typeof createSupplyOrderRepository>,
+  "findBatch1MealIngredientIds"
+> & {
+  findBatch1MealIngredientIds?: (
+    schoolId: string,
+    deliveryDate: Date,
+  ) => Promise<Set<string>>;
+};

@@ -372,6 +372,7 @@ function planningFixture(input: {
             status: lot.incoming ? "BLOCKED" : "AVAILABLE",
             availableQuantity: D(lot.incoming ? 0 : lot.quantity),
             receivedQuantity: D(lot.quantity),
+            sampleTopUpQuantity: D(0),
             sourceFacilityId: lot.facility,
             DeliveryItem: {
               ingredientEntryId: entryIdForLot(lot),

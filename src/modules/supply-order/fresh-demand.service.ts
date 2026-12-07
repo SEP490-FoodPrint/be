@@ -33,6 +33,7 @@ import {
   type SchoolMealOrder,
 } from "../../utils/school-meal-code";
 import { kitchenRepository } from "../kitchen/kitchen.repository";
+import { batch1OnlyIngredientIds } from "../school-time-window/batch1-meal";
 import { loadFullBatch1Meals } from "./batch1-full-meals";
 
 type Tx = Prisma.TransactionClient;
@@ -479,9 +480,11 @@ export function applyCarryOver(
 export function applySampleCompensation(
   items: DemandItem[],
   rows: (CarryOverRow & { sourceUnit: string })[],
+  excludedIngredientEntryIds?: ReadonlySet<string>,
 ): DemandItem[] {
   const byEntry = new Map(items.map((i) => [i.ingredientEntryId, i]));
   for (const row of rows) {
+    if (excludedIngredientEntryIds?.has(row.ingredientEntryId)) continue;
     const factor = unitFactor(row.sourceUnit, row.unit);
     if (factor === null) continue;
     const quantity = Number(mul(row.quantity, factor).toFixed(3));
@@ -510,6 +513,32 @@ export function applySampleCompensation(
     byEntry.set(row.ingredientEntryId, item);
   }
   return [...byEntry.values()].sort((a, b) => a.name.localeCompare(b.name));
+}
+
+function batch1OnlyFreshIngredients(
+  menus: CalcInput["menus"],
+  recipes: CalcInput["recipes"],
+  fullBatch1Meals: ReadonlySet<string>,
+): Set<string> {
+  if (!fullBatch1Meals.size) return new Set();
+  const occurrences: { mealType: string; ingredientEntryIds: string[] }[] = [];
+  for (const menu of menus) {
+    for (const dish of menu.dishes) {
+      const entryIds = new Set<string>();
+      for (const [key, lines] of recipes) {
+        if (!key.startsWith(`${dish.dishId}:`)) continue;
+        for (const line of lines) {
+          if (line.handlingType === "DIRECT_USE")
+            entryIds.add(line.ingredientEntryId);
+        }
+      }
+      occurrences.push({
+        mealType: dish.mealType,
+        ingredientEntryIds: [...entryIds],
+      });
+    }
+  }
+  return batch1OnlyIngredientIds(occurrences, fullBatch1Meals);
 }
 
 /** Phần bù lưu mẫu đồ tươi của Đợt 1 theo nguyên liệu (đơn vị gốc của bảng phần bù). */
@@ -872,6 +901,7 @@ export async function loadFreshDemand(
         recipes,
         attendance?.actualByMeal ?? null,
         schoolMeals,
+        fullBatch1Meals,
       ),
     ]);
     result.items = applyCarryOver(
@@ -885,6 +915,11 @@ export async function loadFreshDemand(
         supplierName: r.entry.Ingredient.Supplier.name,
         quantity: Number(r.quantity),
       })),
+    );
+    const batch1Only = batch1OnlyFreshIngredients(
+      menuInputs,
+      recipes,
+      fullBatch1Meals,
     );
     result.items = applySampleCompensation(
       result.items,
@@ -901,6 +936,7 @@ export async function loadFreshDemand(
         supplierName: row.ingredientEntry.Ingredient.Supplier.name,
         quantity: Number(row.sampleQuantity),
       })),
+      batch1Only,
     );
     result.items = applyCountRounding(result.items, 2);
     return {
@@ -933,6 +969,7 @@ async function evaluateBatch2DecisionFromLoaded(
   recipes: CalcInput["recipes"],
   actualByMeal: Map<string, Map<string, number>> | null,
   schoolMeals: readonly SchoolMealOrder[],
+  fullBatch1Meals: ReadonlySet<string>,
 ) {
   const mealCodes = orderedMealCodes(
     menus.flatMap((menu) => menu.dishes.map((dish) => dish.mealType)),
@@ -1002,7 +1039,14 @@ async function evaluateBatch2DecisionFromLoaded(
     );
   }
   // TASK-10 v8 (V13, V19): phần mẫu đã cắt (nấu riêng) hoặc cần lấy (nấu chung) trừ vào lượng đã đặt.
+  // Bỏ qua nguyên liệu chỉ thuộc món bữa Đợt 1 (không cắt mẫu và không bù sang Đợt 2).
+  const batch1Only = batch1OnlyFreshIngredients(
+    menus,
+    recipes,
+    fullBatch1Meals,
+  );
   for (const row of await freshCompensations(tx, schoolId, day)) {
+    if (batch1Only.has(row.ingredientEntryId)) continue;
     const target =
       needed.get(row.ingredientEntryId)?.unit ??
       row.ingredientEntry.Ingredient.defaultUnit;
@@ -1200,6 +1244,7 @@ export async function evaluateBatch2Skip(
     recipes,
     attendance.actualByMeal,
     schoolMeals,
+    fullBatch1Meals,
   );
 }
 
