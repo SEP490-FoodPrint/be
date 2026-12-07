@@ -779,6 +779,14 @@ export const INITIAL_PERMISSIONS = [
     description: "Xem quan hệ trường supplier",
   },
   {
+    code: "supplier_contract.terminate",
+    name: "Chấm dứt hợp đồng với trường",
+    module: "supplier_relationship",
+    action: "terminate",
+    description:
+      "Gửi, rút yêu cầu chấm dứt hợp đồng với trường và xác nhận yêu cầu chấm dứt của trường.",
+  },
+  {
     code: "food_analysis_result.view",
     name: "Xem kết quả phân tích thực phẩm",
     module: "food_analysis_result",
@@ -931,6 +939,7 @@ export const INITIAL_ROLE_PERMISSIONS = [
   ["INGREDIENT_SUPPLIER_ADMIN", "ingredient_quality_feedback.respond"],
   ["INGREDIENT_SUPPLIER_ADMIN", "delivery.view"],
   ["INGREDIENT_SUPPLIER_ADMIN", "supplier_relationship.view"],
+  ["INGREDIENT_SUPPLIER_ADMIN", "supplier_contract.terminate"],
   ["INGREDIENT_SUPPLIER_STAFF", "dashboard.view"],
   ["INGREDIENT_SUPPLIER_STAFF", "delivery.manage"],
   ["INGREDIENT_SUPPLIER_STAFF", "supply_request.view"],

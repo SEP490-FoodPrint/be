@@ -73,6 +73,7 @@ model Class {
   classAllergies         ClassAllergy[]            @relation("class_allergies_class_id__classes")
   homeroomAssignments    ClassHomeroomAssignment[]
   foodSafetyIncidents    FoodSafetyIncident[]      @relation("food_safety_incidents_reported_class")
+  allergyArchives        ClassAllergyArchive[]
 
   @@unique([schoolId, name, academicYear])
   @@index([schoolId], map: "idx_classes_school_id")
@@ -1001,6 +1002,10 @@ model IngredientEntry {
 
   supplyRequestWeekSources SupplyRequestWeekSource[]
 
+  replacedBy      SupplierIngredientReplacement[] @relation("supplier_ingredient_replacements_from")
+  replacesFor     SupplierIngredientReplacement[] @relation("supplier_ingredient_replacements_to")
+  allergyArchives ClassAllergyArchive[]
+
   @@unique([schoolId, ingredientId])
   @@index([schoolId], map: "idx_ingredient_entries_school_id")
   @@index([ingredientId], map: "idx_ingredient_entries_ingredient_id")
@@ -1154,18 +1159,18 @@ model MealAllocationBatch {
 
 /// CHECK constraints are defined in the source SQL and are not represented in Prisma.
 model MealAllocationDraft {
-  schoolId       String      @map("school_id") @db.Uuid
-  mealDate       DateTime    @map("meal_date") @db.Date
+  schoolId       String     @map("school_id") @db.Uuid
+  mealDate       DateTime   @map("meal_date") @db.Date
   /// TASK-19: bữa của trường.
-  schoolMealId   String      @map("school_meal_id") @db.Uuid
-  schoolMeal     SchoolMeal  @relation(fields: [schoolMealId], references: [id], onDelete: Restrict, onUpdate: NoAction)
-  state          String      @db.VarChar(16)
-  revision       String      @db.VarChar(64)
-  sourceRevision String?     @map("source_revision") @db.VarChar(64)
+  schoolMealId   String     @map("school_meal_id") @db.Uuid
+  schoolMeal     SchoolMeal @relation(fields: [schoolMealId], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  state          String     @db.VarChar(16)
+  revision       String     @db.VarChar(64)
+  sourceRevision String?    @map("source_revision") @db.VarChar(64)
   plan           Json?
   error          String?
-  updatedAt      DateTime    @updatedAt @map("updated_at") @db.Timestamptz(6)
-  school         School      @relation(fields: [schoolId], references: [id], onDelete: Restrict)
+  updatedAt      DateTime   @updatedAt @map("updated_at") @db.Timestamptz(6)
+  school         School     @relation(fields: [schoolId], references: [id], onDelete: Restrict)
 
   @@id([schoolId, mealDate, schoolMealId])
   @@index([state, updatedAt])
@@ -1624,62 +1629,63 @@ model SchoolSupplierRelationship {
 
 /// CHECK constraints are defined in the source SQL and are not represented in Prisma.
 model School {
+  ingredientReplacements      SupplierIngredientReplacement[]
   schoolMeals                 SchoolMeal[]
   mealAllocationDrafts        MealAllocationDraft[]
   supplyRequestWeeks          SupplyRequestWeek[]
-  id                          String                         @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
-  name                        String                         @db.VarChar(255)
-  code                        String?                        @db.VarChar(80)
-  email                       String?                        @db.Citext
-  phone                       String?                        @db.VarChar(30)
-  address                     String?                        @map("address_line") @db.Text
-  locationId                  String?                        @map("location_id") @db.Uuid
-  location                    Location?                      @relation(fields: [locationId], references: [id], onDelete: Restrict, onUpdate: NoAction)
-  description                 String?                        @db.Text
-  logoUrl                     String?                        @map("logo_url") @db.Text
-  coverImageUrl               String?                        @map("cover_image_url") @db.Text
-  boardingScale               String?                        @map("boarding_scale") @db.VarChar(100)
+  id                          String                          @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  name                        String                          @db.VarChar(255)
+  code                        String?                         @db.VarChar(80)
+  email                       String?                         @db.Citext
+  phone                       String?                         @db.VarChar(30)
+  address                     String?                         @map("address_line") @db.Text
+  locationId                  String?                         @map("location_id") @db.Uuid
+  location                    Location?                       @relation(fields: [locationId], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  description                 String?                         @db.Text
+  logoUrl                     String?                         @map("logo_url") @db.Text
+  coverImageUrl               String?                         @map("cover_image_url") @db.Text
+  boardingScale               String?                         @map("boarding_scale") @db.VarChar(100)
   /// Optional public website URL for the School profile.
-  websiteUrl                  String?                        @map("website_url") @db.Text
+  websiteUrl                  String?                         @map("website_url") @db.Text
   /// Configured by authorized school actor; SEPARATE_BY_LOT or COMBINE_LOTS. NULL until configured; kitchen cannot override in CookingBatch.
-  cookingMode                 CookingMode?                   @map("cooking_mode")
+  cookingMode                 CookingMode?                    @map("cooking_mode")
   /// Cách nhập hàng Đợt 1 đồ tươi do BGH cấu hình: WEEKLY_AUTO (yêu cầu tuần, tự giao theo giờ đã đặt)
   /// hoặc DAILY_MANUAL (BQL NL tạo và xác nhận đơn Đợt 1 từng ngày).
-  batch1OrderMode             Batch1OrderMode                @default(WEEKLY_AUTO) @map("batch1_order_mode")
+  batch1OrderMode             Batch1OrderMode                 @default(WEEKLY_AUTO) @map("batch1_order_mode")
   /// specs/batch1-auto-send: hệ thống tự gửi đơn đúng mốc BGH (theo tuần: Đợt 2; theo ngày: Đợt 1 và Đợt 2).
-  supplyAutoSend              Boolean                        @default(false) @map("supply_auto_send")
+  supplyAutoSend              Boolean                         @default(false) @map("supply_auto_send")
   /// specs/school-time-windows: hạn dùng tối thiểu (ngày) khi tiếp nhận đồ lưu kho; NULL = mặc định 7. CHECK 1–365 trong migration SQL.
-  dryStockMinShelfDays        Int?                           @map("dry_stock_min_shelf_days") @db.SmallInt
-  status                      EntityStatus                   @default(ACTIVE)
-  intakeState                 IntakeState                    @default(ACTIVE) @map("intake_state")
-  createdAt                   DateTime                       @default(now()) @map("created_at") @db.Timestamptz(6)
-  updatedAt                   DateTime                       @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
-  users                       User[]                         @relation("users_school_id__schools")
-  schoolSupplierRelationships SchoolSupplierRelationship[]   @relation("school_supplier_relationships_school_id__schools")
+  dryStockMinShelfDays        Int?                            @map("dry_stock_min_shelf_days") @db.SmallInt
+  status                      EntityStatus                    @default(ACTIVE)
+  intakeState                 IntakeState                     @default(ACTIVE) @map("intake_state")
+  createdAt                   DateTime                        @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt                   DateTime                        @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+  users                       User[]                          @relation("users_school_id__schools")
+  schoolSupplierRelationships SchoolSupplierRelationship[]    @relation("school_supplier_relationships_school_id__schools")
   supplierContracts           SupplierContract[]
-  classes                     Class[]                        @relation("classes_school_id__schools")
+  classes                     Class[]                         @relation("classes_school_id__schools")
   grades                      SchoolGrade[]
-  academicYears               SchoolAcademicYear[]           @relation("school_academic_years_school_id__schools")
-  ingredientEntries           IngredientEntry[]              @relation("ingredient_entries_school_id__schools")
-  supplyRequests              SupplyRequest[]                @relation("supply_requests_school_id__schools")
-  deliveries                  Delivery[]                     @relation("deliveries_school_id__schools")
-  deliveryInspectionRoles     SchoolDeliveryInspectionRole[] @relation("school_delivery_inspection_roles_school_id__schools")
-  weeklyMenus                 WeeklyMenu[]                   @relation("weekly_menus_school_id__schools")
-  dishes                      Dish[]                         @relation("dishes_school_id__schools")
+  academicYears               SchoolAcademicYear[]            @relation("school_academic_years_school_id__schools")
+  ingredientEntries           IngredientEntry[]               @relation("ingredient_entries_school_id__schools")
+  supplyRequests              SupplyRequest[]                 @relation("supply_requests_school_id__schools")
+  deliveries                  Delivery[]                      @relation("deliveries_school_id__schools")
+  deliveryInspectionRoles     SchoolDeliveryInspectionRole[]  @relation("school_delivery_inspection_roles_school_id__schools")
+  weeklyMenus                 WeeklyMenu[]                    @relation("weekly_menus_school_id__schools")
+  dishes                      Dish[]                          @relation("dishes_school_id__schools")
   dishCategories              SchoolDishCategory[]
-  foodSafetyIncidents         FoodSafetyIncident[]           @relation("food_safety_incidents_school_id__schools")
-  incidentSchoolAlerts        IncidentSchoolAlert[]          @relation("incident_school_alerts_target_school_id__schools")
-  userPermissionDenials       UserPermissionDenial[]         @relation("user_permission_denials_school_id__schools")
-  sampleStorageUnits          SampleStorageUnit[]            @relation("sample_storage_units_school_id__schools")
-  complaintsAsSender          Complaint[]                    @relation("complaints_sender_school_id__schools")
-  mealComplaints              MealComplaint[]                @relation("meal_complaints_school_id__schools")
-  authorityComplaints         AuthorityComplaint[]           @relation("authority_complaints_school")
+  foodSafetyIncidents         FoodSafetyIncident[]            @relation("food_safety_incidents_school_id__schools")
+  incidentSchoolAlerts        IncidentSchoolAlert[]           @relation("incident_school_alerts_target_school_id__schools")
+  userPermissionDenials       UserPermissionDenial[]          @relation("user_permission_denials_school_id__schools")
+  sampleStorageUnits          SampleStorageUnit[]             @relation("sample_storage_units_school_id__schools")
+  complaintsAsSender          Complaint[]                     @relation("complaints_sender_school_id__schools")
+  mealComplaints              MealComplaint[]                 @relation("meal_complaints_school_id__schools")
+  authorityComplaints         AuthorityComplaint[]            @relation("authority_complaints_school")
   samplePolicy                SchoolSamplePolicy?
   supplyRounds                SupplyRound[]
   processWindows              SchoolProcessWindow[]
   processReminderDispatches   ProcessReminderDispatch[]
-  cookingBatches              CookingBatch[]                 @relation("cooking_batches_school_id__schools")
-  cookingBatchGroups          CookingBatchGroup[]            @relation("cooking_batch_groups_school_id__schools")
+  cookingBatches              CookingBatch[]                  @relation("cooking_batches_school_id__schools")
+  cookingBatchGroups          CookingBatchGroup[]             @relation("cooking_batch_groups_school_id__schools")
 
   blockchainProofs BlockchainProof[] @relation("blockchain_proofs_school_id__schools")
 
@@ -1879,12 +1885,12 @@ model SupplyRequest {
   week                  SupplyRequestWeek?      @relation(fields: [weekId], references: [id], onDelete: Restrict, onUpdate: NoAction)
 
   @@unique([requestNo])
+  @@unique([weekId, requestedDeliveryDate], map: "uq_supply_requests_week_day", where: raw("(week_id IS NOT NULL)"))
   @@index([acceptedByUserId], map: "idx_supply_requests_accepted_by")
   @@index([schoolId, requestedDeliveryDate, orderType, batchNo], map: "idx_supply_requests_school_date_type_batch")
   @@index([schoolId, status], map: "idx_supply_requests_school_status")
   @@index([supplierId, status], map: "idx_supply_requests_supplier_status")
   @@index([weekId], map: "idx_supply_requests_week")
-  @@unique([weekId, requestedDeliveryDate], map: "uq_supply_requests_week_day", where: raw("(week_id IS NOT NULL)"))
   @@map("supply_requests")
   @@schema("foodprint")
 }
@@ -1893,87 +1899,92 @@ model SupplyRequest {
 /// CHECK constraints are defined in the source SQL and are not represented in Prisma.
 /// CHECK constraints are defined in the source SQL and are not represented in Prisma.
 model User {
-  id                                           String                             @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
-  createdSupplyRequestWeeks                    SupplyRequestWeek[]                @relation("supply_request_weeks_created_by")
-  acceptedSupplyRequestWeeks                   SupplyRequestWeek[]                @relation("supply_request_weeks_accepted_by")
-  roleId                                       String                             @map("role_id") @db.Uuid
-  roleCode                                     String                             @map("role_code") @db.VarChar(60)
-  schoolId                                     String?                            @map("school_id") @db.Uuid
+  id                                           String                               @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  createdSupplyRequestWeeks                    SupplyRequestWeek[]                  @relation("supply_request_weeks_created_by")
+  requestedContractTerminations                SupplierContractTermination[]        @relation("supplier_contract_terminations_requested_by")
+  acknowledgedContractTerminations             SupplierContractTermination[]        @relation("supplier_contract_terminations_acknowledged_by")
+  withdrawnContractTerminations                SupplierContractTermination[]        @relation("supplier_contract_terminations_withdrawn_by")
+  terminationNoticeDismissals                  SupplierTerminationNoticeDismissal[] @relation("supplier_termination_notice_dismissals_user")
+  createdIngredientReplacements                SupplierIngredientReplacement[]      @relation("supplier_ingredient_replacements_created_by")
+  acceptedSupplyRequestWeeks                   SupplyRequestWeek[]                  @relation("supply_request_weeks_accepted_by")
+  roleId                                       String                               @map("role_id") @db.Uuid
+  roleCode                                     String                               @map("role_code") @db.VarChar(60)
+  schoolId                                     String?                              @map("school_id") @db.Uuid
   /// Many Supplier users may reference one Supplier; role and organization authorization must be enforced by the application and relevant service logic.
-  supplierId                                   String?                            @map("supplier_id") @db.Uuid
-  communeFoodSafetyUnitId                      String?                            @map("commune_food_safety_unit_id") @db.Uuid
-  username                                     String                             @db.VarChar(120)
-  email                                        String?                            @db.Citext
-  passwordHash                                 String                             @map("password_hash") @db.Text
-  fullName                                     String                             @map("full_name") @db.VarChar(255)
-  phone                                        String?                            @db.VarChar(30)
-  status                                       AccountStatus                      @default(UNVERIFIED)
-  intakeState                                  IntakeState                        @default(ACTIVE) @map("intake_state")
-  emailVerifiedAt                              DateTime?                          @map("email_verified_at") @db.Timestamptz(6)
-  lastLoginAt                                  DateTime?                          @map("last_login_at") @db.Timestamptz(6)
-  createdAt                                    DateTime                           @default(now()) @map("created_at") @db.Timestamptz(6)
-  updatedAt                                    DateTime                           @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
-  Role                                         Role                               @relation("users_role_id__roles", fields: [roleId, roleCode], references: [id, code], onDelete: Restrict, onUpdate: NoAction, map: "users_role_id_code_fkey")
-  supplierContractsCreated                     SupplierContract[]                 @relation("contract_creator")
-  supplierContractsActivated                   SupplierContract[]                 @relation("contract_activator")
+  supplierId                                   String?                              @map("supplier_id") @db.Uuid
+  communeFoodSafetyUnitId                      String?                              @map("commune_food_safety_unit_id") @db.Uuid
+  username                                     String                               @db.VarChar(120)
+  email                                        String?                              @db.Citext
+  passwordHash                                 String                               @map("password_hash") @db.Text
+  fullName                                     String                               @map("full_name") @db.VarChar(255)
+  phone                                        String?                              @db.VarChar(30)
+  status                                       AccountStatus                        @default(UNVERIFIED)
+  intakeState                                  IntakeState                          @default(ACTIVE) @map("intake_state")
+  emailVerifiedAt                              DateTime?                            @map("email_verified_at") @db.Timestamptz(6)
+  lastLoginAt                                  DateTime?                            @map("last_login_at") @db.Timestamptz(6)
+  createdAt                                    DateTime                             @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt                                    DateTime                             @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+  Role                                         Role                                 @relation("users_role_id__roles", fields: [roleId, roleCode], references: [id, code], onDelete: Restrict, onUpdate: NoAction, map: "users_role_id_code_fkey")
+  supplierContractsCreated                     SupplierContract[]                   @relation("contract_creator")
+  supplierContractsActivated                   SupplierContract[]                   @relation("contract_activator")
   supplierContractDocuments                    SupplierContractDocument[]
   supplierRelationshipEvents                   SupplierRelationshipEvent[]
-  School                                       School?                            @relation("users_school_id__schools", fields: [schoolId], references: [id], onDelete: Restrict, onUpdate: NoAction)
-  Supplier                                     Supplier?                          @relation("users_supplier_id__suppliers", fields: [supplierId], references: [id], onDelete: Restrict, onUpdate: NoAction)
-  communeFoodSafetyUnit                        CommuneFoodSafetyUnit?             @relation("users_commune_food_safety_unit_id__commune_food_safety_units", fields: [communeFoodSafetyUnitId], references: [id], onDelete: Restrict, onUpdate: NoAction)
-  sourceFacilitiesAsCreatedByUser              SourceFacility[]                   @relation("source_facilities_created_by_user_id__users")
-  sourceFacilitiesAsUpdatedByUser              SourceFacility[]                   @relation("source_facilities_updated_by_user_id__users")
-  RegistrationRequestAsApplicantUser           RegistrationRequest?               @relation("registration_requests_applicant_user_id__users")
-  registrationRequestsAsReviewedByUser         RegistrationRequest[]              @relation("registration_requests_reviewed_by_user_id__users")
-  schoolSupplierRelationshipsAsLinkedByUser    SchoolSupplierRelationship[]       @relation("school_supplier_relationships_linked_by_user_id__users")
-  schoolSupplierRelationshipsAsUnlinkedByUser  SchoolSupplierRelationship[]       @relation("school_supplier_relationships_unlinked_by_user_id__users")
-  schoolSupplierRelationshipsAsSuspendedByUser SchoolSupplierRelationship[]       @relation("school_supplier_relationships_suspended_by_user_id__users")
-  dailyMealPortions                            DailyMealPortion[]                 @relation("daily_meal_portions_confirmed_by_user_id__users")
-  ingredientEntries                            IngredientEntry[]                  @relation("ingredient_entries_created_by_user_id__users")
-  classAllergies                               ClassAllergy[]                     @relation("class_allergies_updated_by_user_id__users")
-  supplyRequestsAsCreatedByUser                SupplyRequest[]                    @relation("supply_requests_created_by_user_id__users")
-  supplyRequestsAsAcceptedByUser               SupplyRequest[]                    @relation("supply_requests_accepted_by_user_id__users")
-  deliveriesAsCreatedByUser                    Delivery[]                         @relation("deliveries_created_by_user_id__users")
-  deliveriesAsReceivedByUser                   Delivery[]                         @relation("deliveries_received_by_user_id__users")
-  deliveryApprovals                            DeliveryApproval[]                 @relation("delivery_approvals_user_id__users")
-  inventoryTransactions                        InventoryTransaction[]             @relation("inventory_transactions_created_by_user_id__users")
-  weeklyMenus                                  WeeklyMenu[]                       @relation("weekly_menus_created_by_user_id__users")
-  menuReviewRecords                            MenuReviewRecord[]                 @relation("menu_review_records_reviewer_user_id__users")
-  cookingBatchesAsCreatedByUser                CookingBatch[]                     @relation("cooking_batches_created_by_user_id__users")
-  cookingBatchGroupsAsCreatedByUser            CookingBatchGroup[]                @relation("cooking_batch_groups_created_by_user")
-  cookingBatchesAsConfirmedByUser              CookingBatch[]                     @relation("cooking_batches_confirmed_by_user_id__users")
-  cookingBatchesAsCompletedByUser              CookingBatch[]                     @relation("cooking_batches_completed_by_user_id__users")
-  cookingBatchesAsCookingStartedByUser         CookingBatch[]                     @relation("cooking_batches_cooking_started_by_user_id__users")
-  retainedFoodSamples                          RetainedFoodSample[]               @relation("retained_food_samples_recorded_by_user_id__users")
-  mealAllocationsAsCreatedByUser               MealAllocation[]                   @relation("meal_allocations_created_by_user_id__users")
-  mealAllocationsAsDistributedByUser           MealAllocation[]                   @relation("meal_allocations_distributed_by_user_id__users")
-  complaintsAsSender                           Complaint[]                        @relation("complaints_sender_user_id__users")
-  complaintsAsClosedBy                         Complaint[]                        @relation("complaints_closed_by_user_id__users")
-  complaintComments                            ComplaintComment[]                 @relation("complaint_comments_author_user_id__users")
-  complaintAttachments                         ComplaintAttachment[]              @relation("complaint_attachments_uploaded_by_user_id__users")
-  complaintStatusHistories                     ComplaintStatusHistory[]           @relation("complaint_status_histories_actor_user_id__users")
-  foodSafetyIncidents                          FoodSafetyIncident[]               @relation("food_safety_incidents_reported_by_user_id__users")
-  foodSafetyIncidentsReviewed                  FoodSafetyIncident[]               @relation("food_safety_incidents_school_reviewed_by")
-  foodSafetyIncidentHistories                  FoodSafetyIncidentStatusHistory[]  @relation("food_safety_incident_status_histories_actor_user")
-  foodSafetyIncidentTraceSnapshots             FoodSafetyIncidentTraceSnapshot[]  @relation("food_safety_incident_trace_snapshots_created_by_user")
-  foodSafetyInspectionsRecorded                FoodSafetyInspection[]             @relation("food_safety_inspections_recorded_by_user")
-  foodSafetyInspectionsCreated                 FoodSafetyInspection[]             @relation("food_safety_inspections_created_by_user")
-  foodSafetyIncidentAttachments                FoodSafetyIncidentAttachment[]     @relation("food_safety_incident_attachments_uploaded_by_user")
-  enforcementActionsRequested                  SupplierEnforcementAction[]        @relation("supplier_enforcement_actions_requested_by_user")
-  enforcementActionsDecided                    SupplierEnforcementAction[]        @relation("supplier_enforcement_actions_decided_by_user")
+  School                                       School?                              @relation("users_school_id__schools", fields: [schoolId], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  Supplier                                     Supplier?                            @relation("users_supplier_id__suppliers", fields: [supplierId], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  communeFoodSafetyUnit                        CommuneFoodSafetyUnit?               @relation("users_commune_food_safety_unit_id__commune_food_safety_units", fields: [communeFoodSafetyUnitId], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  sourceFacilitiesAsCreatedByUser              SourceFacility[]                     @relation("source_facilities_created_by_user_id__users")
+  sourceFacilitiesAsUpdatedByUser              SourceFacility[]                     @relation("source_facilities_updated_by_user_id__users")
+  RegistrationRequestAsApplicantUser           RegistrationRequest?                 @relation("registration_requests_applicant_user_id__users")
+  registrationRequestsAsReviewedByUser         RegistrationRequest[]                @relation("registration_requests_reviewed_by_user_id__users")
+  schoolSupplierRelationshipsAsLinkedByUser    SchoolSupplierRelationship[]         @relation("school_supplier_relationships_linked_by_user_id__users")
+  schoolSupplierRelationshipsAsUnlinkedByUser  SchoolSupplierRelationship[]         @relation("school_supplier_relationships_unlinked_by_user_id__users")
+  schoolSupplierRelationshipsAsSuspendedByUser SchoolSupplierRelationship[]         @relation("school_supplier_relationships_suspended_by_user_id__users")
+  dailyMealPortions                            DailyMealPortion[]                   @relation("daily_meal_portions_confirmed_by_user_id__users")
+  ingredientEntries                            IngredientEntry[]                    @relation("ingredient_entries_created_by_user_id__users")
+  classAllergies                               ClassAllergy[]                       @relation("class_allergies_updated_by_user_id__users")
+  supplyRequestsAsCreatedByUser                SupplyRequest[]                      @relation("supply_requests_created_by_user_id__users")
+  supplyRequestsAsAcceptedByUser               SupplyRequest[]                      @relation("supply_requests_accepted_by_user_id__users")
+  deliveriesAsCreatedByUser                    Delivery[]                           @relation("deliveries_created_by_user_id__users")
+  deliveriesAsReceivedByUser                   Delivery[]                           @relation("deliveries_received_by_user_id__users")
+  deliveryApprovals                            DeliveryApproval[]                   @relation("delivery_approvals_user_id__users")
+  inventoryTransactions                        InventoryTransaction[]               @relation("inventory_transactions_created_by_user_id__users")
+  weeklyMenus                                  WeeklyMenu[]                         @relation("weekly_menus_created_by_user_id__users")
+  menuReviewRecords                            MenuReviewRecord[]                   @relation("menu_review_records_reviewer_user_id__users")
+  cookingBatchesAsCreatedByUser                CookingBatch[]                       @relation("cooking_batches_created_by_user_id__users")
+  cookingBatchGroupsAsCreatedByUser            CookingBatchGroup[]                  @relation("cooking_batch_groups_created_by_user")
+  cookingBatchesAsConfirmedByUser              CookingBatch[]                       @relation("cooking_batches_confirmed_by_user_id__users")
+  cookingBatchesAsCompletedByUser              CookingBatch[]                       @relation("cooking_batches_completed_by_user_id__users")
+  cookingBatchesAsCookingStartedByUser         CookingBatch[]                       @relation("cooking_batches_cooking_started_by_user_id__users")
+  retainedFoodSamples                          RetainedFoodSample[]                 @relation("retained_food_samples_recorded_by_user_id__users")
+  mealAllocationsAsCreatedByUser               MealAllocation[]                     @relation("meal_allocations_created_by_user_id__users")
+  mealAllocationsAsDistributedByUser           MealAllocation[]                     @relation("meal_allocations_distributed_by_user_id__users")
+  complaintsAsSender                           Complaint[]                          @relation("complaints_sender_user_id__users")
+  complaintsAsClosedBy                         Complaint[]                          @relation("complaints_closed_by_user_id__users")
+  complaintComments                            ComplaintComment[]                   @relation("complaint_comments_author_user_id__users")
+  complaintAttachments                         ComplaintAttachment[]                @relation("complaint_attachments_uploaded_by_user_id__users")
+  complaintStatusHistories                     ComplaintStatusHistory[]             @relation("complaint_status_histories_actor_user_id__users")
+  foodSafetyIncidents                          FoodSafetyIncident[]                 @relation("food_safety_incidents_reported_by_user_id__users")
+  foodSafetyIncidentsReviewed                  FoodSafetyIncident[]                 @relation("food_safety_incidents_school_reviewed_by")
+  foodSafetyIncidentHistories                  FoodSafetyIncidentStatusHistory[]    @relation("food_safety_incident_status_histories_actor_user")
+  foodSafetyIncidentTraceSnapshots             FoodSafetyIncidentTraceSnapshot[]    @relation("food_safety_incident_trace_snapshots_created_by_user")
+  foodSafetyInspectionsRecorded                FoodSafetyInspection[]               @relation("food_safety_inspections_recorded_by_user")
+  foodSafetyInspectionsCreated                 FoodSafetyInspection[]               @relation("food_safety_inspections_created_by_user")
+  foodSafetyIncidentAttachments                FoodSafetyIncidentAttachment[]       @relation("food_safety_incident_attachments_uploaded_by_user")
+  enforcementActionsRequested                  SupplierEnforcementAction[]          @relation("supplier_enforcement_actions_requested_by_user")
+  enforcementActionsDecided                    SupplierEnforcementAction[]          @relation("supplier_enforcement_actions_decided_by_user")
   restrictionLocks                             SupplierRestrictionLockedAccount[]
-  accountStatusHistories                       AccountStatusHistory[]             @relation("account_status_histories_user")
-  accountStatusChanges                         AccountStatusHistory[]             @relation("account_status_histories_actor")
-  foodSafetyReportForwardings                  FoodSafetyReportForwarding[]       @relation("food_safety_report_forwardings_forwarded_by_user_id__users")
-  foodAnalysisResults                          FoodAnalysisResult[]               @relation("food_analysis_results_recorded_by_user_id__users")
-  incidentSchoolAlerts                         IncidentSchoolAlert[]              @relation("incident_school_alerts_sent_by_user_id__users")
-  blockchainProofs                             BlockchainProof[]                  @relation("blockchain_proofs_created_by_user_id__users")
-  permissionDenials                            UserPermissionDenial[]             @relation("user_permission_denials_user_id__users")
-  permissionDenialsAsDisabledBy                UserPermissionDenial[]             @relation("user_permission_denials_disabled_by_user_id__users")
+  accountStatusHistories                       AccountStatusHistory[]               @relation("account_status_histories_user")
+  accountStatusChanges                         AccountStatusHistory[]               @relation("account_status_histories_actor")
+  foodSafetyReportForwardings                  FoodSafetyReportForwarding[]         @relation("food_safety_report_forwardings_forwarded_by_user_id__users")
+  foodAnalysisResults                          FoodAnalysisResult[]                 @relation("food_analysis_results_recorded_by_user_id__users")
+  incidentSchoolAlerts                         IncidentSchoolAlert[]                @relation("incident_school_alerts_sent_by_user_id__users")
+  blockchainProofs                             BlockchainProof[]                    @relation("blockchain_proofs_created_by_user_id__users")
+  permissionDenials                            UserPermissionDenial[]               @relation("user_permission_denials_user_id__users")
+  permissionDenialsAsDisabledBy                UserPermissionDenial[]               @relation("user_permission_denials_disabled_by_user_id__users")
   confirmedMealPortionGroups                   DailyMealPortionGroup[]
-  homeroomAssignments                          ClassHomeroomAssignment[]          @relation("class_homeroom_assignments_teacher")
-  homeroomAssignmentsAssigned                  ClassHomeroomAssignment[]          @relation("class_homeroom_assignments_assigned_by")
-  homeroomAssignmentsEnded                     ClassHomeroomAssignment[]          @relation("class_homeroom_assignments_ended_by")
+  homeroomAssignments                          ClassHomeroomAssignment[]            @relation("class_homeroom_assignments_teacher")
+  homeroomAssignmentsAssigned                  ClassHomeroomAssignment[]            @relation("class_homeroom_assignments_assigned_by")
+  homeroomAssignmentsEnded                     ClassHomeroomAssignment[]            @relation("class_homeroom_assignments_ended_by")
 
   receivedFoodSafetyReports            FoodSafetyReportForwarding[]   @relation("food_safety_forwarding_recipient_user")
   updatedSchoolDeliveryInspectionRoles SchoolDeliveryInspectionRole[] @relation("school_delivery_inspection_roles_updated_by__users")
@@ -2031,22 +2042,22 @@ model UserPermissionDenial {
 
 model WeeklyMenu {
   optionalMeals     WeeklyMenuOptionalMeal[]
-  isSchoolWide      Boolean            @default(true) @map("is_school_wide")
+  isSchoolWide      Boolean                  @default(true) @map("is_school_wide")
   grades            WeeklyMenuGrade[]
-  id                String             @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
-  schoolId          String             @map("school_id") @db.Uuid
-  createdByUserId   String             @map("created_by_user_id") @db.Uuid
-  weekStartDate     DateTime           @map("week_start_date") @db.Date
-  title             String?            @db.VarChar(255)
-  status            WeeklyMenuStatus   @default(DRAFT)
-  submittedAt       DateTime?          @map("submitted_at") @db.Timestamptz(6)
-  approvedAt        DateTime?          @map("approved_at") @db.Timestamptz(6)
-  createdAt         DateTime           @default(now()) @map("created_at") @db.Timestamptz(6)
-  updatedAt         DateTime           @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
-  School            School             @relation("weekly_menus_school_id__schools", fields: [schoolId], references: [id], onDelete: Restrict, onUpdate: NoAction)
-  User              User               @relation("weekly_menus_created_by_user_id__users", fields: [createdByUserId], references: [id], onDelete: Restrict, onUpdate: NoAction)
-  menuDays          MenuDay[]          @relation("menu_days_weekly_menu_id__weekly_menus")
-  menuReviewRecords MenuReviewRecord[] @relation("menu_review_records_weekly_menu_id__weekly_menus")
+  id                String                   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  schoolId          String                   @map("school_id") @db.Uuid
+  createdByUserId   String                   @map("created_by_user_id") @db.Uuid
+  weekStartDate     DateTime                 @map("week_start_date") @db.Date
+  title             String?                  @db.VarChar(255)
+  status            WeeklyMenuStatus         @default(DRAFT)
+  submittedAt       DateTime?                @map("submitted_at") @db.Timestamptz(6)
+  approvedAt        DateTime?                @map("approved_at") @db.Timestamptz(6)
+  createdAt         DateTime                 @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt         DateTime                 @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+  School            School                   @relation("weekly_menus_school_id__schools", fields: [schoolId], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  User              User                     @relation("weekly_menus_created_by_user_id__users", fields: [createdByUserId], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  menuDays          MenuDay[]                @relation("menu_days_weekly_menu_id__weekly_menus")
+  menuReviewRecords MenuReviewRecord[]       @relation("menu_review_records_weekly_menu_id__weekly_menus")
 
   @@unique([id, schoolId, weekStartDate])
   @@unique([schoolId, weekStartDate], map: "uq_weekly_menu_school_wide", where: raw("(is_school_wide = true)"))
@@ -2092,37 +2103,38 @@ model SupplierServiceArea {
 }
 
 model SupplierContract {
-  id                String                      @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
-  schoolId          String                      @map("school_id") @db.Uuid
-  supplierId        String                      @map("supplier_id") @db.Uuid
-  relationshipId    String?                     @map("relationship_id") @db.Uuid
-  number            String?                     @db.VarChar(120)
-  signedOn          DateTime?                   @map("signed_on") @db.Date
-  startsOn          DateTime?                   @map("starts_on") @db.Date
-  endsOn            DateTime?                   @map("ends_on") @db.Date
-  scopeNote         String?                     @map("scope_note") @db.Text
-  certificationId   String?                     @map("certification_id") @db.Uuid
-  exemptionNote     String?                     @map("exemption_note") @db.Text
-  status            String                      @default("DRAFT") @db.VarChar(20)
-  revision          Int                         @default(1)
-  snapshot          Json?                       @db.JsonB
-  createdByUserId   String                      @map("created_by_user_id") @db.Uuid
-  activatedByUserId String?                     @map("activated_by_user_id") @db.Uuid
-  activatedAt       DateTime?                   @map("activated_at") @db.Timestamptz(6)
-  closedAt          DateTime?                   @map("closed_at") @db.Timestamptz(6)
-  closeReason       String?                     @map("close_reason") @db.Text
-  createdAt         DateTime                    @default(now()) @map("created_at") @db.Timestamptz(6)
-  updatedAt         DateTime                    @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
-  school            School                      @relation(fields: [schoolId], references: [id], onDelete: Restrict, onUpdate: NoAction)
-  supplier          Supplier                    @relation(fields: [supplierId], references: [id], onDelete: Restrict, onUpdate: NoAction)
-  relationship      SchoolSupplierRelationship? @relation(fields: [relationshipId], references: [id], onDelete: Restrict, onUpdate: NoAction)
-  certification     SupplierCertification?      @relation(fields: [certificationId], references: [id], onDelete: Restrict, onUpdate: NoAction)
-  createdBy         User                        @relation("contract_creator", fields: [createdByUserId], references: [id], onDelete: Restrict, onUpdate: NoAction)
-  activatedBy       User?                       @relation("contract_activator", fields: [activatedByUserId], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  id                String                        @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  schoolId          String                        @map("school_id") @db.Uuid
+  supplierId        String                        @map("supplier_id") @db.Uuid
+  relationshipId    String?                       @map("relationship_id") @db.Uuid
+  number            String?                       @db.VarChar(120)
+  signedOn          DateTime?                     @map("signed_on") @db.Date
+  startsOn          DateTime?                     @map("starts_on") @db.Date
+  endsOn            DateTime?                     @map("ends_on") @db.Date
+  scopeNote         String?                       @map("scope_note") @db.Text
+  certificationId   String?                       @map("certification_id") @db.Uuid
+  exemptionNote     String?                       @map("exemption_note") @db.Text
+  status            String                        @default("DRAFT") @db.VarChar(20)
+  revision          Int                           @default(1)
+  snapshot          Json?                         @db.JsonB
+  createdByUserId   String                        @map("created_by_user_id") @db.Uuid
+  activatedByUserId String?                       @map("activated_by_user_id") @db.Uuid
+  activatedAt       DateTime?                     @map("activated_at") @db.Timestamptz(6)
+  closedAt          DateTime?                     @map("closed_at") @db.Timestamptz(6)
+  closeReason       String?                       @map("close_reason") @db.Text
+  createdAt         DateTime                      @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt         DateTime                      @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+  school            School                        @relation(fields: [schoolId], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  supplier          Supplier                      @relation(fields: [supplierId], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  relationship      SchoolSupplierRelationship?   @relation(fields: [relationshipId], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  certification     SupplierCertification?        @relation(fields: [certificationId], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  createdBy         User                          @relation("contract_creator", fields: [createdByUserId], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  activatedBy       User?                         @relation("contract_activator", fields: [activatedByUserId], references: [id], onDelete: Restrict, onUpdate: NoAction)
   items             SupplierContractItem[]
   documents         SupplierContractDocument[]
   events            SupplierRelationshipEvent[]
   supplyRequests    SupplyRequest[]
+  terminations      SupplierContractTermination[]
 
   @@unique([id, schoolId, supplierId])
   @@unique([schoolId, supplierId, number])
@@ -2162,6 +2174,103 @@ model SupplierContractDocument {
 
   @@index([contractId])
   @@map("supplier_contract_documents")
+  @@schema("foodprint")
+}
+
+/// specs/supplier-contract-termination: yêu cầu chấm dứt hợp đồng; hiệu lực hết `effectiveOn` (CHECK, chỉ mục
+/// một yêu cầu PENDING mỗi hợp đồng trong SQL). `initiatedBy`: SCHOOL | SUPPLIER; `status`: PENDING | WITHDRAWN | COMPLETED.
+model SupplierContractTermination {
+  id                   String                               @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  contractId           String                               @map("contract_id") @db.Uuid
+  schoolId             String                               @map("school_id") @db.Uuid
+  supplierId           String                               @map("supplier_id") @db.Uuid
+  initiatedBy          String                               @map("initiated_by") @db.VarChar(10)
+  requestedByUserId    String                               @map("requested_by_user_id") @db.Uuid
+  reason               String                               @db.Text
+  requestedAt          DateTime                             @default(now()) @map("requested_at") @db.Timestamptz(6)
+  /// Ngày cuối hợp đồng còn hiệu lực (giờ Việt Nam).
+  effectiveOn          DateTime                             @map("effective_on") @db.Date
+  /// Ngày kết thúc hợp đồng trước khi có yêu cầu; khôi phục khi rút.
+  previousEndsOn       DateTime                             @map("previous_ends_on") @db.Date
+  status               String                               @default("PENDING") @db.VarChar(20)
+  acknowledgedAt       DateTime?                            @map("acknowledged_at") @db.Timestamptz(6)
+  acknowledgedByUserId String?                              @map("acknowledged_by_user_id") @db.Uuid
+  withdrawnAt          DateTime?                            @map("withdrawn_at") @db.Timestamptz(6)
+  withdrawnByUserId    String?                              @map("withdrawn_by_user_id") @db.Uuid
+  completedAt          DateTime?                            @map("completed_at") @db.Timestamptz(6)
+  /// Chấm dứt khẩn của BGH: hiệu lực ngay trong ngày gửi. CHECK: chỉ trường.
+  urgent               Boolean                              @default(false)
+  /// Kết quả khi hoàn tất: nguyên liệu đã đổi, món ngừng, thực đơn mở lại, dị ứng ẩn, tồn kho trả, đơn hủy.
+  outcome              Json?                                @db.JsonB
+  createdAt            DateTime                             @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt            DateTime                             @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+  contract             SupplierContract                     @relation(fields: [contractId, schoolId, supplierId], references: [id, schoolId, supplierId], onDelete: Restrict, onUpdate: NoAction, map: "fk_supplier_contract_terminations_contract")
+  requestedBy          User                                 @relation("supplier_contract_terminations_requested_by", fields: [requestedByUserId], references: [id], onDelete: Restrict, onUpdate: NoAction, map: "fk_supplier_contract_terminations_requested_by")
+  acknowledgedBy       User?                                @relation("supplier_contract_terminations_acknowledged_by", fields: [acknowledgedByUserId], references: [id], onDelete: Restrict, onUpdate: NoAction, map: "fk_supplier_contract_terminations_acknowledged_by")
+  withdrawnBy          User?                                @relation("supplier_contract_terminations_withdrawn_by", fields: [withdrawnByUserId], references: [id], onDelete: Restrict, onUpdate: NoAction, map: "fk_supplier_contract_terminations_withdrawn_by")
+  replacements         SupplierIngredientReplacement[]
+  noticeDismissals     SupplierTerminationNoticeDismissal[]
+  allergyArchives      ClassAllergyArchive[]
+
+  @@unique([contractId], map: "uq_supplier_contract_terminations_pending", where: raw("((status)::text = 'PENDING'::text)"))
+  @@index([schoolId, status], map: "idx_supplier_contract_terminations_school")
+  @@index([supplierId, status], map: "idx_supplier_contract_terminations_supplier")
+  @@map("supplier_contract_terminations")
+  @@schema("foodprint")
+}
+
+/// specs/supplier-contract-termination: bảng ghép nguyên liệu của NCC chấm dứt sang nguyên liệu NCC khác;
+/// `appliedAt` khi đã thay trong món, dị ứng, gia vị bữa của các ngày sau ngày hiệu lực.
+model SupplierIngredientReplacement {
+  terminationId   String                      @map("termination_id") @db.Uuid
+  fromEntryId     String                      @map("from_entry_id") @db.Uuid
+  toEntryId       String                      @map("to_entry_id") @db.Uuid
+  schoolId        String                      @map("school_id") @db.Uuid
+  createdByUserId String                      @map("created_by_user_id") @db.Uuid
+  appliedAt       DateTime?                   @map("applied_at") @db.Timestamptz(6)
+  createdAt       DateTime                    @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt       DateTime                    @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+  termination     SupplierContractTermination @relation(fields: [terminationId], references: [id], onDelete: Cascade, onUpdate: NoAction, map: "fk_supplier_ingredient_replacements_termination")
+  fromEntry       IngredientEntry             @relation("supplier_ingredient_replacements_from", fields: [fromEntryId], references: [id], onDelete: Restrict, onUpdate: NoAction, map: "fk_supplier_ingredient_replacements_from")
+  toEntry         IngredientEntry             @relation("supplier_ingredient_replacements_to", fields: [toEntryId], references: [id], onDelete: Restrict, onUpdate: NoAction, map: "fk_supplier_ingredient_replacements_to")
+  school          School                      @relation(fields: [schoolId], references: [id], onDelete: Restrict, onUpdate: NoAction, map: "fk_supplier_ingredient_replacements_school")
+  createdBy       User                        @relation("supplier_ingredient_replacements_created_by", fields: [createdByUserId], references: [id], onDelete: Restrict, onUpdate: NoAction, map: "fk_supplier_ingredient_replacements_created_by")
+
+  @@id([terminationId, fromEntryId])
+  @@index([toEntryId], map: "idx_supplier_ingredient_replacements_to")
+  @@map("supplier_ingredient_replacements")
+  @@schema("foodprint")
+}
+
+/// specs/supplier-contract-termination FR-019: người dùng đã tắt cảnh báo kết quả chấm dứt.
+model SupplierTerminationNoticeDismissal {
+  terminationId String                      @map("termination_id") @db.Uuid
+  userId        String                      @map("user_id") @db.Uuid
+  dismissedAt   DateTime                    @default(now()) @map("dismissed_at") @db.Timestamptz(6)
+  termination   SupplierContractTermination @relation(fields: [terminationId], references: [id], onDelete: Cascade, onUpdate: NoAction, map: "fk_supplier_termination_notice_dismissals_termination")
+  user          User                        @relation("supplier_termination_notice_dismissals_user", fields: [userId], references: [id], onDelete: Cascade, onUpdate: NoAction, map: "fk_supplier_termination_notice_dismissals_user")
+
+  @@id([terminationId, userId])
+  @@map("supplier_termination_notice_dismissals")
+  @@schema("foodprint")
+}
+
+/// specs/supplier-contract-termination FR-018: dị ứng lớp bị ẩn vì nguyên liệu của NCC cũ không còn nguồn.
+model ClassAllergyArchive {
+  id                String                      @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  terminationId     String                      @map("termination_id") @db.Uuid
+  classId           String                      @map("class_id") @db.Uuid
+  groupNo           Int                         @map("group_no") @db.SmallInt
+  ingredientEntryId String                      @map("ingredient_entry_id") @db.Uuid
+  affectedCount     Int                         @map("affected_count") @db.Integer
+  archivedAt        DateTime                    @default(now()) @map("archived_at") @db.Timestamptz(6)
+  termination       SupplierContractTermination @relation(fields: [terminationId], references: [id], onDelete: Cascade, onUpdate: NoAction, map: "fk_class_allergy_archives_termination")
+  class             Class                       @relation(fields: [classId], references: [id], onDelete: Cascade, onUpdate: NoAction, map: "fk_class_allergy_archives_class")
+  ingredientEntry   IngredientEntry             @relation(fields: [ingredientEntryId], references: [id], onDelete: Restrict, onUpdate: NoAction, map: "fk_class_allergy_archives_entry")
+
+  @@index([terminationId], map: "idx_class_allergy_archives_termination")
+  @@index([classId], map: "idx_class_allergy_archives_class")
+  @@map("class_allergy_archives")
   @@schema("foodprint")
 }
 
