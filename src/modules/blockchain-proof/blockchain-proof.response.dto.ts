@@ -64,6 +64,12 @@ export interface ProofLinkCheckDTO {
   field: string;
   /** NOT_LINKED: the reference is null (record older than anchoring). */
   status: "MATCH" | "MISMATCH" | "NOT_LINKED";
+  /**
+   * Where the referenced source proof itself stands: a MATCH no longer implies the source
+   * is on-chain (specs/blockchain-hash-include). MISSING: no source row matches the
+   * reference; NOT_LINKED mirrors `status`.
+   */
+  sourceState: "CONFIRMED" | "PENDING" | "FAILED" | "MISSING" | "NOT_LINKED";
 }
 
 /** One grade's meal on a day, for picking one to trace. */

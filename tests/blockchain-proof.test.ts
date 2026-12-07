@@ -459,18 +459,27 @@ function proofHarness(
         new Map(
           versions
             .filter((v) => v.kind === "deliveries")
-            .map((v) => [v.recordId, v.dataHash]),
+            .map((v) => [v.recordId, { hash: v.dataHash, proofId: v.id }]),
         ),
       ),
-    latestCookingBatchHash: () =>
+    latestCookingBatchHash: () => {
+      const row = versions.find((v) => v.kind === "cooking-batches");
+      return Promise.resolve(
+        row ? { hash: row.dataHash, proofId: row.id } : null,
+      );
+    },
+    declarationHash: (_db: unknown, id: string) => {
+      const row = versions.find(
+        (v) => v.kind === "delivery-declarations" && v.recordId === id,
+      );
+      return Promise.resolve(
+        row ? { hash: row.dataHash, proofId: row.id } : null,
+      );
+    },
+    findByDataHash: (_db: unknown, kind: string, dataHash: string) =>
       Promise.resolve(
-        versions.find((v) => v.kind === "cooking-batches")?.dataHash ?? null,
-      ),
-    declarationHash: (_db: unknown, id: string) =>
-      Promise.resolve(
-        versions.find(
-          (v) => v.kind === "delivery-declarations" && v.recordId === id,
-        )?.dataHash ?? null,
+        versions.find((v) => v.kind === kind && v.dataHash === dataHash) ??
+          null,
       ),
     hasDeclarationVersion: (_db: unknown, id: string) =>
       Promise.resolve(
@@ -494,7 +503,7 @@ function proofHarness(
         new Map(
           versions
             .filter((v) => v.kind === "cooking-batches")
-            .map((v) => [v.recordId, v.dataHash]),
+            .map((v) => [v.recordId, { hash: v.dataHash, proofId: v.id }]),
         ),
       ),
     plannedPortions: () => Promise.resolve(new Map([[B, 10]])),
@@ -589,6 +598,16 @@ function proofHarness(
         lastError,
         attemptCount: row.attemptCount + 1,
       });
+      return Promise.resolve(true);
+    },
+    markWaiting: (
+      _db: unknown,
+      _kind: string,
+      id: string,
+      lastError: string,
+    ) => {
+      const row = find(id)!;
+      Object.assign(row, { transactionStatus: "PREPARED", lastError });
       return Promise.resolve(true);
     },
     requeue: (_db: unknown, id: string) => {
@@ -1287,10 +1306,15 @@ void test("dispatch declaration is anchored once and linked from the inspection"
 
   await h.service.prepareDeliveryInspected(tx, A, B);
   const inspection = h.versions[1];
-  assert.equal(inspection.payloadVersion, 2);
+  assert.equal(inspection.payloadVersion, 3);
   assert.equal(
     (inspection.snapshot as { declarationHash: string }).declarationHash,
     declaration.dataHash,
+  );
+  // v3 pins the hash to the proof row it came from (specs/blockchain-hash-include).
+  assert.equal(
+    (inspection.snapshot as { declarationProofId: string }).declarationProofId,
+    declaration.id,
   );
 
   // Both verify; the inspection also reports the business cross-check.
@@ -1344,6 +1368,14 @@ void test("meal distribution is one proof per school-day, linked to its cooking 
   assert.equal(payload.distributedAt, at.toISOString());
   assert.equal(payload.batches[0].cookingCompletedHash, cookingHash);
 
+  // The cooking source is only PREPARED: the distribution waits instead of anchoring (G3).
+  await h.service.anchorVersion(ref);
+  assert.equal(h.versions[1].transactionStatus, "PREPARED");
+  assert.match(h.versions[1].lastError ?? "", /Chờ bằng chứng nguồn/);
+  await h.service.anchorVersion({
+    kind: "cooking-batches",
+    id: h.versions[0].id,
+  });
   await h.service.anchorVersion(ref);
   const ok = await h.service.verify(
     { kind: "meal-distributions", versionId: ref.id },
@@ -1686,6 +1718,188 @@ void test("chain links match, break on a tampered reference and skip unanchored 
   assert.deepEqual(statuses(), ["MATCH", "MISMATCH", "MATCH", "MATCH"]);
   cooking.lots[0].deliveryInspectionHash = null;
   assert.deepEqual(statuses(), ["MATCH", "NOT_LINKED", "MATCH", "MATCH"]);
+});
+
+void test("links pin the referenced source version and report its state", async () => {
+  const h = proofHarness();
+  await h.service.prepareDeliveryDeclared(tx, A, C);
+  await h.service.prepareDeliveryInspected(tx, A, B);
+  await h.service.prepareCookingCompleted(tx, B, B);
+  const lots = new Map([[C, A]]);
+  const links = () => [...linkChecks(h.versions, lots).values()].flat();
+
+  // An unanchored source reads MATCH but its state says PENDING, never "on-chain".
+  assert.deepEqual(
+    links().map((l) => [l.status, l.sourceState]),
+    [
+      ["MATCH", "PENDING"],
+      ["MATCH", "PENDING"],
+    ],
+  );
+  await h.service.anchorVersion({
+    kind: "delivery-declarations",
+    id: h.versions[0].id,
+  });
+  assert.deepEqual(links()[0], {
+    field: "declarationHash",
+    status: "MATCH",
+    sourceState: "CONFIRMED",
+  });
+
+  // AC14: a newer source version must not break a link anchored to an older one.
+  // Simulate a corrected inspection: a second version of the same delivery.
+  const inspection = h.versions[1];
+  h.versions.push({
+    ...inspection,
+    id: hashOf("9"),
+    version: 2,
+    dataHash: hashOf("8"),
+    snapshot: { ...(inspection.snapshot as object), outcome: "REJECTED" },
+  });
+  const cookingLink = links().find((l) =>
+    l.field.endsWith("deliveryInspectionHash"),
+  );
+  assert.deepEqual(cookingLink?.status, "MATCH");
+
+  // A pinned reference whose row is gone from the chain reads MISSING.
+  const cooking = h.versions[2].snapshot as {
+    lots: { inspectionProofId: string }[];
+  };
+  cooking.lots[0].inspectionProofId = hashOf("7");
+  assert.deepEqual(
+    links()
+      .filter((l) => l.field.endsWith("deliveryInspectionHash"))
+      .map((l) => [l.status, l.sourceState]),
+    [["MISMATCH", "MISSING"]],
+  );
+});
+
+void test("proofs anchored before source pinning still verify against today's data", async () => {
+  const h = proofHarness();
+  await h.service.prepareDeliveryInspected(tx, A, B);
+  const row = h.versions[0];
+  // Strip the row back to the v2 format it would have been anchored with.
+  const old = { ...(row.snapshot as Record<string, unknown>) };
+  delete old.declarationProofId;
+  old.v = 2;
+  Object.assign(row, {
+    snapshot: old,
+    dataHash: hashPayload(old as never),
+    payloadVersion: 2,
+  });
+  await h.service.anchorVersion({ kind: "deliveries", id: row.id });
+  const checked = await h.service.verify(
+    { kind: "deliveries", versionId: row.id },
+    verifier,
+  );
+  assert.equal(checked.verificationStatus, "VERIFIED");
+
+  // The same holds for a v1 sample-disposal proof.
+  await h.service.prepareCookingCompleted(tx, B, B);
+  await h.service.anchorVersion({
+    kind: "cooking-batches",
+    id: h.versions[1].id,
+  });
+  await h.service.prepareSampleStored(tx, C, B);
+  await h.service.anchorVersion({
+    kind: "retained-samples",
+    id: h.versions[2].id,
+  });
+  await h.service.prepareSampleDisposed(tx, C, A);
+  const disposed = h.versions[3];
+  const oldDisposed = { ...(disposed.snapshot as Record<string, unknown>) };
+  delete oldDisposed.previousProofId;
+  oldDisposed.v = 1;
+  Object.assign(disposed, {
+    snapshot: oldDisposed,
+    dataHash: hashPayload(oldDisposed as never),
+    payloadVersion: 1,
+  });
+  await h.service.anchorVersion({ kind: "retained-samples", id: disposed.id });
+  const disposedCheck = await h.service.verify(
+    { kind: "retained-samples", versionId: disposed.id },
+    verifier,
+  );
+  assert.equal(disposedCheck.verificationStatus, "VERIFIED");
+});
+
+void test("anchoring waits for a failed source and fails on a drifted one", async () => {
+  // A FAILED source holds its downstream proof without counting an attempt.
+  const h = proofHarness();
+  await h.service.prepareDeliveryDeclared(tx, A, C);
+  await h.service.prepareDeliveryInspected(tx, A, B);
+  h.versions[0].transactionStatus = "FAILED";
+  await h.service.anchorVersion({ kind: "deliveries", id: h.versions[1].id });
+  assert.equal(h.versions[1].transactionStatus, "PREPARED");
+  assert.match(h.versions[1].lastError ?? "", /nguồn đang lỗi gửi/);
+  assert.equal(h.versions[1].attemptCount, 0);
+  assert.equal(h.anchored.length, 0);
+
+  // A confirmed source whose stored hash drifted from the reference: the chain decides.
+  const drifted = proofHarness();
+  await drifted.service.prepareDeliveryDeclared(tx, A, C);
+  const declared = drifted.versions[0];
+  await drifted.service.anchorVersion({
+    kind: "delivery-declarations",
+    id: declared.id,
+  });
+  await drifted.service.prepareDeliveryInspected(tx, A, B);
+  // Only the DB row was edited; the chain still carries the referenced hash → anchor.
+  declared.dataHash = hashOf("f");
+  await drifted.service.anchorVersion({
+    kind: "deliveries",
+    id: drifted.versions[1].id,
+  });
+  assert.equal(drifted.versions[1].transactionStatus, "CONFIRMED");
+
+  // The chain disagrees with the reference as well → the reference cannot be trusted.
+  const wrong = proofHarness();
+  await wrong.service.prepareDeliveryDeclared(tx, A, C);
+  await wrong.service.anchorVersion({
+    kind: "delivery-declarations",
+    id: wrong.versions[0].id,
+  });
+  await wrong.service.prepareDeliveryInspected(tx, A, B);
+  wrong.versions[0].dataHash = hashOf("f");
+  wrong.onChain.set(proofRecordId(wrong.versions[0].id), hashOf("f"));
+  await wrong.service.anchorVersion({
+    kind: "deliveries",
+    id: wrong.versions[1].id,
+  });
+  assert.equal(wrong.versions[1].transactionStatus, "FAILED");
+  assert.match(
+    wrong.versions[1].lastError ?? "",
+    /Hash nguồn không khớp blockchain/,
+  );
+
+  // A deleted source row that is pinned can still be vouched for by the chain itself.
+  const deleted = proofHarness();
+  await deleted.service.prepareDeliveryDeclared(tx, A, C);
+  await deleted.service.anchorVersion({
+    kind: "delivery-declarations",
+    id: deleted.versions[0].id,
+  });
+  await deleted.service.prepareDeliveryInspected(tx, A, B);
+  const gone = deleted.versions.shift()!;
+  assert.equal(deleted.onChain.get(proofRecordId(gone.id)), gone.dataHash);
+  await deleted.service.anchorVersion({
+    kind: "deliveries",
+    id: deleted.versions[0].id,
+  });
+  assert.equal(deleted.versions[0].transactionStatus, "CONFIRMED");
+
+  // Deleted, pinned, and never on chain: the reference cannot be trusted.
+  const missing = proofHarness();
+  await missing.service.prepareDeliveryDeclared(tx, A, C);
+  missing.versions[0].transactionStatus = "CONFIRMED";
+  await missing.service.prepareDeliveryInspected(tx, A, B);
+  missing.versions.shift();
+  await missing.service.anchorVersion({
+    kind: "deliveries",
+    id: missing.versions[0].id,
+  });
+  assert.equal(missing.versions[0].transactionStatus, "FAILED");
+  assert.match(missing.versions[0].lastError ?? "", /Thiếu bằng chứng nguồn/);
 });
 
 void test("a meal chain ignores other meals' batches in the school-day distribution", async () => {
