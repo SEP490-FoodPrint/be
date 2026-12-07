@@ -217,6 +217,10 @@ Cờ `intact` cũ giữ nguyên nghĩa để giao diện hiện tại không đ�
 
 Route công khai lọc thêm: `corrections[].recordId` là `null`, và `verification.changedFields` cùng câu lý do liệt kê tên cột bị thay bằng câu chung. Hash và kết quả giao dịch vẫn giữ vì chúng đã công khai trên blockchain.
 
+Kiểm chứng liên kết. Mỗi phần tử `links[]` có thêm `result` với bảy giá trị: `MATCH`, `MISMATCH` (hash đã Include khác hash của bằng chứng nguồn trên contract), `WRONG_SOURCE` (tham chiếu trỏ tới bằng chứng của một bản ghi khác), `SOURCE_MISSING`, `SOURCE_PENDING`, `NOT_LINKED` và `UNVERIFIABLE`. Chỉ `MISMATCH` và `WRONG_SOURCE` tính là vi phạm. Hash đã Include được so với hash của bằng chứng nguồn **trong contract**, không so với bản sao hash của nguồn trong cơ sở dữ liệu, nên hai bản sao bị sửa cho trùng nhau không còn đọc thành liên kết hợp lệ. Nếu bằng chứng nguồn báo đã neo mà contract không có bản ghi thì liên kết là `UNVERIFIABLE` chứ không phải vi phạm: đó là vấn đề của chính bằng chứng nguồn và kiểm chứng dữ liệu của nó đã báo `INVALID_PROOF`, đếm hai lần sẽ nói thành hai lỗi khác nhau.
+
+`supersededBy` được trả khi bản ghi nguồn có phiên bản mới hơn phiên bản được tham chiếu; liên kết vẫn hợp lệ vì tham chiếu một phiên bản cũ là đúng. `live` chỉ `true` cho lượt vừa đọc chain; lượt không kèm `verify=true` để `sourceOnChainHash = null` và `live = false`. Hai trường cũ `status` và `sourceState` giữ nguyên nghĩa cho giao diện hiện tại, nên một nguồn chưa neo có thể cho `status = MATCH` cùng với `result = SOURCE_PENDING`; `result` là giá trị nên đọc.
+
 Truy xuất công khai không cần đăng nhập, theo mã trường `ACTIVE`:
 
 - `GET /api/blockchain-proofs/public/schools/:schoolCode/grade-meals?date=YYYY-MM-DD`

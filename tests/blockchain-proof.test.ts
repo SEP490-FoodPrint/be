@@ -2033,11 +2033,18 @@ void test("links pin the referenced source version and report its state", async 
     kind: "delivery-declarations",
     id: h.versions[0].id,
   });
-  assert.deepEqual(links()[0], {
-    field: "declarationHash",
-    status: "MATCH",
-    sourceState: "CONFIRMED",
-  });
+  const declaration = links()[0];
+  assert.equal(declaration.field, "declarationHash");
+  assert.equal(declaration.status, "MATCH");
+  assert.equal(declaration.sourceState, "CONFIRMED");
+  assert.equal(declaration.result, "MATCH");
+  assert.equal(declaration.sourceKind, "delivery-declarations");
+  assert.equal(declaration.sourceProofId, h.versions[0].id);
+  assert.equal(declaration.sourceVersion, 1);
+  assert.equal(declaration.supersededBy, null);
+  // No pass has read the chain yet, so nothing may claim it was checked.
+  assert.equal(declaration.live, false);
+  assert.equal(declaration.sourceOnChainHash, null);
 
   // AC14: a newer source version must not break a link anchored to an older one.
   // Simulate a corrected inspection: a second version of the same delivery.
@@ -2053,6 +2060,15 @@ void test("links pin the referenced source version and report its state", async 
     l.field.endsWith("deliveryInspectionHash"),
   );
   assert.deepEqual(cookingLink?.status, "MATCH");
+  // The old `status` only says the pinned hash matches the stored copy. `result` adds
+  // what that is worth: this source has not reached the chain yet, so the link is not
+  // proved — it is merely consistent with the database.
+  assert.equal(cookingLink?.result, "SOURCE_PENDING");
+  // The correction is reported beside the link, and does not break it.
+  assert.deepEqual(cookingLink?.supersededBy, {
+    proofId: hashOf("9"),
+    version: 2,
+  });
 
   // A pinned reference whose row is gone from the chain reads MISSING.
   const cooking = h.versions[2].snapshot as {
@@ -2062,11 +2078,64 @@ void test("links pin the referenced source version and report its state", async 
   assert.deepEqual(
     links()
       .filter((l) => l.field.endsWith("deliveryInspectionHash"))
-      .map((l) => [l.status, l.sourceState]),
-    [["MISMATCH", "MISSING"]],
+      .map((l) => [l.status, l.sourceState, l.result]),
+    [["MISMATCH", "MISSING", "SOURCE_MISSING"]],
   );
 });
 
+// specs/blockchain-verification: the pinned hash is checked against the source
+// proof's hash in the contract. Comparing the stored copies instead would let two
+// copies tampered to agree with each other read as a valid link.
+void test("a verified chain pass breaks a link whose source hash on chain differs", async () => {
+  const h = proofHarness();
+  const declaration = (await h.service.prepareDeliveryDeclared(tx, A, C))!;
+  const inspection = (await h.service.prepareDeliveryInspected(tx, A, B))!;
+  await h.service.anchorVersion(declaration);
+  await h.service.anchorVersion(inspection);
+
+  const scoped = { ...verifier, schoolId: C };
+  const intactPass = await h.service.chain(
+    { mealAllocationId: A },
+    { verify: true },
+    scoped,
+  );
+  const linkOf = (chain: typeof intactPass) =>
+    chain.nodes
+      .flatMap((currentNode) => currentNode.links)
+      .find((currentLink) => currentLink.field === "declarationHash");
+  assert.equal(linkOf(intactPass)?.result, "MATCH");
+  assert.equal(linkOf(intactPass)?.live, true);
+  assert.equal(linkOf(intactPass)?.sourceOnChainHash, h.versions[0].dataHash);
+
+  // The contract now holds a different hash for the source proof. The stored copies
+  // still agree with each other, so only a chain read can catch this.
+  h.onChain.set(proofRecordId(declaration.id), hashOf("rewritten"));
+  const tampered = await h.service.chain(
+    { mealAllocationId: A },
+    { verify: true },
+    scoped,
+  );
+  assert.equal(linkOf(tampered)?.result, "MISMATCH");
+  assert.equal(tampered.verification.linkIntegrity.broken, 1);
+  assert.equal(tampered.verification.chainResult, "INTEGRITY_VIOLATION");
+});
+
+void test("a chain pass without verify never claims a link was checked", async () => {
+  const h = proofHarness();
+  await h.service.prepareDeliveryDeclared(tx, A, C);
+  await h.service.prepareDeliveryInspected(tx, A, B);
+  const chain = await h.service.chain(
+    { mealAllocationId: A },
+    { verify: false },
+    { ...verifier, schoolId: C },
+  );
+  for (const currentLink of chain.nodes.flatMap((n) => n.links)) {
+    assert.equal(currentLink.live, false);
+    assert.equal(currentLink.sourceOnChainHash, null);
+  }
+  // Nothing was read from the chain, so the chain cannot be called verified.
+  assert.equal(chain.verification.chainResult, "UNVERIFIABLE");
+});
 void test("proofs anchored before source pinning still verify against today's data", async () => {
   const h = proofHarness();
   await h.service.prepareDeliveryInspected(tx, A, B);

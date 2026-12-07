@@ -4,7 +4,9 @@ import test from "node:test";
 import {
   ChainReadCache,
   classifyData,
+  classifyLink,
   classifyTransaction,
+  isLinkViolation,
   isViolation,
   publicVerification,
   storedStatus,
@@ -16,6 +18,7 @@ import {
 import type {
   ChainNodeView,
   DataResult,
+  LinkInput,
 } from "../src/modules/blockchain-proof/blockchain-proof.verification";
 
 const HASH = "0xaa11";
@@ -407,4 +410,94 @@ void test("publicVerification bỏ tên cột đã đổi và câu liệt kê ch
 void test("publicVerification giữ nguyên câu khi nó không nêu tên cột nào", () => {
   const open = publicVerification(input({ storedHash: OTHER }));
   assert.match(open.reason, /bản sao hash/);
+});
+
+const link = (over: Partial<LinkInput> = {}) =>
+  classifyLink({
+    includedHash: HASH,
+    sourceFound: true,
+    sourceRecordMatches: true,
+    sourceTransactionStatus: "CONFIRMED",
+    sourceOnChainHash: HASH,
+    ...over,
+  });
+
+void test("TC16 liên kết so hash Include với hash của nguồn trên chain, không so với bản sao trong hệ thống", () => {
+  assert.equal(link().result, "MATCH");
+  // Hash Include khác hash nguồn trên chain: liên kết đứt.
+  assert.equal(link({ sourceOnChainHash: OTHER }).result, "MISMATCH");
+  assert.match(link({ sourceOnChainHash: OTHER }).reason, /trên blockchain/);
+});
+
+void test("TC17 tham chiếu trỏ tới bằng chứng của bản ghi khác là WRONG_SOURCE", () => {
+  const result = link({ sourceRecordMatches: false });
+  assert.equal(result.result, "WRONG_SOURCE");
+  assert.equal(isLinkViolation(result.result), true);
+  assert.match(result.reason, /bản ghi khác/);
+});
+
+void test("TC18 nguồn chưa neo hoặc không tìm thấy không bị đọc thành vi phạm", () => {
+  const pending = link({ sourceTransactionStatus: "PREPARED" });
+  assert.equal(pending.result, "SOURCE_PENDING");
+  assert.equal(isLinkViolation(pending.result), false);
+
+  const failed = link({ sourceTransactionStatus: "FAILED" });
+  assert.equal(failed.result, "SOURCE_MISSING");
+  assert.match(failed.reason, /thất bại/);
+
+  const gone = link({ sourceFound: false });
+  assert.equal(gone.result, "SOURCE_MISSING");
+  assert.equal(isLinkViolation(gone.result), false);
+});
+
+void test("TC18b tham chiếu rỗng là NOT_LINKED, không phải lỗi", () => {
+  const result = link({ includedHash: null });
+  assert.equal(result.result, "NOT_LINKED");
+  assert.equal(isLinkViolation(result.result), false);
+  assert.match(result.reason, /trước khi có liên kết/);
+});
+
+void test("TC19 không đọc được chain cho nguồn là UNVERIFIABLE, không phải MISMATCH", () => {
+  const down = link({ chainUnreachable: true, sourceOnChainHash: null });
+  assert.equal(down.result, "UNVERIFIABLE");
+  assert.match(down.reason, /Không kết nối được/);
+});
+
+void test("TC19b nguồn báo đã neo nhưng contract không có bản ghi thì liên kết là UNVERIFIABLE", () => {
+  // Không tính đây là vi phạm liên kết: kiểm chứng dữ liệu của chính nguồn đã
+  // báo INVALID_PROOF, đếm hai lần sẽ nói thành hai lỗi khác nhau.
+  const orphan = link({ sourceOnChainHash: null });
+  assert.equal(orphan.result, "UNVERIFIABLE");
+  assert.equal(isLinkViolation(orphan.result), false);
+  assert.match(orphan.reason, /Không tìm thấy bằng chứng nguồn/);
+});
+
+void test("TC20 tổng hợp chuỗi đọc result của liên kết, và WRONG_SOURCE là vi phạm", () => {
+  const broken = summariseChain([
+    node({ links: [{ status: "MATCH", result: "WRONG_SOURCE" }] }),
+  ]);
+  assert.equal(broken.chainResult, "INTEGRITY_VIOLATION");
+  assert.equal(broken.linkIntegrity.broken, 1);
+
+  // Liên kết chưa chứng minh được giữ chuỗi ở PARTIALLY_VERIFIED.
+  const unproven = summariseChain([
+    node({ links: [{ status: "MATCH", result: "SOURCE_PENDING" }] }),
+  ]);
+  assert.equal(unproven.chainResult, "PARTIALLY_VERIFIED");
+  assert.equal(unproven.linkIntegrity.unverifiable, 1);
+  assert.equal(unproven.linkIntegrity.ok, 0);
+});
+
+void test("TC20b chuỗi chỉ VERIFIED khi mọi liên kết đã thật sự khớp", () => {
+  assert.equal(
+    summariseChain([node({ links: [{ status: "MATCH", result: "MATCH" }] })])
+      .chainResult,
+    "VERIFIED",
+  );
+  assert.equal(
+    summariseChain([
+      node({ links: [{ status: "MATCH", result: "UNVERIFIABLE" }] }),
+    ]).chainResult,
+    "PARTIALLY_VERIFIED",
+  );
 });

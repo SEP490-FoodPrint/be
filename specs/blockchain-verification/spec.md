@@ -138,6 +138,69 @@ Hệ quả phải ghi nhận: trong giai đoạn chuyển tiếp, một lượt 
 - **TC14** Phiên bản điều chỉnh được liệt kê, chuỗi vẫn `VERIFIED`.
 - **TC15** Route công khai không trả `recordId` trong `corrections`, không trả tên cột đã đổi.
 
-## Còn lại ở đợt 2b
+---
 
-Kiểm chứng liên kết đọc từ chain (hash nguồn lấy từ contract thay vì từ DB), so tập quan hệ `MISSING_LINK` / `EXTRA_LINK`, `WRONG_SOURCE`, `supersededBy`, và `lookup` chuyển sang lõi chung.
+# Đợt 2b — Kiểm chứng liên kết
+
+## Vấn đề
+
+### V4 — Lỗi V1 lặp lại ở tầng liên kết
+
+`linkChecks` so hash mà bản ghi đích đã Include với `source.dataHash` — **bản sao hash của nguồn trong cơ sở dữ liệu**. Đây đúng là lỗi V1, chỉ ở một tầng cao hơn:
+
+- Nếu bản sao hash của nguồn bị sửa, một liên kết hợp lệ đọc thành `MISMATCH`.
+- Nghiêm trọng hơn: nếu cả hash Include **và** bản sao hash của nguồn bị sửa cho trùng nhau, liên kết đọc thành `MATCH` trong khi blockchain nói khác. Hai bản sao tự khẳng định lẫn nhau, không ai hỏi contract.
+
+### V5 — Không kiểm bằng chứng nguồn có thuộc đúng bản ghi
+
+`sourceOf` khi gặp `...ProofId` thì tìm đúng hàng theo id, nhưng **không** kiểm hàng đó có thuộc bản ghi nguồn kỳ vọng hay không. Một proof id trỏ sang bằng chứng của một bản ghi khác vẫn qua được, miễn hash trùng.
+
+### V6 — Một giá trị boolean cho nhiều tình huống khác nhau
+
+`status` chỉ có `MATCH` / `MISMATCH` / `NOT_LINKED`. "Nguồn chưa neo lên chain" và "hash Include khác hash trên chain" đều không phân biệt được, dù một cái là chờ và một cái là vi phạm.
+
+## Giải pháp
+
+`classifyLink` trả bảy giá trị:
+
+| `result`         | Nghĩa                                                    | Có phải vi phạm |
+| ---------------- | -------------------------------------------------------- | --------------- |
+| `MATCH`          | Hash Include khớp hash của nguồn **trên contract**       | không           |
+| `MISMATCH`       | Hash Include khác hash của nguồn trên contract           | **có**          |
+| `WRONG_SOURCE`   | Tham chiếu trỏ tới bằng chứng của bản ghi khác           | **có**          |
+| `SOURCE_MISSING` | Không tìm thấy bằng chứng nguồn, hoặc ghi nguồn thất bại | không           |
+| `SOURCE_PENDING` | Bằng chứng nguồn chưa lên chain                          | không           |
+| `NOT_LINKED`     | Tham chiếu rỗng (bản ghi có trước khi có liên kết)       | không           |
+| `UNVERIFIABLE`   | Chưa kiểm chứng được liên kết                            | không           |
+
+Thứ tự: tham chiếu rỗng → không tìm thấy nguồn → sai bản ghi nguồn → nguồn chưa neo → không đọc được chain → contract không có bản ghi nguồn → so hash.
+
+### Nguồn báo đã neo nhưng contract không có bản ghi → `UNVERIFIABLE`, không phải vi phạm
+
+Đây là một quyết định cần nói rõ. Trường hợp đó **là** một vấn đề toàn vẹn, nhưng nó là vấn đề của **chính bằng chứng nguồn**, và kiểm chứng dữ liệu của nguồn đã báo `INVALID_PROOF` cho nó. Đếm thêm một lần ở tầng liên kết sẽ làm báo cáo nói thành hai lỗi khác nhau trong khi chỉ có một. Chuỗi vẫn ra `INTEGRITY_VIOLATION` nhờ phía dữ liệu.
+
+### `supersededBy`
+
+Nếu bản ghi nguồn có phiên bản mới hơn phiên bản được pin, liên kết **vẫn hợp lệ** và trả thêm `{ proofId, version }`. Pin một phiên bản cũ là đúng — bản ghi đích đã neo vào dữ liệu nguồn ở thời điểm đó — và điều chỉnh không phải vi phạm.
+
+### Giữ `status` và `sourceState`
+
+Hai trường cũ giữ nguyên nghĩa để giao diện hiện tại không vỡ; `result` là giá trị nên đọc. Hệ quả có thể thấy: một nguồn chưa neo cho `status = "MATCH"` (hash trùng bản sao trong DB) cùng với `result = "SOURCE_PENDING"` (chưa chứng minh được gì). Hai giá trị nói khác nhau có chủ ý, như `intact` và `chainResult` ở đợt 2a.
+
+## Tiêu chí nghiệm thu
+
+- **TC16** Hash Include được so với hash của nguồn trên contract; khác nhau → `MISMATCH`.
+- **TC17** Proof id trỏ sang bằng chứng của bản ghi khác → `WRONG_SOURCE`, tính là vi phạm.
+- **TC18** Nguồn chưa neo → `SOURCE_PENDING`; ghi nguồn thất bại hoặc không tìm thấy → `SOURCE_MISSING`; tham chiếu rỗng → `NOT_LINKED`. Không trường hợp nào là vi phạm.
+- **TC19** Không đọc được chain → `UNVERIFIABLE`. Contract không có bản ghi nguồn → `UNVERIFIABLE`, không phải vi phạm.
+- **TC20** `summariseChain` đọc `result`; `VERIFIED` đòi `linkIntegrity.unverifiable === 0`.
+- **TC21** Ở tầng service: contract giữ hash nguồn khác trong khi hai bản sao trong DB vẫn trùng nhau → liên kết `MISMATCH` và chuỗi `INTEGRITY_VIOLATION`. Đây là tình huống mà cách so cũ không thể phát hiện.
+- **TC22** Lượt không `verify=true`: mọi liên kết có `live = false` và `sourceOnChainHash = null`.
+
+## Một test cũ đổi kỳ vọng
+
+`"links pin the referenced source version and report its state"` kiểm một liên kết tới nguồn **chưa neo** và kỳ vọng `MATCH`. Giá trị `status` của nó vẫn là `MATCH`, nhưng `result` là `SOURCE_PENDING`: hash chỉ trùng bản sao trong cơ sở dữ liệu, chưa có gì trên chain để đối chiếu. Chính comment trong test cũ đã nói điều này ("an unanchored source reads MATCH but its state says PENDING, never on-chain") — nay nó thành một giá trị đọc được thay vì một ghi chú.
+
+## Chưa làm
+
+So tập quan hệ `MISSING_LINK` / `EXTRA_LINK` (tập (lô, món) trong snapshot so với tập trong dữ liệu nghiệp vụ) cần đọc thêm quan hệ từ repository chứ không chỉ đọc snapshot, nên tách thành đợt riêng. `lookup` chuyển sang lõi chung cũng vậy.

@@ -104,6 +104,7 @@ import type {
 import {
   ChainReadCache,
   classifyData,
+  classifyLink,
   classifyTransaction,
   isViolation,
   publicVerification,
@@ -2225,7 +2226,11 @@ export function createBlockchainProofService(
             ...checked,
             verification: unreadableResult(row.transactionStatus),
           };
-      nodes.push({ ...checked, links: links.get(row.id) ?? [] });
+      const rowLinks = links.get(row.id) ?? [];
+      nodes.push({
+        ...checked,
+        links: options.verify ? await verifyLinks(rowLinks, cache) : rowLinks,
+      });
     }
     return {
       mealAllocationId,
@@ -2259,6 +2264,51 @@ export function createBlockchainProofService(
     };
   }
 
+  /**
+   * Re-checks each reference against the chain. Without this the pinned hash is only
+   * compared with the copy of the source hash stored in the database, so two copies
+   * tampered to agree with each other would read as a valid link — the same mistake
+   * `classifyData` used to make, one level up (specs/blockchain-verification).
+   */
+  async function verifyLinks(
+    links: ProofLinkCheckDTO[],
+    cache: ChainReadCache,
+  ): Promise<ProofLinkCheckDTO[]> {
+    const checked: ProofLinkCheckDTO[] = [];
+    for (const link of links) {
+      // Nothing to read: no reference, no source row, or a source never anchored.
+      if (link.sourceProofId === null || link.sourceState !== "CONFIRMED") {
+        checked.push({ ...link, live: true });
+        continue;
+      }
+      const recordId = proofRecordId(link.sourceProofId);
+      let sourceOnChainHash: string | null = null;
+      let chainUnreachable = false;
+      try {
+        sourceOnChainHash = (
+          await cache.hash(recordId, () => chain.read(recordId))
+        ).onChainHash;
+      } catch {
+        chainUnreachable = true;
+      }
+      const { result, reason } = classifyLink({
+        includedHash: link.includedHash,
+        sourceFound: true,
+        sourceRecordMatches: link.result !== "WRONG_SOURCE",
+        sourceTransactionStatus: "CONFIRMED",
+        sourceOnChainHash,
+        chainUnreachable,
+      });
+      checked.push({
+        ...link,
+        result,
+        reason,
+        sourceOnChainHash,
+        live: true,
+      });
+    }
+    return checked;
+  }
   /**
    * Verifies one confirmed proof against the chain and records the result.
    *
@@ -2513,17 +2563,39 @@ export function linkChecks(
       null
     );
   };
+  /** The newest version of a record, to report a correction the link did not pin. */
+  const newestOf = (kind: ProofKind, recordId: string) =>
+    rows
+      .filter((row) => row.kind === kind && row.recordId === recordId)
+      .at(-1) ?? null;
   const check = (
     field: string,
+    kind: ProofKind,
+    expectedRecordId: string | null | undefined,
     source: VersionRow | null,
     actual: unknown,
   ): ProofLinkCheckDTO => {
-    const status =
-      typeof actual !== "string"
+    const includedHash = typeof actual === "string" ? actual : null;
+    // The structural verdict, from the rows alone. A pass that reads the chain
+    // replaces it through `verifyLinks`; without one there is no on-chain hash to
+    // compare against, so the stored copy is all this can use.
+    const { result, reason } = classifyLink({
+      includedHash,
+      sourceFound: source !== null,
+      sourceRecordMatches:
+        source !== null &&
+        (!expectedRecordId || source.recordId === expectedRecordId),
+      sourceTransactionStatus: source?.transactionStatus ?? null,
+      sourceOnChainHash: source?.dataHash ?? null,
+    });
+    const status: ProofLinkCheckDTO["status"] =
+      includedHash === null
         ? "NOT_LINKED"
-        : source !== null && same(source.dataHash, actual)
+        : source !== null && same(source.dataHash, includedHash)
           ? "MATCH"
           : "MISMATCH";
+    const newest =
+      source && expectedRecordId ? newestOf(kind, expectedRecordId) : null;
     return {
       field,
       status,
@@ -2537,6 +2609,19 @@ export function linkChecks(
               : source.transactionStatus === "FAILED"
                 ? "FAILED"
                 : "PENDING",
+      result,
+      reason,
+      sourceKind: source?.kind ?? (includedHash === null ? null : kind),
+      sourceRecordId: source?.recordId ?? expectedRecordId ?? null,
+      sourceProofId: source?.id ?? null,
+      sourceVersion: source?.version ?? null,
+      includedHash,
+      sourceOnChainHash: null,
+      supersededBy:
+        newest && source && newest.version > source.version
+          ? { proofId: newest.id, version: newest.version }
+          : null,
+      live: false,
     };
   };
   const result = new Map<string, ProofLinkCheckDTO[]>();
@@ -2547,6 +2632,8 @@ export function linkChecks(
       links.push(
         check(
           "declarationHash",
+          "delivery-declarations",
+          row.recordId,
           sourceOf(
             "delivery-declarations",
             row.recordId,
@@ -2565,6 +2652,8 @@ export function linkChecks(
         links.push(
           check(
             `lots.${show(lot.ingredientLotId)}.deliveryInspectionHash`,
+            "deliveries",
+            delivery,
             sourceOf(
               "deliveries",
               delivery,
@@ -2580,6 +2669,10 @@ export function linkChecks(
         links.push(
           check(
             "cookingCompletedHash",
+            "cooking-batches",
+            typeof snapshot.cookingBatchId === "string"
+              ? snapshot.cookingBatchId
+              : null,
             sourceOf(
               "cooking-batches",
               typeof snapshot.cookingBatchId === "string"
@@ -2595,6 +2688,8 @@ export function linkChecks(
         links.push(
           check(
             "previousHash",
+            "retained-samples",
+            row.recordId,
             sourceOf(
               "retained-samples",
               row.recordId,
@@ -2617,6 +2712,10 @@ export function linkChecks(
           continue;
         const link = check(
           `batches.${show(batch.cookingBatchId)}.cookingCompletedHash`,
+          "cooking-batches",
+          typeof batch.cookingBatchId === "string"
+            ? batch.cookingBatchId
+            : null,
           sourceOf(
             "cooking-batches",
             typeof batch.cookingBatchId === "string"

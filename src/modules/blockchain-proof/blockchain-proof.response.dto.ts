@@ -1,6 +1,7 @@
 import type {
   ChainSummary,
   DataVerification,
+  LinkResult,
 } from "./blockchain-proof.verification";
 
 export interface BlockchainProofVersionResponseDTO {
@@ -81,6 +82,30 @@ export interface ProofLinkCheckDTO {
    * reference; NOT_LINKED mirrors `status`.
    */
   sourceState: "CONFIRMED" | "PENDING" | "FAILED" | "MISSING" | "NOT_LINKED";
+  /**
+   * The verdict to read (specs/blockchain-verification). Wider than `status`, and on a
+   * verified pass it compares the pinned hash with the source proof's hash **in the
+   * contract** rather than with the copy stored beside the source row.
+   */
+  result: LinkResult;
+  /** Vietnamese sentence for the UI. */
+  reason: string;
+  sourceKind: string | null;
+  /** The business record the reference points at; null on the public page. */
+  sourceRecordId: string | null;
+  sourceProofId: string | null;
+  sourceVersion: number | null;
+  /** The hash this proof pinned. */
+  includedHash: string | null;
+  /** The source proof's hash as the contract holds it; null until a pass reads it. */
+  sourceOnChainHash: string | null;
+  /**
+   * Set when the source record has a newer version than the one pinned. The link stays
+   * valid: pinning an older version is correct, and a correction is not a violation.
+   */
+  supersededBy: { proofId: string | null; version: number } | null;
+  /** True only for a pass that read the chain now. */
+  live: boolean;
 }
 
 /** One grade's meal on a day, for picking one to trace. */

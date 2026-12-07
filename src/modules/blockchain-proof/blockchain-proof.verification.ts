@@ -296,7 +296,7 @@ export interface ChainNodeView {
   transactionStatus: "PREPARED" | "SUBMITTED" | "CONFIRMED" | "FAILED";
   /** Absent when the pass did not verify; the row state then decides. */
   verification?: DataVerification;
-  links: { status: LinkStatus }[];
+  links: { status: LinkStatus; result?: LinkResult }[];
 }
 
 export interface ChainSummary {
@@ -312,7 +312,12 @@ export interface ChainSummary {
     | "missingProof",
     number
   >;
-  linkIntegrity: { ok: number; broken: number; notLinked: number };
+  linkIntegrity: {
+    ok: number;
+    broken: number;
+    notLinked: number;
+    unverifiable: number;
+  };
   coverage: {
     /** Proof rows the chain holds. */
     proofs: number;
@@ -355,7 +360,7 @@ export function summariseChain(nodes: ChainNodeView[]): ChainSummary {
     pending: 0,
     missingProof: 0,
   };
-  const linkIntegrity = { ok: 0, broken: 0, notLinked: 0 };
+  const linkIntegrity = { ok: 0, broken: 0, notLinked: 0, unverifiable: 0 };
   const coverage: ChainSummary["coverage"] = {
     proofs: nodes.length,
     anchored: 0,
@@ -378,10 +383,16 @@ export function summariseChain(nodes: ChainNodeView[]): ChainSummary {
         recordId: node.recordId,
         version: node.version,
       });
-    for (const link of node.links)
-      if (link.status === "MISMATCH") linkIntegrity.broken += 1;
-      else if (link.status === "NOT_LINKED") linkIntegrity.notLinked += 1;
-      else linkIntegrity.ok += 1;
+    for (const link of node.links) {
+      // `result` is the verdict once a pass has produced one; `status` is the older,
+      // narrower field and is all an unverified pass has.
+      const verdict: LinkResult =
+        link.result ?? (link.status === "MATCH" ? "MATCH" : link.status);
+      if (isLinkViolation(verdict)) linkIntegrity.broken += 1;
+      else if (verdict === "NOT_LINKED") linkIntegrity.notLinked += 1;
+      else if (verdict === "MATCH") linkIntegrity.ok += 1;
+      else linkIntegrity.unverifiable += 1;
+    }
   }
 
   const violations =
@@ -412,7 +423,8 @@ export function summariseChain(nodes: ChainNodeView[]): ChainSummary {
   if (
     dataIntegrity.match === nodes.length &&
     linkIntegrity.broken === 0 &&
-    linkIntegrity.notLinked === 0
+    linkIntegrity.notLinked === 0 &&
+    linkIntegrity.unverifiable === 0
   )
     return of("VERIFIED", "Mọi công đoạn khớp bản ghi trên blockchain");
   return of(
@@ -436,4 +448,89 @@ export function publicVerification(
       ? REASONS[verification.dataResult]
       : verification.reason,
   };
+}
+
+/**
+ * Where one source reference stands. `MISSING_LINK` and `EXTRA_LINK` (the relation-set
+ * comparison) are not produced yet; they need the business relation read beside the
+ * snapshot and are the remaining part of specs/blockchain-verification.
+ */
+export type LinkResult =
+  | "MATCH"
+  | "MISMATCH"
+  | "WRONG_SOURCE"
+  | "SOURCE_MISSING"
+  | "SOURCE_PENDING"
+  | "NOT_LINKED"
+  | "UNVERIFIABLE";
+
+export interface LinkInput {
+  /** The hash the downstream snapshot pinned; null when it pinned nothing. */
+  includedHash: string | null;
+  /** A proof row was found for the reference. */
+  sourceFound: boolean;
+  /**
+   * The found proof belongs to the business record the reference should point at.
+   * False means a proof id pinned a proof of some other record.
+   */
+  sourceRecordMatches: boolean;
+  sourceTransactionStatus:
+    "PREPARED" | "SUBMITTED" | "CONFIRMED" | "FAILED" | null;
+  /** The hash the contract holds for the source proof; null = no record there. */
+  sourceOnChainHash: string | null;
+  /** Set when reading the chain for the source failed. */
+  chainUnreachable?: boolean;
+}
+
+const LINK_REASONS: Record<LinkResult, string> = {
+  MATCH: "Liên kết khớp bằng chứng nguồn trên blockchain",
+  MISMATCH: "Hash nguồn đã ghi khác hash của bằng chứng nguồn trên blockchain",
+  WRONG_SOURCE: "Tham chiếu trỏ tới bằng chứng của một bản ghi khác",
+  SOURCE_MISSING: "Không tìm thấy bằng chứng nguồn cho tham chiếu này",
+  SOURCE_PENDING: "Bằng chứng nguồn chưa được ghi lên blockchain",
+  NOT_LINKED: "Bản ghi được tạo trước khi có liên kết bằng chứng",
+  UNVERIFIABLE: "Chưa kiểm chứng được liên kết với blockchain",
+};
+
+/** Links that say the data was tampered with, as opposed to merely unproven. */
+export const isLinkViolation = (result: LinkResult) =>
+  result === "MISMATCH" || result === "WRONG_SOURCE";
+
+/**
+ * The verdict for one reference.
+ *
+ * The hash a downstream proof pinned is compared with the hash the **contract** holds
+ * for the source proof, not with the copy stored beside the source row. Comparing the
+ * stored copies is the same mistake as `classifyData` used to make, one level up: two
+ * copies tampered to agree with each other would read as a valid link.
+ *
+ * A source that claims to be confirmed but has no record in the contract comes back
+ * `UNVERIFIABLE` here, not as a violation: the source's own data verification reports
+ * that as `INVALID_PROOF`, and counting it twice would say two things went wrong.
+ */
+export function classifyLink(input: LinkInput): {
+  result: LinkResult;
+  reason: string;
+} {
+  const of = (result: LinkResult, reason?: string) => ({
+    result,
+    reason: reason ?? LINK_REASONS[result],
+  });
+  if (input.includedHash === null) return of("NOT_LINKED");
+  if (!input.sourceFound) return of("SOURCE_MISSING");
+  if (!input.sourceRecordMatches) return of("WRONG_SOURCE");
+  if (input.sourceTransactionStatus === "FAILED")
+    return of("SOURCE_MISSING", "Ghi bằng chứng nguồn lên blockchain thất bại");
+  if (input.sourceTransactionStatus !== "CONFIRMED")
+    return of("SOURCE_PENDING");
+  if (input.chainUnreachable)
+    return of("UNVERIFIABLE", "Không kết nối được blockchain");
+  if (input.sourceOnChainHash === null)
+    return of(
+      "UNVERIFIABLE",
+      "Không tìm thấy bằng chứng nguồn trên blockchain để đối chiếu",
+    );
+  return SAME(input.includedHash, input.sourceOnChainHash)
+    ? of("MATCH")
+    : of("MISMATCH");
 }

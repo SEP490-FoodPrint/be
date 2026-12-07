@@ -70,9 +70,35 @@ Hàm thuần gộp node thành bốn chiều và một `chainResult`. Nhận `Ch
 
 11 test mới trong `tests/blockchain-proof-verification.test.ts` (tổng 32), phủ TC11–TC15.
 
-## Đợt 2b — chưa làm
+---
 
-- T13 hash của bằng chứng nguồn đọc từ contract, không đọc từ DB.
-- T14 so tập quan hệ (lô, món): `MISSING_LINK` / `EXTRA_LINK`.
-- T15 `WRONG_SOURCE` (sai bản ghi nguồn, sai trường) và `supersededBy`.
-- T16 `lookup` dùng lõi chung.
+## Đợt 2b
+
+### T13 — Hash nguồn đọc từ contract — xong
+
+`classifyLink` nhận `sourceOnChainHash` và so hash Include với nó. `verifyLinks` trong service đọc `getHash(proofRecordId(sourceProofId))` qua `ChainReadCache` của cùng lượt, rồi thay kết quả cấu trúc bằng kết quả đã kiểm chứng. Lượt không `verify=true` để `sourceOnChainHash = null` và `live = false`.
+
+### T14 — `WRONG_SOURCE` — xong
+
+`sourceOf` tìm bằng chứng theo proof id nhưng trước đây không kiểm bằng chứng đó có thuộc đúng bản ghi nguồn hay không, nên một proof id trỏ sang bằng chứng của bản ghi khác vẫn qua nếu hash trùng. `check` nay nhận `expectedRecordId` và so `source.recordId` với nó.
+
+### T15 — `supersededBy` — xong
+
+Nếu bản ghi nguồn có phiên bản mới hơn phiên bản được pin, liên kết **vẫn hợp lệ** và trả thêm `{ proofId, version }`. Pin một phiên bản cũ là đúng, và điều chỉnh không phải vi phạm.
+
+### T16 — DTO liên kết — xong
+
+`ProofLinkCheckDTO` thêm `result`, `reason`, `sourceKind`, `sourceRecordId`, `sourceProofId`, `sourceVersion`, `includedHash`, `sourceOnChainHash`, `supersededBy`, `live`; giữ `field`, `status`, `sourceState` để giao diện hiện tại không vỡ.
+
+### T17 — `summariseChain` đọc kết quả liên kết — xong
+
+`linkIntegrity` thêm `unverifiable`. `MISMATCH` và `WRONG_SOURCE` là vi phạm; `SOURCE_PENDING` / `SOURCE_MISSING` / `UNVERIFIABLE` giữ chuỗi ở `PARTIALLY_VERIFIED`; `VERIFIED` nay đòi `unverifiable === 0`.
+
+### T18 — Test — xong
+
+8 test mới trong `tests/blockchain-proof-verification.test.ts` (tổng 40), phủ TC16–TC20. 2 test mới ở tầng service: liên kết đứt khi contract giữ hash nguồn khác dù hai bản sao trong DB vẫn trùng nhau; và lượt không `verify=true` không bao giờ nhận là đã kiểm. 1 test cũ đổi kỳ vọng (xem spec).
+
+## Chưa làm — so tập quan hệ
+
+- T19 `MISSING_LINK` / `EXTRA_LINK`: so tập (lô, món) trong snapshot với tập trong dữ liệu nghiệp vụ. Cần đọc thêm quan hệ từ repository, không chỉ đọc snapshot.
+- T20 `lookup` dùng lõi chung.
