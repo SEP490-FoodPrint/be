@@ -929,6 +929,32 @@ void test("supplier onboarding with real login, PostgreSQL migration, files, con
         where: { id: sentId },
         data: { requestedDeliveryDate: new Date(today.getTime() - 86400000) },
       });
+      // TASK-28: hợp đồng còn hiệu lực với trường vẫn chặn ẩn (L1).
+      const linked = await call(
+        "/ingredients/management/" + ingredientA + "/status",
+        admin,
+        "PATCH",
+        { status: "INACTIVE" },
+      );
+      assert.equal(linked.status, 409);
+      assert.match(String(linked.result.message), /hợp đồng hiệu lực/);
+      // Cho hợp đồng hết hạn (D6) để kiểm tra lưu vết lịch sử, khôi phục trước khi mở lại.
+      const liveContracts = await db.supplierContract.findMany({
+        where: {
+          status: "ACTIVE",
+          items: { some: { ingredientId: ingredientA } },
+        },
+        select: { id: true, startsOn: true, endsOn: true },
+      });
+      assert(liveContracts.length >= 1);
+      for (const { id } of liveContracts)
+        await db.supplierContract.update({
+          where: { id },
+          data: {
+            startsOn: new Date(today.getTime() - 2 * 86400000),
+            endsOn: new Date(today.getTime() - 86400000),
+          },
+        });
       const hidden = await call(
         "/ingredients/management/" + ingredientA + "/status",
         admin,
@@ -994,6 +1020,11 @@ void test("supplier onboarding with real login, PostgreSQL migration, files, con
           .ingredientId,
         ingredientA,
       );
+      for (const { id, startsOn, endsOn } of liveContracts)
+        await db.supplierContract.update({
+          where: { id },
+          data: { startsOn, endsOn },
+        });
       const restored = await call(
         "/ingredients/management/" + ingredientA + "/status",
         admin,
