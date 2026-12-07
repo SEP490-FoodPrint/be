@@ -45,6 +45,8 @@ import {
   hashPayload,
   HASH_ALGORITHM,
   iso,
+  SOURCE_REF_VERSIONS,
+  type MealDistributedInput,
   type ProofPayload,
 } from "./blockchain-proof.payload";
 import {
@@ -466,10 +468,15 @@ export function createBlockchainProofService(
     Awaited<ReturnType<BlockchainProofRepository["readSample"]>>
   >;
 
-  const deliveryPayload = (row: Delivery, declarationHash: string | null) =>
+  const deliveryPayload = (
+    row: Delivery,
+    declarationHash: string | null,
+    refs?: { declarationProofId: string | null },
+  ) =>
     buildDeliveryInspectedPayload({
       ...row,
       declarationHash,
+      ...(refs ? { refs } : {}),
       approvals: row.deliveryApprovals.map((a) => ({
         ...a,
         roleCode: a.Role.code,
@@ -484,14 +491,32 @@ export function createBlockchainProofService(
   const batchPayload = (
     row: Batch,
     hashFor: (lot: Batch["cookingBatchLots"][number]) => string | null,
-  ) =>
-    buildCookingCompletedPayload({
+    proofIdFor?: (lot: Batch["cookingBatchLots"][number]) => string | null,
+  ) => {
+    const proofIds = proofIdFor
+      ? new Map(
+          row.cookingBatchLots.map((lot) => [
+            `${lot.ingredientLotId}|${lot.dishId}`,
+            proofIdFor(lot),
+          ]),
+        )
+      : null;
+    return buildCookingCompletedPayload({
       ...row,
+      ...(proofIds
+        ? {
+            refs: {
+              inspectionProofId: (lot) =>
+                proofIds.get(`${lot.ingredientLotId}|${lot.dishId}`) ?? null,
+            },
+          }
+        : {}),
       lots: row.cookingBatchLots.map((lot) => ({
         ...lot,
         deliveryInspectionHash: hashFor(lot),
       })),
     });
+  };
   const declaredPayload = (
     row: Delivery,
     declaredByUserId: string,
@@ -508,19 +533,26 @@ export function createBlockchainProofService(
         lots: item.ingredientLots,
       })),
     });
+  type DistributedRefs = NonNullable<MealDistributedInput["refs"]>;
   const distributedPayload = async (
     db: Tx,
     schoolId: string,
     date: string,
-    hashFor: ((cookingBatchId: string) => string | null) | null,
+    // Values frozen in an anchored snapshot (rebuild); null → fresh query (prepare).
+    frozen: {
+      hash: (cookingBatchId: string) => string | null;
+      refs: DistributedRefs | null;
+    } | null,
     onlyAllocationIds: ReadonlySet<string> | null = null,
+    // Fresh mode only: the previous school-day version this one chains to.
+    previous?: { proofId: string | null; hash: string | null },
   ) => {
     // An older version covers only the meals confirmed when it was sealed.
     const allocations = (
       await repo.readDistribution(db, schoolId, date)
     ).filter((a) => !onlyAllocationIds || onlyAllocationIds.has(a.id));
     if (!allocations.length) return null;
-    const hashes = hashFor
+    const hashes = frozen
       ? null
       : await repo.cookingBatchHashes(
           db,
@@ -528,21 +560,44 @@ export function createBlockchainProofService(
             a.mealAllocationBatches.map((batch) => batch.cookingBatchId),
           ),
         );
+    const refs: DistributedRefs | null = frozen
+      ? frozen.refs
+      : {
+          cookingCompletedProofId: (id) => hashes?.get(id)?.proofId ?? null,
+          previousProofId: previous?.proofId ?? null,
+          previousHash: previous?.hash ?? null,
+        };
     return buildMealDistributedPayload({
       schoolId,
       date,
       allocations,
       cookingCompletedHash: (id) =>
-        hashFor ? hashFor(id) : (hashes?.get(id) ?? null),
+        frozen ? frozen.hash(id) : (hashes?.get(id)?.hash ?? null),
+      ...(refs ? { refs } : {}),
     });
   };
-  const storedPayload = (row: Sample, cookingCompletedHash: string | null) =>
-    buildSampleStoredPayload({ ...row, cookingCompletedHash });
+  const storedPayload = (
+    row: Sample,
+    cookingCompletedHash: string | null,
+    refs?: { cookingCompletedProofId: string | null },
+  ) =>
+    buildSampleStoredPayload({
+      ...row,
+      cookingCompletedHash,
+      ...(refs ? { refs } : {}),
+    });
   const disposedPayload = (
     row: Sample,
     disposedByUserId: string,
     previousHash: string | null,
-  ) => buildSampleDisposedPayload({ ...row, disposedByUserId, previousHash });
+    refs?: { previousProofId: string | null },
+  ) =>
+    buildSampleDisposedPayload({
+      ...row,
+      disposedByUserId,
+      previousHash,
+      ...(refs ? { refs } : {}),
+    });
 
   type Registration = NonNullable<
     Awaited<ReturnType<BlockchainProofRepository["readRegistration"]>>
@@ -593,12 +648,134 @@ export function createBlockchainProofService(
     );
   }
 
+  type SourceRef = { kind: ProofKind; proofId: string | null; hash: string };
+
+  /**
+   * Source references a proof's snapshot carries: the hash of each upstream proof it
+   * includes, pinned to its proof row when the snapshot format records it
+   * (specs/blockchain-hash-include). One entry per distinct source.
+   */
+  function sourceRefsOf(row: VersionRow): SourceRef[] {
+    const snapshot = asPayload(row.snapshot);
+    const refs: SourceRef[] = [];
+    const push = (kind: ProofKind, hash: unknown, proofId: unknown) => {
+      if (typeof hash === "string")
+        refs.push({
+          kind,
+          hash,
+          proofId: typeof proofId === "string" ? proofId : null,
+        });
+    };
+    if (row.kind === "deliveries")
+      push(
+        "delivery-declarations",
+        snapshot.declarationHash,
+        snapshot.declarationProofId,
+      );
+    if (row.kind === "cooking-batches")
+      for (const lot of objects(snapshot.lots))
+        push("deliveries", lot.deliveryInspectionHash, lot.inspectionProofId);
+    if (row.kind === "retained-samples") {
+      if (row.eventType === "SAMPLE_STORED")
+        push(
+          "cooking-batches",
+          snapshot.cookingCompletedHash,
+          snapshot.cookingCompletedProofId,
+        );
+      else
+        push(
+          "retained-samples",
+          snapshot.previousHash,
+          snapshot.previousProofId ?? row.previousVersionId,
+        );
+    }
+    if (row.kind === "meal-distributions") {
+      for (const batch of objects(snapshot.batches))
+        push(
+          "cooking-batches",
+          batch.cookingCompletedHash,
+          batch.cookingCompletedProofId,
+        );
+      push(
+        "meal-distributions",
+        snapshot.previousHash,
+        snapshot.previousProofId ?? row.previousVersionId,
+      );
+    }
+    const seen = new Set<string>();
+    return refs.filter((ref) => {
+      const key = `${ref.kind}|${ref.proofId ?? ""}|${ref.hash}`;
+      if (seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    });
+  }
+
+  /**
+   * Why a source reference blocks anchoring, or null when it is sound. A source that is
+   * not CONFIRMED yet holds the proof back (`wait`) instead of failing it: pending is
+   * never treated as verified, and the kitchen flow is never blocked (G3, Q5).
+   */
+  async function sourceBlocked(
+    db: Tx,
+    ref: SourceRef,
+  ): Promise<{ wait: boolean; detail: string } | null> {
+    const retry = {
+      wait: true,
+      detail: "Chưa kiểm tra được bằng chứng nguồn, thử lại sau",
+    };
+    const source = ref.proofId
+      ? await repo.findVersion(db, ref.kind, ref.proofId, null)
+      : await repo.findByDataHash(db, ref.kind, ref.hash);
+    if (!source) {
+      if (!ref.proofId)
+        return { wait: false, detail: "Thiếu bằng chứng nguồn" };
+      // Row gone but pinned: the chain itself can still vouch for the reference.
+      try {
+        const { onChainHash } = await chain.read(proofRecordId(ref.proofId));
+        return onChainHash !== null && same(onChainHash, ref.hash)
+          ? null
+          : { wait: false, detail: "Thiếu bằng chứng nguồn" };
+      } catch {
+        return retry;
+      }
+    }
+    if (source.transactionStatus === "CONFIRMED") {
+      if (same(source.dataHash, ref.hash)) return null;
+      // The source row drifted after this proof was prepared; the chain decides.
+      try {
+        const { onChainHash } = await chain.read(proofRecordId(source.id));
+        return onChainHash !== null && same(onChainHash, ref.hash)
+          ? null
+          : { wait: false, detail: "Hash nguồn không khớp blockchain" };
+      } catch {
+        return retry;
+      }
+    }
+    return {
+      wait: true,
+      detail:
+        source.transactionStatus === "FAILED"
+          ? "Bằng chứng nguồn đang lỗi gửi, chờ gửi lại"
+          : "Chờ bằng chứng nguồn được xác nhận",
+    };
+  }
+
   async function anchorVersion(ref: ProofRef): Promise<VersionRow | null> {
     const db = await connect();
     const row = await repo.findVersion(db, ref.kind, ref.id, null);
     if (!row || row.transactionStatus === "CONFIRMED") return row;
     const recordId = proofRecordId(ref.id);
     try {
+      // Never anchor on top of an unconfirmed, drifted or missing source (G3).
+      for (const sourceRef of sourceRefsOf(row)) {
+        const blocked = await sourceBlocked(db, sourceRef);
+        if (!blocked) continue;
+        if (blocked.wait)
+          await repo.markWaiting(db, ref.kind, ref.id, blocked.detail);
+        else await repo.markFailed(db, ref.kind, ref.id, blocked.detail);
+        return repo.findVersion(db, ref.kind, ref.id, null);
+      }
       const existing = await chain.read(recordId);
       // A previous send that timed out keeps its hash: reuse it, never double-send.
       const prior = row.transactionHash
@@ -786,6 +963,9 @@ export function createBlockchainProofService(
 
   async function rebuild(db: Tx, row: VersionRow): Promise<ProofPayload> {
     const snapshot = asPayload(row.snapshot);
+    // The anchored format decides which branch of the builder re-hashes this row:
+    // older proofs must keep producing their original hash (no `...ProofId` fields).
+    const anchoredV = typeof snapshot.v === "number" ? snapshot.v : 1;
     if (row.kind === "registrations") {
       const registration = await repo.readRegistration(db, row.recordId);
       if (!registration) return {};
@@ -801,7 +981,13 @@ export function createBlockchainProofService(
     if (row.kind === "deliveries") {
       const delivery = await repo.readDelivery(db, row.recordId);
       return delivery
-        ? deliveryPayload(delivery, text(snapshot, "declarationHash"))
+        ? deliveryPayload(
+            delivery,
+            text(snapshot, "declarationHash"),
+            anchoredV >= SOURCE_REF_VERSIONS.DELIVERY_INSPECTED
+              ? { declarationProofId: text(snapshot, "declarationProofId") }
+              : undefined,
+          )
         : {};
     }
     if (row.kind === "delivery-declarations") {
@@ -817,21 +1003,39 @@ export function createBlockchainProofService(
     if (row.kind === "meal-distributions") {
       if (!row.subject) return {};
       // Batch hashes are fixed at anchoring time and read back from the snapshot.
-      const anchored = new Map<string, string | null>();
+      const anchored = new Map<
+        string,
+        { hash: string | null; proofId: string | null }
+      >();
       for (const batch of objects(snapshot.batches))
         if (typeof batch.cookingBatchId === "string")
-          anchored.set(
-            batch.cookingBatchId,
-            typeof batch.cookingCompletedHash === "string"
-              ? batch.cookingCompletedHash
-              : null,
-          );
+          anchored.set(batch.cookingBatchId, {
+            hash:
+              typeof batch.cookingCompletedHash === "string"
+                ? batch.cookingCompletedHash
+                : null,
+            proofId:
+              typeof batch.cookingCompletedProofId === "string"
+                ? batch.cookingCompletedProofId
+                : null,
+          });
       return (
         (await distributedPayload(
           db,
           row.subject.schoolId,
           row.subject.date,
-          (id) => anchored.get(id) ?? null,
+          {
+            hash: (id) => anchored.get(id)?.hash ?? null,
+            refs:
+              anchoredV >= SOURCE_REF_VERSIONS.MEAL_DISTRIBUTED
+                ? {
+                    cookingCompletedProofId: (id) =>
+                      anchored.get(id)?.proofId ?? null,
+                    previousProofId: text(snapshot, "previousProofId"),
+                    previousHash: text(snapshot, "previousHash"),
+                  }
+                : null,
+          },
           sealedAllocationIds(snapshot),
         )) ?? {}
       );
@@ -840,24 +1044,34 @@ export function createBlockchainProofService(
       const batch = await repo.readCookingBatch(db, row.recordId);
       if (!batch) return {};
       // Reference hashes are fixed at anchoring time and read back from the snapshot.
-      const anchored = new Map<string, string | null>();
-      for (const lot of Array.isArray(snapshot.lots) ? snapshot.lots : [])
+      const anchored = new Map<
+        string,
+        { hash: string | null; proofId: string | null }
+      >();
+      for (const lot of objects(snapshot.lots))
         if (
-          lot &&
-          typeof lot === "object" &&
-          !Array.isArray(lot) &&
           typeof lot.ingredientLotId === "string" &&
           typeof lot.dishId === "string"
         )
-          anchored.set(
-            `${lot.ingredientLotId}|${lot.dishId}`,
-            typeof lot.deliveryInspectionHash === "string"
-              ? lot.deliveryInspectionHash
-              : null,
-          );
+          anchored.set(`${lot.ingredientLotId}|${lot.dishId}`, {
+            hash:
+              typeof lot.deliveryInspectionHash === "string"
+                ? lot.deliveryInspectionHash
+                : null,
+            proofId:
+              typeof lot.inspectionProofId === "string"
+                ? lot.inspectionProofId
+                : null,
+          });
       return batchPayload(
         batch,
-        (lot) => anchored.get(`${lot.ingredientLotId}|${lot.dishId}`) ?? null,
+        (lot) =>
+          anchored.get(`${lot.ingredientLotId}|${lot.dishId}`)?.hash ?? null,
+        anchoredV >= SOURCE_REF_VERSIONS.COOKING_COMPLETED
+          ? (lot) =>
+              anchored.get(`${lot.ingredientLotId}|${lot.dishId}`)?.proofId ??
+              null
+          : undefined,
       );
     }
     const sample = await repo.readSample(db, row.recordId);
@@ -867,8 +1081,23 @@ export function createBlockchainProofService(
       return typeof value === "string" ? value : null;
     };
     return row.eventType === "SAMPLE_STORED"
-      ? storedPayload(sample, reference("cookingCompletedHash"))
-      : disposedPayload(sample, row.createdByUserId, reference("previousHash"));
+      ? storedPayload(
+          sample,
+          reference("cookingCompletedHash"),
+          anchoredV >= SOURCE_REF_VERSIONS.SAMPLE_STORED
+            ? {
+                cookingCompletedProofId: reference("cookingCompletedProofId"),
+              }
+            : undefined,
+        )
+      : disposedPayload(
+          sample,
+          row.createdByUserId,
+          reference("previousHash"),
+          anchoredV >= SOURCE_REF_VERSIONS.SAMPLE_DISPOSED
+            ? { previousProofId: reference("previousProofId") }
+            : undefined,
+        );
   }
 
   /** Registrations belong to no school: only System Admin reviews them. */
@@ -976,13 +1205,15 @@ export function createBlockchainProofService(
         return null;
       const delivery = await repo.readDelivery(tx, deliveryId);
       if (!delivery) return null;
-      const declarationHash = await repo.declarationHash(tx, deliveryId);
+      const declaration = await repo.declarationHash(tx, deliveryId);
       const id = await repo.createVersion(
         tx,
         { kind: "deliveries", deliveryId },
         newVersion(
           "INSPECTED",
-          deliveryPayload(delivery, declarationHash),
+          deliveryPayload(delivery, declaration?.hash ?? null, {
+            declarationProofId: declaration?.proofId ?? null,
+          }),
           actorId,
         ),
       );
@@ -1020,9 +1251,12 @@ export function createBlockchainProofService(
       actorId: string,
     ): Promise<ProofRef | null> {
       if (!enabled()) return null;
-      const payload = await distributedPayload(tx, schoolId, date, null);
-      if (!payload) return null;
       const latest = await repo.latestDistributionVersion(tx, schoolId, date);
+      const payload = await distributedPayload(tx, schoolId, date, null, null, {
+        proofId: latest?.id ?? null,
+        hash: latest?.dataHash ?? null,
+      });
+      if (!payload) return null;
       const sealed = latest
         ? (sealedAllocationIds(asPayload(latest.snapshot)) ?? new Set<string>())
         : null;
@@ -1064,7 +1298,11 @@ export function createBlockchainProofService(
           batchPayload(
             batch,
             (lot) =>
-              hashes.get(lot.IngredientLot.DeliveryItem.deliveryId) ?? null,
+              hashes.get(lot.IngredientLot.DeliveryItem.deliveryId)?.hash ??
+              null,
+            (lot) =>
+              hashes.get(lot.IngredientLot.DeliveryItem.deliveryId)?.proofId ??
+              null,
           ),
           actorId,
         ),
@@ -1080,14 +1318,20 @@ export function createBlockchainProofService(
         return null;
       const sample = await repo.readSample(tx, sampleId);
       if (!sample) return null;
-      const cookingHash = await repo.latestCookingBatchHash(
+      const cooking = await repo.latestCookingBatchHash(
         tx,
         sample.cookingBatchId,
       );
       const id = await repo.createVersion(
         tx,
         { kind: "retained-samples", retainedFoodSampleId: sampleId },
-        newVersion("STORED", storedPayload(sample, cookingHash), actorId),
+        newVersion(
+          "STORED",
+          storedPayload(sample, cooking?.hash ?? null, {
+            cookingCompletedProofId: cooking?.proofId ?? null,
+          }),
+          actorId,
+        ),
       );
       return { kind: "retained-samples", id };
     },
@@ -1110,7 +1354,9 @@ export function createBlockchainProofService(
         { kind: "retained-samples", retainedFoodSampleId: sampleId },
         newVersion(
           "DISPOSED",
-          disposedPayload(sample, actorId, stored.dataHash),
+          disposedPayload(sample, actorId, stored.dataHash, {
+            previousProofId: stored.id,
+          }),
           actorId,
           2,
           stored.id,
@@ -1855,22 +2101,59 @@ export function linkChecks(
   lotDeliveries: Map<string, string>,
   cookingBatchScope?: ReadonlySet<string>,
 ): Map<string, ProofLinkCheckDTO[]> {
-  const latest = (kind: ProofKind, recordId: string) =>
-    rows.filter((row) => row.kind === kind && row.recordId === recordId).at(-1)
-      ?.dataHash ?? null;
+  /**
+   * The source row a reference points to: the exact proof row when the snapshot pins one
+   * (`...ProofId`, specs/blockchain-hash-include), otherwise any version of the record
+   * whose hash matches — never blindly "the latest", so a downstream proof anchored
+   * against an older source version still reads MATCH (AC14).
+   */
+  const sourceOf = (
+    kind: ProofKind,
+    recordId: string | null | undefined,
+    proofId: unknown,
+    hash: unknown,
+  ): VersionRow | null => {
+    if (typeof proofId === "string")
+      return (
+        rows.find((row) => row.kind === kind && row.id === proofId) ?? null
+      );
+    if (typeof hash !== "string" || !recordId) return null;
+    const ofRecord = rows.filter(
+      (row) => row.kind === kind && row.recordId === recordId,
+    );
+    return (
+      ofRecord.find((row) => same(row.dataHash, hash)) ??
+      // No version carries this hash: report the mismatch against the newest one.
+      ofRecord.at(-1) ??
+      null
+    );
+  };
   const check = (
     field: string,
-    expected: string | null,
+    source: VersionRow | null,
     actual: unknown,
-  ): ProofLinkCheckDTO => ({
-    field,
-    status:
+  ): ProofLinkCheckDTO => {
+    const status =
       typeof actual !== "string"
         ? "NOT_LINKED"
-        : expected !== null && expected.toLowerCase() === actual.toLowerCase()
+        : source !== null && same(source.dataHash, actual)
           ? "MATCH"
-          : "MISMATCH",
-  });
+          : "MISMATCH";
+    return {
+      field,
+      status,
+      sourceState:
+        status === "NOT_LINKED"
+          ? "NOT_LINKED"
+          : source === null
+            ? "MISSING"
+            : source.transactionStatus === "CONFIRMED"
+              ? "CONFIRMED"
+              : source.transactionStatus === "FAILED"
+                ? "FAILED"
+                : "PENDING",
+    };
+  };
   const result = new Map<string, ProofLinkCheckDTO[]>();
   for (const row of rows) {
     const snapshot = asPayload(row.snapshot);
@@ -1879,7 +2162,12 @@ export function linkChecks(
       links.push(
         check(
           "declarationHash",
-          latest("delivery-declarations", row.recordId),
+          sourceOf(
+            "delivery-declarations",
+            row.recordId,
+            snapshot.declarationProofId,
+            snapshot.declarationHash,
+          ),
           snapshot.declarationHash,
         ),
       );
@@ -1892,7 +2180,12 @@ export function linkChecks(
         links.push(
           check(
             `lots.${show(lot.ingredientLotId)}.deliveryInspectionHash`,
-            delivery ? latest("deliveries", delivery) : null,
+            sourceOf(
+              "deliveries",
+              delivery,
+              lot.inspectionProofId,
+              lot.deliveryInspectionHash,
+            ),
             lot.deliveryInspectionHash,
           ),
         );
@@ -1902,9 +2195,14 @@ export function linkChecks(
         links.push(
           check(
             "cookingCompletedHash",
-            typeof snapshot.cookingBatchId === "string"
-              ? latest("cooking-batches", snapshot.cookingBatchId)
-              : null,
+            sourceOf(
+              "cooking-batches",
+              typeof snapshot.cookingBatchId === "string"
+                ? snapshot.cookingBatchId
+                : null,
+              snapshot.cookingCompletedProofId,
+              snapshot.cookingCompletedHash,
+            ),
             snapshot.cookingCompletedHash,
           ),
         );
@@ -1912,12 +2210,12 @@ export function linkChecks(
         links.push(
           check(
             "previousHash",
-            rows.find(
-              (other) =>
-                other.kind === "retained-samples" &&
-                other.recordId === row.recordId &&
-                other.eventType === "SAMPLE_STORED",
-            )?.dataHash ?? null,
+            sourceOf(
+              "retained-samples",
+              row.recordId,
+              snapshot.previousProofId ?? row.previousVersionId,
+              snapshot.previousHash,
+            ),
             snapshot.previousHash,
           ),
         );
@@ -1934,9 +2232,14 @@ export function linkChecks(
           continue;
         const link = check(
           `batches.${show(batch.cookingBatchId)}.cookingCompletedHash`,
-          typeof batch.cookingBatchId === "string"
-            ? latest("cooking-batches", batch.cookingBatchId)
-            : null,
+          sourceOf(
+            "cooking-batches",
+            typeof batch.cookingBatchId === "string"
+              ? batch.cookingBatchId
+              : null,
+            batch.cookingCompletedProofId,
+            batch.cookingCompletedHash,
+          ),
           batch.cookingCompletedHash,
         );
         if (byField.get(link.field)?.status !== "MISMATCH")
