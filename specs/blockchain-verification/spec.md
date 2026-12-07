@@ -85,3 +85,59 @@ Với hồ sơ đăng ký đã nộp lại, `rebuild` chỉ có thể băm lại
 
 - `recordId = keccak256("foodprint:blockchain_proofs:" + proofId)` gắn với id hàng trong DB, không gắn với nội dung nghiệp vụ. Nếu hàng bị xoá và tạo lại với id mới thì bằng chứng cũ thành mồ côi. Thiết kế lại `recordId` là việc riêng (BC-01 R3/B1).
 - Chưa cảnh báo khi thời điểm neo lệch xa thời điểm nghiệp vụ (block time). Ghi vào phần rủi ro còn lại.
+
+---
+
+# Đợt 2a — Tổng hợp chuỗi
+
+## Vấn đề
+
+`BlockchainProofChainResponseDTO` hiện chỉ có một cờ `intact`. Cờ đó gộp ba thứ khác nhau vào một giá trị boolean: liên kết có đứt hay không, bằng chứng có khớp hay không, và chuỗi có đủ công đoạn hay không. Hệ quả:
+
+- Một chuỗi thiếu công đoạn (mẫu chưa neo) và một chuỗi bị sửa dữ liệu đều ra `intact = false`. Người đọc không biết nên đi kiểm tra hay chỉ cần chờ.
+- Gọi API không kèm `verify=true` trả `intact = true` dù chưa đọc blockchain lần nào.
+
+## Giải pháp
+
+Bốn chiều tách riêng, gộp lại thành một `chainResult`.
+
+| Chiều           | Nội dung                                                                                       |
+| --------------- | ---------------------------------------------------------------------------------------------- |
+| `dataIntegrity` | đếm theo `MATCH` / `MISMATCH` / `INVALID_PROOF` / `UNVERIFIABLE` / `PENDING` / `MISSING_PROOF` |
+| `linkIntegrity` | đếm liên kết `ok` / `broken` / `notLinked`                                                     |
+| `coverage`      | số bằng chứng, số đã neo, danh sách công đoạn đang chờ và công đoạn thiếu                      |
+| `corrections`   | bản ghi có phiên bản > 1                                                                       |
+
+| `chainResult`         | Khi nào                                                                                 |
+| --------------------- | --------------------------------------------------------------------------------------- |
+| `INTEGRITY_VIOLATION` | có `MISMATCH`, `INVALID_PROOF`, hoặc liên kết đứt                                       |
+| `UNVERIFIABLE`        | không vi phạm, và không có công đoạn nào `MATCH` (chưa kiểm trực tiếp, hoặc chuỗi rỗng) |
+| `PARTIALLY_VERIFIED`  | không vi phạm, có phần đã khớp, còn phần chưa kiểm được                                 |
+| `VERIFIED`            | mọi công đoạn `MATCH` và mọi liên kết `MATCH`                                           |
+
+Phiên bản điều chỉnh được nêu ra nhưng **không** hạ trạng thái chuỗi: điều chỉnh là việc hợp lệ, không phải vi phạm.
+
+## Khác với kế hoạch BC-03 mục 5.5: `intact` giữ nguyên
+
+Kế hoạch đề nghị tính lại `intact = (chainResult === "VERIFIED")`. Tôi **không** làm vậy, và đây là một sai lệch có ý thức.
+
+Lý do: giao diện hiện tại đọc `intact`, và `intact` hiện là `true` cho lượt gọi không kèm `verify=true`. Tính lại sẽ làm mọi màn hình không bấm "Kiểm chứng" mất trạng thái xanh — một thay đổi hành vi thấy được, trong khi `chainResult` chưa được giao diện nào đọc. Thứ tự an toàn là: thêm `chainResult` trước, giao diện chuyển sang dùng nó ở BC-05 đợt 2, rồi mới bỏ `intact`.
+
+Hệ quả phải ghi nhận: trong giai đoạn chuyển tiếp, một lượt gọi không `verify=true` trả `intact = true` cùng với `chainResult = UNVERIFIABLE`. Hai giá trị **nói khác nhau một cách có chủ ý**; `chainResult` là giá trị đúng.
+
+## Route công khai
+
+- `corrections[].recordId` thành `null` — đếm được số lần điều chỉnh mà không lộ id nội bộ.
+- `verification.changedFields` của từng node thành `[]`, và câu lý do có liệt kê tên cột được thay bằng câu chung (`publicVerification`). Hash, kết quả và trạng thái giao dịch vẫn giữ: chúng đã công khai trên blockchain.
+
+## Tiêu chí nghiệm thu
+
+- **TC11** Chuỗi rỗng → `UNVERIFIABLE`, không bao giờ `VERIFIED`.
+- **TC12** Một công đoạn lệch → `INTEGRITY_VIOLATION`; liên kết đứt cũng vậy, và câu trả về nói rõ là do liên kết.
+- **TC13** Chưa kiểm trực tiếp → `UNVERIFIABLE`. Thiếu công đoạn → `PARTIALLY_VERIFIED`, không phải vi phạm.
+- **TC14** Phiên bản điều chỉnh được liệt kê, chuỗi vẫn `VERIFIED`.
+- **TC15** Route công khai không trả `recordId` trong `corrections`, không trả tên cột đã đổi.
+
+## Còn lại ở đợt 2b
+
+Kiểm chứng liên kết đọc từ chain (hash nguồn lấy từ contract thay vì từ DB), so tập quan hệ `MISSING_LINK` / `EXTRA_LINK`, `WRONG_SOURCE`, `supersededBy`, và `lookup` chuyển sang lõi chung.

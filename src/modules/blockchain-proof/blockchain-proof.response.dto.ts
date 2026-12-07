@@ -1,4 +1,7 @@
-import type { DataVerification } from "./blockchain-proof.verification";
+import type {
+  ChainSummary,
+  DataVerification,
+} from "./blockchain-proof.verification";
 
 export interface BlockchainProofVersionResponseDTO {
   id: string;
@@ -160,8 +163,18 @@ export interface BlockchainProofChainResponseDTO {
     }[];
   };
   steps: BlockchainProofChainStepsDTO;
-  /** No broken link and, when verified, every confirmed proof VERIFIED. */
+  /**
+   * No broken link and, when verified, every confirmed proof VERIFIED. Kept as it
+   * was so the current screens do not change meaning; `chainResult` is the one to
+   * read, and `intact` goes away once the screens have moved over.
+   */
   intact: boolean;
+  /**
+   * Where the chain stands, with the four dimensions kept apart
+   * (specs/blockchain-verification): a missing step is not a violation, and a
+   * violation is not softened into a missing step.
+   */
+  verification: ChainSummary;
   nodes: (BlockchainProofVersionResponseDTO & { links: ProofLinkCheckDTO[] })[];
 }
 

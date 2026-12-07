@@ -211,6 +211,12 @@ Ba giá trị cuối mô tả sự thiếu vắng một bằng chứng dùng đ�
 
 Hai điểm quan trọng khi đọc kết quả. Thứ nhất, hash dựng lại từ dữ liệu hiện tại được so với **hash trong contract**, không so với bản sao hash lưu trong cơ sở dữ liệu; nếu bản sao đó lệch thì `storedHashDiverged = true` và dữ liệu vẫn là `MATCH` — bản sao bị sửa không phải là dữ liệu bị sửa. Thứ hai, giao dịch neo được đọc lại bằng `chain.lookup` và đối chiếu `toContract` cùng log `HashConfirmed`, nên một `transaction_hash` bị đổi sang giao dịch khác bị bắt là `INVALID_PROOF` dù hash trong contract vẫn khớp. `verification.live = false` đánh dấu kết quả không đến từ một lượt đọc chain thật, và giao diện không được hiện nó là đã kiểm chứng.
 
+Tổng hợp cho cả chuỗi. API chuỗi trả thêm `verification` với bốn chiều tách riêng (`dataIntegrity`, `linkIntegrity`, `coverage`, `corrections`) và một `chainResult`: `INTEGRITY_VIOLATION` khi có công đoạn lệch hoặc liên kết đứt, `UNVERIFIABLE` khi chưa kiểm trực tiếp hoặc chuỗi không có bằng chứng nào, `PARTIALLY_VERIFIED` khi một phần đã khớp còn phần khác chưa kiểm được, `VERIFIED` khi mọi công đoạn và mọi liên kết đều khớp. Phiên bản điều chỉnh được liệt kê trong `corrections` nhưng không hạ trạng thái chuỗi.
+
+Cờ `intact` cũ giữ nguyên nghĩa để giao diện hiện tại không đổi hành vi, nên trong giai đoạn chuyển tiếp một lượt gọi không kèm `verify=true` trả `intact = true` cùng với `chainResult = UNVERIFIABLE`. Hai giá trị nói khác nhau có chủ ý; `chainResult` là giá trị đúng, và `intact` sẽ bỏ sau khi giao diện chuyển sang đọc `chainResult`.
+
+Route công khai lọc thêm: `corrections[].recordId` là `null`, và `verification.changedFields` cùng câu lý do liệt kê tên cột bị thay bằng câu chung. Hash và kết quả giao dịch vẫn giữ vì chúng đã công khai trên blockchain.
+
 Truy xuất công khai không cần đăng nhập, theo mã trường `ACTIVE`:
 
 - `GET /api/blockchain-proofs/public/schools/:schoolCode/grade-meals?date=YYYY-MM-DD`

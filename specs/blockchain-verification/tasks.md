@@ -49,3 +49,30 @@ Tham số `meta?: { basis }`; nhánh hồ sơ đã nộp lại đặt `SNAPSHOT`
 - T10 so tập quan hệ (`MISSING_LINK` / `EXTRA_LINK`).
 - T11 tổng hợp 4 chiều cho cả chuỗi và `chainResult`.
 - T12 `lookup` và `publicView` chuyển sang lõi chung.
+
+---
+
+## Đợt 2a
+
+### T9 — `summariseChain` — xong
+
+Hàm thuần gộp node thành bốn chiều và một `chainResult`. Nhận `ChainNodeView` (tập con của DTO) nên test được không cần Prisma.
+
+### T10 — `verification` trong DTO chuỗi — xong
+
+`BlockchainProofChainResponseDTO.verification: ChainSummary`. `intact` giữ nguyên nghĩa cũ, có chú thích nói rõ `chainResult` là giá trị nên đọc.
+
+### T11 — Lọc cho route công khai — xong
+
+`corrections[].recordId → null`; `publicVerification` bỏ tên cột đã đổi và câu liệt kê chúng.
+
+### T12 — Test — xong
+
+11 test mới trong `tests/blockchain-proof-verification.test.ts` (tổng 32), phủ TC11–TC15.
+
+## Đợt 2b — chưa làm
+
+- T13 hash của bằng chứng nguồn đọc từ contract, không đọc từ DB.
+- T14 so tập quan hệ (lô, món): `MISSING_LINK` / `EXTRA_LINK`.
+- T15 `WRONG_SOURCE` (sai bản ghi nguồn, sai trường) và `supersededBy`.
+- T16 `lookup` dùng lõi chung.

@@ -279,3 +279,161 @@ export function unverifiable(reason: string): DataVerification {
     live: false,
   };
 }
+
+/** Where a whole chain stands, once every proof on it has been judged. */
+export type ChainResult =
+  "VERIFIED" | "PARTIALLY_VERIFIED" | "UNVERIFIABLE" | "INTEGRITY_VIOLATION";
+
+/** The link vocabulary as it stands today; the chain reader only needs the verdict. */
+export type LinkStatus = "MATCH" | "MISMATCH" | "NOT_LINKED";
+
+/** What `summariseChain` needs from one node; a subset of the response DTO. */
+export interface ChainNodeView {
+  kind: string;
+  recordId: string;
+  eventType: string;
+  version: number;
+  transactionStatus: "PREPARED" | "SUBMITTED" | "CONFIRMED" | "FAILED";
+  /** Absent when the pass did not verify; the row state then decides. */
+  verification?: DataVerification;
+  links: { status: LinkStatus }[];
+}
+
+export interface ChainSummary {
+  chainResult: ChainResult;
+  /** Vietnamese sentence for the UI; always set. */
+  reason: string;
+  dataIntegrity: Record<
+    | "match"
+    | "mismatch"
+    | "invalidProof"
+    | "unverifiable"
+    | "pending"
+    | "missingProof",
+    number
+  >;
+  linkIntegrity: { ok: number; broken: number; notLinked: number };
+  coverage: {
+    /** Proof rows the chain holds. */
+    proofs: number;
+    /** Rows whose anchoring transaction is confirmed. */
+    anchored: number;
+    /** Steps still waiting to reach the chain, by event type. */
+    pending: string[];
+    /** Steps whose proof will never arrive, by event type. */
+    missing: string[];
+  };
+  /** Records carrying a corrected version; this never lowers the chain's result. */
+  corrections: { kind: string; recordId: string | null; version: number }[];
+}
+
+const COUNTER_OF: Partial<
+  Record<DataResult, keyof ChainSummary["dataIntegrity"]>
+> = {
+  MATCH: "match",
+  MISMATCH: "mismatch",
+  INVALID_PROOF: "invalidProof",
+  UNVERIFIABLE: "unverifiable",
+  PENDING: "pending",
+  MISSING_PROOF: "missingProof",
+};
+
+/**
+ * Folds a chain's nodes into one verdict, keeping the four dimensions separate so a
+ * missing step is never reported as a violation and a violation is never softened
+ * into a missing step.
+ *
+ * An empty chain is `UNVERIFIABLE`, never `VERIFIED`: `every` over no nodes is
+ * vacuously true, which is how a fully deleted chain once read as intact (BC-01 R2).
+ */
+export function summariseChain(nodes: ChainNodeView[]): ChainSummary {
+  const dataIntegrity = {
+    match: 0,
+    mismatch: 0,
+    invalidProof: 0,
+    unverifiable: 0,
+    pending: 0,
+    missingProof: 0,
+  };
+  const linkIntegrity = { ok: 0, broken: 0, notLinked: 0 };
+  const coverage: ChainSummary["coverage"] = {
+    proofs: nodes.length,
+    anchored: 0,
+    pending: [],
+    missing: [],
+  };
+  const corrections: ChainSummary["corrections"] = [];
+
+  for (const node of nodes) {
+    const result =
+      node.verification?.dataResult ??
+      unreadableResult(node.transactionStatus).dataResult;
+    dataIntegrity[COUNTER_OF[result] ?? "unverifiable"] += 1;
+    if (node.transactionStatus === "CONFIRMED") coverage.anchored += 1;
+    if (result === "PENDING") coverage.pending.push(node.eventType);
+    if (result === "MISSING_PROOF") coverage.missing.push(node.eventType);
+    if (node.version > 1)
+      corrections.push({
+        kind: node.kind,
+        recordId: node.recordId,
+        version: node.version,
+      });
+    for (const link of node.links)
+      if (link.status === "MISMATCH") linkIntegrity.broken += 1;
+      else if (link.status === "NOT_LINKED") linkIntegrity.notLinked += 1;
+      else linkIntegrity.ok += 1;
+  }
+
+  const violations =
+    dataIntegrity.mismatch + dataIntegrity.invalidProof + linkIntegrity.broken;
+  const of = (chainResult: ChainResult, reason: string): ChainSummary => ({
+    chainResult,
+    reason,
+    dataIntegrity,
+    linkIntegrity,
+    coverage,
+    corrections,
+  });
+
+  if (violations > 0)
+    return of(
+      "INTEGRITY_VIOLATION",
+      linkIntegrity.broken > 0 &&
+        dataIntegrity.mismatch === 0 &&
+        dataIntegrity.invalidProof === 0
+        ? "Liên kết giữa các công đoạn không khớp blockchain"
+        : "Có công đoạn không khớp bản ghi trên blockchain",
+    );
+  if (nodes.length === 0)
+    return of("UNVERIFIABLE", "Chuỗi không có bằng chứng nào để kiểm chứng");
+  if (dataIntegrity.match === 0)
+    return of("UNVERIFIABLE", "Chưa kiểm chứng trực tiếp với blockchain");
+  // No violation and something proved; what is left decides how far it got.
+  if (
+    dataIntegrity.match === nodes.length &&
+    linkIntegrity.broken === 0 &&
+    linkIntegrity.notLinked === 0
+  )
+    return of("VERIFIED", "Mọi công đoạn khớp bản ghi trên blockchain");
+  return of(
+    "PARTIALLY_VERIFIED",
+    "Một phần công đoạn đã khớp blockchain, phần còn lại chưa kiểm chứng được",
+  );
+}
+
+/**
+ * The same verdict, with what only belongs inside the organisation taken out: the
+ * names of changed columns, and the reason sentence that lists them. The result,
+ * the hashes and the transaction verdict stay — they are on a public ledger anyway.
+ */
+export function publicVerification(
+  verification: DataVerification,
+): DataVerification {
+  return {
+    ...verification,
+    changedFields: [],
+    reason: verification.changedFields.length
+      ? REASONS[verification.dataResult]
+      : verification.reason,
+  };
+}

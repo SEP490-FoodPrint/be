@@ -106,7 +106,9 @@ import {
   classifyData,
   classifyTransaction,
   isViolation,
+  publicVerification,
   storedStatus,
+  summariseChain,
   unreadableResult,
   unverifiable,
 } from "./blockchain-proof.verification";
@@ -2242,6 +2244,17 @@ export function createBlockchainProofService(
               node.transactionStatus !== "CONFIRMED" ||
               node.verificationStatus === "VERIFIED"),
         ),
+      verification: summariseChain(
+        nodes.map((node) => ({
+          kind: node.kind,
+          recordId: node.recordId,
+          eventType: node.eventType,
+          version: node.version,
+          transactionStatus: node.transactionStatus,
+          verification: node.verification,
+          links: node.links,
+        })),
+      ),
       nodes,
     };
   }
@@ -2703,6 +2716,20 @@ export function publicView(
         batchCode: null,
       })),
     },
-    nodes: chain.nodes.map((node) => ({ ...node, lastError: null })),
+    verification: {
+      ...chain.verification,
+      // `corrections` names internal records; the public page gets the count only.
+      corrections: chain.verification.corrections.map((item) => ({
+        ...item,
+        recordId: null,
+      })),
+    },
+    nodes: chain.nodes.map((node) => ({
+      ...node,
+      lastError: null,
+      ...(node.verification
+        ? { verification: publicVerification(node.verification) }
+        : {}),
+    })),
   };
 }

@@ -6,12 +6,17 @@ import {
   classifyData,
   classifyTransaction,
   isViolation,
+  publicVerification,
   storedStatus,
+  summariseChain,
   unreadableResult,
   unverifiable,
   worstDataResult,
 } from "../src/modules/blockchain-proof/blockchain-proof.verification";
-import type { DataResult } from "../src/modules/blockchain-proof/blockchain-proof.verification";
+import type {
+  ChainNodeView,
+  DataResult,
+} from "../src/modules/blockchain-proof/blockchain-proof.verification";
 
 const HASH = "0xaa11";
 const OTHER = "0xbb22";
@@ -258,4 +263,148 @@ void test("lý do của MISMATCH bị giới hạn 500 ký tự để vừa cộ
   });
   assert.equal(result.dataResult, "MISMATCH");
   assert.ok(result.reason.length <= 500, `dài ${result.reason.length}`);
+});
+
+const node = (over: Partial<ChainNodeView> = {}): ChainNodeView => ({
+  kind: "deliveries",
+  recordId: "rec-1",
+  eventType: "DELIVERY_INSPECTED",
+  version: 1,
+  transactionStatus: "CONFIRMED",
+  verification: input(),
+  links: [],
+  ...over,
+});
+
+const verified = (over: Partial<ChainNodeView> = {}) => node(over);
+const mismatched = (over: Partial<ChainNodeView> = {}) =>
+  node({ verification: input({ recomputedHash: OTHER }), ...over });
+
+void test("TC11 chuỗi rỗng là UNVERIFIABLE, không bao giờ là VERIFIED", () => {
+  const summary = summariseChain([]);
+  assert.equal(summary.chainResult, "UNVERIFIABLE");
+  assert.match(summary.reason, /không có bằng chứng nào/);
+  assert.equal(summary.coverage.proofs, 0);
+});
+
+void test("TC11b mọi công đoạn khớp và mọi liên kết khớp thì chuỗi là VERIFIED", () => {
+  const summary = summariseChain([
+    verified({ links: [{ status: "MATCH" }] }),
+    verified({ recordId: "rec-2", links: [{ status: "MATCH" }] }),
+  ]);
+  assert.equal(summary.chainResult, "VERIFIED");
+  assert.equal(summary.dataIntegrity.match, 2);
+  assert.equal(summary.linkIntegrity.ok, 2);
+  assert.equal(summary.coverage.anchored, 2);
+});
+
+void test("TC12 một công đoạn lệch làm cả chuỗi thành INTEGRITY_VIOLATION", () => {
+  const summary = summariseChain([
+    verified(),
+    mismatched({ recordId: "rec-2" }),
+  ]);
+  assert.equal(summary.chainResult, "INTEGRITY_VIOLATION");
+  assert.equal(summary.dataIntegrity.mismatch, 1);
+  assert.equal(summary.dataIntegrity.match, 1);
+  assert.match(summary.reason, /không khớp bản ghi/);
+});
+
+void test("TC12b liên kết đứt cũng là vi phạm, và câu trả về nói rõ là liên kết", () => {
+  const summary = summariseChain([
+    verified({ links: [{ status: "MISMATCH" }] }),
+  ]);
+  assert.equal(summary.chainResult, "INTEGRITY_VIOLATION");
+  assert.equal(summary.linkIntegrity.broken, 1);
+  assert.match(summary.reason, /Liên kết giữa các công đoạn/);
+});
+
+void test("TC13 chưa kiểm chứng trực tiếp thì chuỗi là UNVERIFIABLE, không phải VERIFIED", () => {
+  // Không có `verification`: trạng thái dòng quyết định, và không có gì được chứng minh.
+  const summary = summariseChain([
+    node({ verification: undefined, transactionStatus: "CONFIRMED" }),
+  ]);
+  assert.equal(summary.chainResult, "UNVERIFIABLE");
+  assert.equal(summary.dataIntegrity.unverifiable, 1);
+  assert.match(summary.reason, /Chưa kiểm chứng trực tiếp/);
+});
+
+void test("TC13b thiếu công đoạn không bị đọc thành vi phạm", () => {
+  const summary = summariseChain([
+    verified(),
+    node({
+      recordId: "rec-2",
+      eventType: "SAMPLE_STORED",
+      transactionStatus: "PREPARED",
+      verification: undefined,
+    }),
+    node({
+      recordId: "rec-3",
+      eventType: "COOKING_COMPLETED",
+      transactionStatus: "FAILED",
+      verification: undefined,
+    }),
+  ]);
+  assert.equal(summary.chainResult, "PARTIALLY_VERIFIED");
+  assert.deepEqual(summary.coverage.pending, ["SAMPLE_STORED"]);
+  assert.deepEqual(summary.coverage.missing, ["COOKING_COMPLETED"]);
+  assert.equal(summary.coverage.anchored, 1);
+  assert.equal(summary.dataIntegrity.pending, 1);
+  assert.equal(summary.dataIntegrity.missingProof, 1);
+});
+
+void test("TC13c liên kết NOT_LINKED giữ chuỗi ở PARTIALLY_VERIFIED chứ không hạ thành vi phạm", () => {
+  const summary = summariseChain([
+    verified({ links: [{ status: "NOT_LINKED" }] }),
+  ]);
+  assert.equal(summary.chainResult, "PARTIALLY_VERIFIED");
+  assert.equal(summary.linkIntegrity.notLinked, 1);
+  assert.equal(summary.linkIntegrity.broken, 0);
+});
+
+void test("TC14 phiên bản điều chỉnh được nêu ra nhưng không hạ trạng thái chuỗi", () => {
+  const summary = summariseChain([
+    verified({ version: 3, links: [{ status: "MATCH" }] }),
+  ]);
+  assert.equal(summary.chainResult, "VERIFIED");
+  assert.deepEqual(summary.corrections, [
+    { kind: "deliveries", recordId: "rec-1", version: 3 },
+  ]);
+});
+
+void test("TC14b vi phạm được ưu tiên trên mọi thứ khác", () => {
+  const summary = summariseChain([
+    mismatched(),
+    node({
+      recordId: "rec-2",
+      transactionStatus: "PREPARED",
+      verification: undefined,
+    }),
+    verified({ recordId: "rec-3", version: 2 }),
+  ]);
+  assert.equal(summary.chainResult, "INTEGRITY_VIOLATION");
+  // Các chiều vẫn tách riêng để đọc được bức tranh đầy đủ.
+  assert.equal(summary.dataIntegrity.mismatch, 1);
+  assert.equal(summary.dataIntegrity.pending, 1);
+  assert.equal(summary.dataIntegrity.match, 1);
+  assert.equal(summary.corrections.length, 1);
+});
+
+void test("publicVerification bỏ tên cột đã đổi và câu liệt kê chúng", () => {
+  const detailed = input({
+    recomputedHash: OTHER,
+    changedFields: ["vehiclePlate", "receivedAt"],
+  });
+  assert.match(detailed.reason, /vehiclePlate/);
+  const open = publicVerification(detailed);
+  assert.deepEqual(open.changedFields, []);
+  assert.doesNotMatch(open.reason, /vehiclePlate/);
+  assert.equal(open.dataResult, "MISMATCH");
+  // Hash và kết quả giao dịch vẫn giữ: chúng đã công khai trên blockchain.
+  assert.equal(open.onChainHash, detailed.onChainHash);
+  assert.equal(open.transactionCheck, detailed.transactionCheck);
+});
+
+void test("publicVerification giữ nguyên câu khi nó không nêu tên cột nào", () => {
+  const open = publicVerification(input({ storedHash: OTHER }));
+  assert.match(open.reason, /bản sao hash/);
 });
