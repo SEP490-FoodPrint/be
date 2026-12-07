@@ -221,6 +221,10 @@ Kiểm chứng liên kết. Mỗi phần tử `links[]` có thêm `result` với
 
 `supersededBy` được trả khi bản ghi nguồn có phiên bản mới hơn phiên bản được tham chiếu; liên kết vẫn hợp lệ vì tham chiếu một phiên bản cũ là đúng. `live` chỉ `true` cho lượt vừa đọc chain; lượt không kèm `verify=true` để `sourceOnChainHash = null` và `live = false`. Hai trường cũ `status` và `sourceState` giữ nguyên nghĩa cho giao diện hiện tại, nên một nguồn chưa neo có thể cho `status = MATCH` cùng với `result = SOURCE_PENDING`; `result` là giá trị nên đọc.
 
+Ngoài việc đi theo từng tham chiếu, `links[]` còn có `MISSING_LINK` và `EXTRA_LINK` từ việc so **tập** quan hệ: tập (mẻ → lô) và (bữa → mẻ) mà bằng chứng đã neo, so với tập trong dữ liệu nghiệp vụ hiện tại. Đi theo từng tham chiếu không thấy được một lô được thêm vào mẻ sau khi neo, vì mọi tham chiếu đang có vẫn khớp và chỉ có tập là thiếu. Hai giá trị này chẩn đoán chứ không phát hiện thêm: tập quan hệ đổi cũng làm payload dựng lại khác đi nên bản ghi đã là `MISMATCH` ở kiểm chứng dữ liệu; giá trị của chúng là nói ra lô nào, mẻ nào, nên chúng xuất hiện cùng lúc với `MISMATCH` ở cùng node và đó là bình thường.
+
+`GET /api/blockchain-proofs/lookup` trả thêm `verification` từ cùng lõi với `POST …/verify`. Ba `checks` cũ (`snapshot`, `chain`, `transaction`) đều chỉ so các bản sao bên trong hệ thống, nên không kiểm nào trong đó phát hiện được dữ liệu nghiệp vụ bị sửa sau khi neo; `verification` dựng lại dữ liệu và so với contract. Route này vẫn chỉ đọc: tra cứu một bằng chứng không ghi gì và không làm thay đổi `verification_status` đã lưu của nó.
+
 Truy xuất công khai không cần đăng nhập, theo mã trường `ACTIVE`:
 
 - `GET /api/blockchain-proofs/public/schools/:schoolCode/grade-meals?date=YYYY-MM-DD`

@@ -451,14 +451,18 @@ export function publicVerification(
 }
 
 /**
- * Where one source reference stands. `MISSING_LINK` and `EXTRA_LINK` (the relation-set
- * comparison) are not produced yet; they need the business relation read beside the
- * snapshot and are the remaining part of specs/blockchain-verification.
+ * Where one source reference stands.
+ *
+ * `MISSING_LINK` and `EXTRA_LINK` come from comparing the set of relations the
+ * snapshot anchored with the set the business data holds now, rather than from
+ * following one reference.
  */
 export type LinkResult =
   | "MATCH"
   | "MISMATCH"
   | "WRONG_SOURCE"
+  | "MISSING_LINK"
+  | "EXTRA_LINK"
   | "SOURCE_MISSING"
   | "SOURCE_PENDING"
   | "NOT_LINKED"
@@ -482,10 +486,14 @@ export interface LinkInput {
   chainUnreachable?: boolean;
 }
 
-const LINK_REASONS: Record<LinkResult, string> = {
+export const LINK_REASONS: Record<LinkResult, string> = {
   MATCH: "Liên kết khớp bằng chứng nguồn trên blockchain",
   MISMATCH: "Hash nguồn đã ghi khác hash của bằng chứng nguồn trên blockchain",
   WRONG_SOURCE: "Tham chiếu trỏ tới bằng chứng của một bản ghi khác",
+  MISSING_LINK:
+    "Quan hệ này có trong dữ liệu nghiệp vụ nhưng không có trong bằng chứng đã neo",
+  EXTRA_LINK:
+    "Bằng chứng đã neo có quan hệ này nhưng dữ liệu nghiệp vụ thì không",
   SOURCE_MISSING: "Không tìm thấy bằng chứng nguồn cho tham chiếu này",
   SOURCE_PENDING: "Bằng chứng nguồn chưa được ghi lên blockchain",
   NOT_LINKED: "Bản ghi được tạo trước khi có liên kết bằng chứng",
@@ -494,7 +502,10 @@ const LINK_REASONS: Record<LinkResult, string> = {
 
 /** Links that say the data was tampered with, as opposed to merely unproven. */
 export const isLinkViolation = (result: LinkResult) =>
-  result === "MISMATCH" || result === "WRONG_SOURCE";
+  result === "MISMATCH" ||
+  result === "WRONG_SOURCE" ||
+  result === "MISSING_LINK" ||
+  result === "EXTRA_LINK";
 
 /**
  * The verdict for one reference.
@@ -533,4 +544,41 @@ export function classifyLink(input: LinkInput): {
   return SAME(input.includedHash, input.sourceOnChainHash)
     ? of("MATCH")
     : of("MISMATCH");
+}
+
+/**
+ * The relations the snapshot anchored, against the relations the business data holds
+ * now. Following each reference one by one cannot see this: a lot added to a batch
+ * after anchoring leaves every existing reference intact, and only the **set** is
+ * short.
+ *
+ * This names what changed. It does not detect more than the data check does — a
+ * changed set also changes the rebuilt payload, so the node is already `MISMATCH` —
+ * but "lô X được thêm vào mẻ sau khi neo" is what someone can act on, and that is
+ * the point of reporting it separately.
+ */
+export function compareRelationSet(options: {
+  /** What the anchored snapshot listed. */
+  anchored: Iterable<string>;
+  /** What the business data holds now; null when it was not read. */
+  actual: ReadonlySet<string> | null;
+  /** Builds the `field` of each reported link, e.g. `lots.<id>`. */
+  field: (id: string) => string;
+}): { field: string; id: string; result: "MISSING_LINK" | "EXTRA_LINK" }[] {
+  // Nothing was read, so nothing can be said; silence beats calling every
+  // anchored relation an extra one.
+  if (options.actual === null) return [];
+  const anchored = new Set(options.anchored);
+  const found: {
+    field: string;
+    id: string;
+    result: "MISSING_LINK" | "EXTRA_LINK";
+  }[] = [];
+  for (const id of options.actual)
+    if (!anchored.has(id))
+      found.push({ field: options.field(id), id, result: "MISSING_LINK" });
+  for (const id of anchored)
+    if (!options.actual.has(id))
+      found.push({ field: options.field(id), id, result: "EXTRA_LINK" });
+  return found;
 }

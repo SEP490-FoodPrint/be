@@ -98,7 +98,30 @@ Nếu bản ghi nguồn có phiên bản mới hơn phiên bản được pin, l
 
 8 test mới trong `tests/blockchain-proof-verification.test.ts` (tổng 40), phủ TC16–TC20. 2 test mới ở tầng service: liên kết đứt khi contract giữ hash nguồn khác dù hai bản sao trong DB vẫn trùng nhau; và lượt không `verify=true` không bao giờ nhận là đã kiểm. 1 test cũ đổi kỳ vọng (xem spec).
 
-## Chưa làm — so tập quan hệ
+---
 
-- T19 `MISSING_LINK` / `EXTRA_LINK`: so tập (lô, món) trong snapshot với tập trong dữ liệu nghiệp vụ. Cần đọc thêm quan hệ từ repository, không chỉ đọc snapshot.
-- T20 `lookup` dùng lõi chung.
+## Đợt 2c
+
+### T19 — `compareRelationSet` — xong
+
+So tập quan hệ snapshot đã neo với tập nghiệp vụ hiện tại → `MISSING_LINK` / `EXTRA_LINK`. Áp dụng cho (mẻ → lô) và (bữa → mẻ). `actual: null` trả rỗng để không biến "chưa đọc được" thành một loạt vi phạm.
+
+### T20 — `batchLots` từ repository — xong
+
+`mealSubjects` trả thêm `batchLots: Map<batchId, Set<lotId>>`. `lotDeliveries` làm phẳng quan hệ nên không dùng được cho việc này.
+
+### T21 — `dataVerificationOf` dùng chung — xong
+
+Tách khỏi `verifyRow` thành đường không ghi, không ném lỗi. `verifyRow` giữ các lỗi 409 của nó rồi gọi vào đây; `lookup` gọi trực tiếp.
+
+### T22 — `verification` trong DTO của `lookup` — xong
+
+Ba `checks` cũ giữ nguyên. Chúng chỉ so các bản sao bên trong hệ thống, nên không kiểm nào trong đó phát hiện được dữ liệu bị sửa sau khi neo.
+
+### T23 — Test — xong
+
+6 test mới trong `tests/blockchain-proof-verification.test.ts` (tổng 46), phủ TC23–TC25. 2 test mới ở tầng service cho `lookup` (TC26–TC28). Ba fake `chainSubjects` bổ sung `batchLots`.
+
+## Hết BC-03
+
+Không còn mục nào của kế hoạch BC-03 chưa làm, ngoài những phần mục 5.7 đã ghi là không thay đổi và các hạn chế nêu ở đầu spec.

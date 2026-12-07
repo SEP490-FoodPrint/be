@@ -201,6 +201,60 @@ Hai trường cũ giữ nguyên nghĩa để giao diện hiện tại không v�
 
 `"links pin the referenced source version and report its state"` kiểm một liên kết tới nguồn **chưa neo** và kỳ vọng `MATCH`. Giá trị `status` của nó vẫn là `MATCH`, nhưng `result` là `SOURCE_PENDING`: hash chỉ trùng bản sao trong cơ sở dữ liệu, chưa có gì trên chain để đối chiếu. Chính comment trong test cũ đã nói điều này ("an unanchored source reads MATCH but its state says PENDING, never on-chain") — nay nó thành một giá trị đọc được thay vì một ghi chú.
 
-## Chưa làm
+## Hoàn tất ở đợt 2c
 
-So tập quan hệ `MISSING_LINK` / `EXTRA_LINK` (tập (lô, món) trong snapshot so với tập trong dữ liệu nghiệp vụ) cần đọc thêm quan hệ từ repository chứ không chỉ đọc snapshot, nên tách thành đợt riêng. `lookup` chuyển sang lõi chung cũng vậy.
+So tập quan hệ và `lookup` dùng lõi chung — xem phần dưới.
+
+---
+
+# Đợt 2c — So tập quan hệ và một lõi cho mọi đường
+
+## V7 — Đi theo từng tham chiếu không thấy được quan hệ bị thêm
+
+`linkChecks` kiểm từng tham chiếu có trong snapshot. Nếu một lô được **thêm vào mẻ sau khi neo**, mọi tham chiếu đang có vẫn nguyên vẹn và vẫn khớp; chỉ có **tập** là thiếu. Không có kiểm nào nhìn vào tập.
+
+`compareRelationSet` so tập quan hệ snapshot đã neo với tập trong dữ liệu nghiệp vụ hiện tại:
+
+- có trong nghiệp vụ, không có trong bằng chứng → `MISSING_LINK`
+- có trong bằng chứng, không còn trong nghiệp vụ → `EXTRA_LINK`
+
+Áp dụng cho (mẻ → lô) và (bữa → mẻ). Repository trả thêm `batchLots` vì `lotDeliveries` làm phẳng quan hệ và mất thông tin lô thuộc mẻ nào.
+
+### Phần này chẩn đoán, không phát hiện thêm
+
+Phải nói rõ để không ai hiểu sai giá trị của nó. Một tập quan hệ bị đổi cũng làm payload dựng lại khác đi, nên bản ghi đó **đã** là `MISMATCH` ở kiểm chứng dữ liệu. `MISSING_LINK` / `EXTRA_LINK` không phát hiện thêm trường hợp nào mà kiểm chứng dữ liệu bỏ sót.
+
+Giá trị của nó là **nói ra cái gì đã đổi**: "lô X được thêm vào mẻ sau khi neo" là thứ người ta hành động được, còn "hash không khớp" thì không. Hai giá trị này sẽ xuất hiện cùng lúc với một `MISMATCH` ở cùng node — đó là điều bình thường, không phải hai lỗi khác nhau.
+
+### Tập chưa đọc khác tập rỗng
+
+`actual: null` (chưa đọc được quan hệ nghiệp vụ) trả về rỗng — im lặng. Nếu coi `null` như tập rỗng thì mọi quan hệ đã neo sẽ thành `EXTRA_LINK`, tức là báo một loạt vi phạm chỉ vì không đọc được dữ liệu. Trường hợp này có thật: nhánh `gradeChain` dựng subjects thủ công khi không tìm thấy allocation.
+
+## V8 — `lookup` không có kiểm nào dựng lại dữ liệu
+
+Ba `checks` của `lookup` đều so các bản sao **bên trong hệ thống**:
+
+| check         | So gì                                           |
+| ------------- | ----------------------------------------------- |
+| `snapshot`    | hash của snapshot đã lưu với `data_hash` đã lưu |
+| `chain`       | hash trên contract với `data_hash` **đã lưu**   |
+| `transaction` | log giao dịch với `data_hash` **đã lưu**        |
+
+Không có kiểm nào dựng lại dữ liệu nghiệp vụ hiện tại. Nghĩa là `lookup` không thể phát hiện dữ liệu bị sửa sau khi neo — đúng việc mà người tra cứu một mã giao dịch muốn biết.
+
+`dataVerificationOf` tách ra khỏi `verifyRow` thành đường chung, không ghi và không ném lỗi, rồi `lookup` gọi nó. Ba `checks` cũ giữ nguyên; `verification` là trường nên đọc.
+
+`lookup` vẫn chỉ đọc: `dataVerificationOf` không ghi gì, nên tra cứu một bằng chứng không làm thay đổi kết quả kiểm chứng đã lưu của nó.
+
+## Tiêu chí nghiệm thu
+
+- **TC23** Lô thêm vào mẻ sau khi neo → `MISSING_LINK`; lô không còn trong nghiệp vụ → `EXTRA_LINK`; hai tập trùng → không báo gì.
+- **TC24** `actual: null` → im lặng. Tập nghiệp vụ **rỗng** thì vẫn báo `EXTRA_LINK` — rỗng khác với chưa đọc.
+- **TC25** Lệch tập quan hệ đưa chuỗi về `INTEGRITY_VIOLATION`.
+- **TC26** `lookup` trả `verification` từ lõi chung; dữ liệu bị sửa sau khi neo → `MISMATCH` kèm tên trường, dù ba `checks` cũ vẫn `PASS`.
+- **TC27** `lookup` không ghi gì: `verification_status` của hàng giữ nguyên `NOT_VERIFIED`.
+- **TC28** `lookup` một bằng chứng chưa neo → `PENDING`, `live = false`, không phải `MISMATCH`.
+
+## Test fake phải sửa
+
+Ba fake `chainSubjects` trong `tests/blockchain-proof.test.ts` thiếu `batchLots`. Type đã bắt buộc trường này nên tôi bổ sung vào fake chứ không nới code sản phẩm — fake phải mô tả đúng cái nó thay thế.

@@ -106,7 +106,9 @@ import {
   classifyData,
   classifyLink,
   classifyTransaction,
+  compareRelationSet,
   isViolation,
+  LINK_REASONS,
   publicVerification,
   storedStatus,
   summariseChain,
@@ -114,6 +116,7 @@ import {
   unverifiable,
 } from "./blockchain-proof.verification";
 import type {
+  DataVerification,
   TransactionCheck,
   VerificationBasis,
 } from "./blockchain-proof.verification";
@@ -1619,6 +1622,9 @@ export function createBlockchainProofService(
       const snapshot = asPayload(row.snapshot);
 
       const { checks, unchecked } = await lookupChecks(row);
+      // Read-only: the shared core runs but nothing is written, so looking a proof up
+      // never changes its recorded verification.
+      const verification = await dataVerificationOf(db, row);
       const refs = relatedRefs(snapshot);
       const lotIds = lotIdsOf(snapshot);
       // Delivery proofs list every item of the delivery; show which ones went into a dish.
@@ -1679,6 +1685,7 @@ export function createBlockchainProofService(
           unchecked,
         }),
         checks,
+        verification,
         summary: summarize(snapshot, names, usage, cookingSchoolId),
         related,
       };
@@ -2118,6 +2125,10 @@ export function createBlockchainProofService(
               sampleIds: uniqueIds([], extra.sampleIds),
               deliveryIds: uniqueIds([], extra.deliveryIds),
               lotDeliveries: mergedLotDeliveries,
+              // No allocation was found, so no business batch→lot relation was read;
+              // an empty map means the relation-set comparison stays silent rather
+              // than declaring every lot of the snapshot an extra one.
+              batchLots: new Map<string, Set<string>>(),
               meal: {
                 gradeId: query.gradeId,
                 gradeName: null,
@@ -2193,11 +2204,11 @@ export function createBlockchainProofService(
     if (!subjects)
       throw new HttpError(404, "Không tìm thấy bữa ăn trong phạm vi");
     const rows = await repo.listChain(db, subjects);
-    const links = linkChecks(
-      rows,
-      subjects.lotDeliveries,
-      new Set(subjects.cookingBatchIds),
-    );
+    const batchIds = new Set(subjects.cookingBatchIds);
+    const links = linkChecks(rows, subjects.lotDeliveries, batchIds, {
+      batchLots: subjects.batchLots,
+      batchIds,
+    });
     const nodes: BlockchainProofChainResponseDTO["nodes"] = [];
     // One memo per pass: a source proof shared by several batches is read from the
     // chain once, and nothing survives the request — a verification always reads
@@ -2264,6 +2275,85 @@ export function createBlockchainProofService(
     };
   }
 
+  /**
+   * One proof against the chain, with no writing and no throwing: the shared path
+   * behind `POST …/verify` and `lookup`, so the two can no longer disagree about what
+   * "verified" means (specs/blockchain-verification).
+   *
+   * The chain is the only authority. The recomputed hash is compared with the hash the
+   * contract holds, never with the copy stored beside the proof, so a tampered copy
+   * cannot make intact data look changed; the copy is reported through
+   * `storedHashDiverged`. The anchoring transaction is read back too, so a proof whose
+   * transaction went to another contract or confirmed another record is called out
+   * instead of passing because its hash happened to match.
+   */
+  async function dataVerificationOf(
+    db: Tx,
+    row: VersionRow,
+    cache?: ChainReadCache,
+  ): Promise<DataVerification> {
+    if (row.transactionStatus !== "CONFIRMED")
+      return unreadableResult(row.transactionStatus);
+    const configured = chain.contractAddress();
+    if (
+      !enabled() ||
+      row.networkName !== network() ||
+      (row.contractAddress &&
+        configured &&
+        !same(row.contractAddress, configured))
+    )
+      return unverifiable(
+        "Bằng chứng thuộc mạng hoặc hợp đồng blockchain khác với cấu hình hiện tại.",
+      );
+
+    const meta = { basis: "LIVE_DATA" as VerificationBasis };
+    let current: ProofPayload | null = null;
+    let recomputedHash: string | null = null;
+    try {
+      current = await rebuild(db, row, meta);
+      recomputedHash = hashPayload(current);
+    } catch {
+      // Nothing to compare: `recomputedHash` stays null, and the pass says it
+      // proved nothing rather than calling the data a mismatch.
+    }
+
+    const recordId = proofRecordId(row.id);
+    let onChainHash: string | null = null;
+    let transactionCheck: TransactionCheck = "NOT_CHECKED";
+    let chainUnreachable = false;
+    try {
+      onChainHash = (
+        await (cache
+          ? cache.hash(recordId, () => chain.read(recordId))
+          : chain.read(recordId))
+      ).onChainHash;
+      if (row.transactionHash && onChainHash !== null) {
+        const txHash = row.transactionHash;
+        const state = await (cache
+          ? cache.transaction(txHash, () => chain.lookup(txHash))
+          : chain.lookup(txHash));
+        // Expected against the chain's own hash, not the stored copy: a diverged
+        // copy is a separate finding and must not turn into a bad transaction.
+        transactionCheck = classifyTransaction(state, {
+          recordId,
+          dataHash: onChainHash,
+        });
+      }
+    } catch {
+      chainUnreachable = true;
+    }
+
+    return classifyData({
+      recomputedHash,
+      onChainHash,
+      storedHash: row.dataHash,
+      basis: meta.basis,
+      changedFields:
+        current === null ? [] : changedFields(asPayload(row.snapshot), current),
+      transactionCheck,
+      chainUnreachable,
+    });
+  }
   /**
    * Re-checks each reference against the chain. Without this the pinned hash is only
    * compared with the copy of the source hash stored in the database, so two copies
@@ -2338,53 +2428,7 @@ export function createBlockchainProofService(
     )
       throw new HttpError(409, "Bằng chứng không khớp hệ thống hiện tại.");
 
-    const meta = { basis: "LIVE_DATA" as VerificationBasis };
-    let current: ProofPayload | null = null;
-    let recomputedHash: string | null = null;
-    try {
-      current = await rebuild(db, row, meta);
-      recomputedHash = hashPayload(current);
-    } catch {
-      // Nothing to compare: `recomputedHash` stays null, and the pass says it
-      // proved nothing rather than calling the data a mismatch.
-    }
-
-    const recordId = proofRecordId(row.id);
-    let onChainHash: string | null = null;
-    let transactionCheck: TransactionCheck = "NOT_CHECKED";
-    let chainUnreachable = false;
-    try {
-      onChainHash = (
-        await (cache
-          ? cache.hash(recordId, () => chain.read(recordId))
-          : chain.read(recordId))
-      ).onChainHash;
-      if (row.transactionHash && onChainHash !== null) {
-        const txHash = row.transactionHash;
-        const state = await (cache
-          ? cache.transaction(txHash, () => chain.lookup(txHash))
-          : chain.lookup(txHash));
-        // Expected against the chain's own hash, not the stored copy: a diverged
-        // copy is a separate finding and must not turn into a bad transaction.
-        transactionCheck = classifyTransaction(state, {
-          recordId,
-          dataHash: onChainHash,
-        });
-      }
-    } catch {
-      chainUnreachable = true;
-    }
-
-    let verification = classifyData({
-      recomputedHash,
-      onChainHash,
-      storedHash: row.dataHash,
-      basis: meta.basis,
-      changedFields:
-        current === null ? [] : changedFields(asPayload(row.snapshot), current),
-      transactionCheck,
-      chainUnreachable,
-    });
+    const verification = await dataVerificationOf(db, row, cache);
 
     const stored = storedStatus(verification.dataResult);
     let outcome: Outcome = {
@@ -2410,7 +2454,7 @@ export function createBlockchainProofService(
       outcome = withNotes(outcome, await reconcile(db, row));
     // Document and note folding can turn an intact record into a mismatch, so the
     // detailed result follows the recorded one instead of contradicting it.
-    verification = {
+    const detailed: DataVerification = {
       ...verification,
       dataResult:
         outcome.verificationStatus === "MISMATCH" &&
@@ -2431,7 +2475,7 @@ export function createBlockchainProofService(
     return {
       ...toDTO({ ...row, ...outcome, verifiedAt }),
       ...(documents ? { documents } : {}),
-      verification,
+      verification: detailed,
     };
   }
 
@@ -2535,6 +2579,12 @@ export function linkChecks(
   rows: VersionRow[],
   lotDeliveries: Map<string, string>,
   cookingBatchScope?: ReadonlySet<string>,
+  relations?: {
+    /** Lots each batch uses in the business data now. */
+    batchLots: ReadonlyMap<string, ReadonlySet<string>>;
+    /** Batches the traced meal uses now. */
+    batchIds: ReadonlySet<string>;
+  },
 ): Map<string, ProofLinkCheckDTO[]> {
   /**
    * The source row a reference points to: the exact proof row when the snapshot pins one
@@ -2624,6 +2674,27 @@ export function linkChecks(
       live: false,
     };
   };
+  /** A relation-set finding as a link; it points at no single source proof. */
+  const setLink = (finding: {
+    field: string;
+    result: "MISSING_LINK" | "EXTRA_LINK";
+  }): ProofLinkCheckDTO => ({
+    field: finding.field,
+    // The old three-value field has nothing for this; MISMATCH is the closest
+    // thing a screen reading `status` can act on.
+    status: "MISMATCH",
+    sourceState: "MISSING",
+    result: finding.result,
+    reason: LINK_REASONS[finding.result],
+    sourceKind: null,
+    sourceRecordId: null,
+    sourceProofId: null,
+    sourceVersion: null,
+    includedHash: null,
+    sourceOnChainHash: null,
+    supersededBy: null,
+    live: false,
+  });
   const result = new Map<string, ProofLinkCheckDTO[]>();
   for (const row of rows) {
     const snapshot = asPayload(row.snapshot);
@@ -2664,6 +2735,16 @@ export function linkChecks(
           ),
         );
       }
+    if (row.kind === "cooking-batches" && relations)
+      links.push(
+        ...compareRelationSet({
+          anchored: objects(snapshot.lots)
+            .map((lot) => lot.ingredientLotId)
+            .filter((id): id is string => typeof id === "string"),
+          actual: relations.batchLots.get(row.recordId) ?? null,
+          field: (id) => `lots.${id}`,
+        }).map(setLink),
+      );
     if (row.kind === "retained-samples") {
       if (row.eventType === "SAMPLE_STORED")
         links.push(
@@ -2730,6 +2811,17 @@ export function linkChecks(
           byField.set(link.field, link);
       }
       links.push(...byField.values());
+      if (relations)
+        links.push(
+          ...compareRelationSet({
+            anchored: objects(snapshot.batches)
+              .map((batch) => batch.cookingBatchId)
+              .filter((id): id is string => typeof id === "string")
+              .filter((id) => !cookingBatchScope || cookingBatchScope.has(id)),
+            actual: relations.batchIds,
+            field: (id) => `batches.${id}`,
+          }).map(setLink),
+        );
     }
     result.set(row.id, links);
   }

@@ -6,6 +6,7 @@ import {
   classifyData,
   classifyLink,
   classifyTransaction,
+  compareRelationSet,
   isLinkViolation,
   isViolation,
   publicVerification,
@@ -500,4 +501,69 @@ void test("TC20b chuỗi chỉ VERIFIED khi mọi liên kết đã thật sự k
     ]).chainResult,
     "PARTIALLY_VERIFIED",
   );
+});
+
+void test("TC23 lô được thêm vào mẻ sau khi neo là MISSING_LINK, không nhìn ra được nếu chỉ đi theo từng tham chiếu", () => {
+  const found = compareRelationSet({
+    anchored: ["lot-1"],
+    actual: new Set(["lot-1", "lot-2"]),
+    field: (id) => `lots.${id}`,
+  });
+  assert.deepEqual(found, [
+    { field: "lots.lot-2", id: "lot-2", result: "MISSING_LINK" },
+  ]);
+  assert.equal(isLinkViolation("MISSING_LINK"), true);
+});
+
+void test("TC23b lô có trong bằng chứng nhưng không còn trong dữ liệu nghiệp vụ là EXTRA_LINK", () => {
+  const found = compareRelationSet({
+    anchored: ["lot-1", "lot-2"],
+    actual: new Set(["lot-1"]),
+    field: (id) => `lots.${id}`,
+  });
+  assert.deepEqual(found, [
+    { field: "lots.lot-2", id: "lot-2", result: "EXTRA_LINK" },
+  ]);
+  assert.equal(isLinkViolation("EXTRA_LINK"), true);
+});
+
+void test("TC23c hai tập trùng nhau thì không báo gì", () => {
+  assert.deepEqual(
+    compareRelationSet({
+      anchored: ["a", "b"],
+      actual: new Set(["b", "a"]),
+      field: (id) => id,
+    }),
+    [],
+  );
+});
+
+void test("TC24 không đọc được quan hệ nghiệp vụ thì im lặng, không coi mọi quan hệ đã neo là dư", () => {
+  assert.deepEqual(
+    compareRelationSet({
+      anchored: ["lot-1", "lot-2"],
+      actual: null,
+      field: (id) => id,
+    }),
+    [],
+  );
+});
+
+void test("TC24b tập nghiệp vụ rỗng khác với tập chưa đọc", () => {
+  const found = compareRelationSet({
+    anchored: ["lot-1"],
+    actual: new Set<string>(),
+    field: (id) => id,
+  });
+  assert.deepEqual(found, [
+    { field: "lot-1", id: "lot-1", result: "EXTRA_LINK" },
+  ]);
+});
+
+void test("TC25 lệch tập quan hệ đưa chuỗi về INTEGRITY_VIOLATION", () => {
+  const summary = summariseChain([
+    node({ links: [{ status: "MISMATCH", result: "MISSING_LINK" }] }),
+  ]);
+  assert.equal(summary.chainResult, "INTEGRITY_VIOLATION");
+  assert.equal(summary.linkIntegrity.broken, 1);
 });

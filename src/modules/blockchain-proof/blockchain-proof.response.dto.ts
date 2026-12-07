@@ -388,6 +388,13 @@ export interface BlockchainProofLookupResponseDTO {
   matchedBy: "TRANSACTION_HASH" | "RECORD_ID";
   verdict: BlockchainProofLookupVerdict;
   checks: BlockchainProofLookupCheckDTO[];
+  /**
+   * The same verdict `POST …/verify` produces, from the same shared core
+   * (specs/blockchain-verification). The three `checks` above compare copies held
+   * inside the system; this one rebuilds the business data and compares it with the
+   * contract, which is the only check that can see data changed after anchoring.
+   */
+  verification: DataVerification;
   summary: BlockchainProofLookupSummaryDTO;
   related: BlockchainProofLookupRelatedDTO[];
 }

@@ -355,6 +355,7 @@ function proofHarness(
     sampleIds: [],
     deliveryIds: [A],
     lotDeliveries: new Map([[C, A]]),
+    batchLots: new Map([[B, new Set([C])]]),
     meal: {
       gradeId: A,
       gradeName: "Khối 3",
@@ -2357,6 +2358,7 @@ void test("chain API lists a meal's proofs in scope and flags a broken link", as
     sampleIds: [],
     deliveryIds: [A],
     lotDeliveries: new Map([[C, A]]),
+    batchLots: new Map([[B, new Set([C])]]),
     meal: {
       gradeId: A,
       gradeName: "Khối 3",
@@ -2450,6 +2452,7 @@ void test("a chain with no proof at all is not reported as intact", async () => 
     sampleIds: [],
     deliveryIds: [],
     lotDeliveries: new Map(),
+    batchLots: new Map<string, Set<string>>(),
     meal: {
       gradeId: A,
       gradeName: "Khối 3",
@@ -2649,6 +2652,49 @@ void test("lookup finds a proof by transaction hash or record id and matches the
   assert.equal(byRecord.proof.id, ref.id);
 });
 
+// specs/blockchain-verification: the three `checks` of lookup compare copies held
+// inside the system. Only the shared core rebuilds the business data and compares it
+// with the contract, so only it can see data changed after anchoring.
+void test("lookup runs the shared verification core and never writes a result", async () => {
+  const h = proofHarness();
+  const ref = (await h.service.prepareDeliveryInspected(tx, A, B))!;
+  await h.service.anchorVersion(ref);
+  const row = h.versions.find((version) => version.id === ref.id)!;
+
+  const clean = await h.service.lookup(
+    { hash: row.transactionHash! },
+    verifier,
+  );
+  assert.equal(clean.verification.dataResult, "MATCH");
+  assert.equal(clean.verification.live, true);
+
+  // Business data edited after anchoring: the stored copies still agree with each
+  // other, so only the rebuild can catch it.
+  h.deliveryRow.vehiclePlate = "30A-00000";
+  const edited = await h.service.lookup(
+    { hash: row.transactionHash! },
+    verifier,
+  );
+  assert.equal(edited.verification.dataResult, "MISMATCH");
+  assert.deepEqual(edited.verification.changedFields, ["vehiclePlate"]);
+  h.deliveryRow.vehiclePlate = delivery().vehiclePlate;
+
+  // Read-only: looking a proof up must not record a verification.
+  assert.deepEqual(h.saved, []);
+  assert.equal(row.verificationStatus, "NOT_VERIFIED");
+});
+
+void test("lookup does not call an unanchored proof a mismatch", async () => {
+  const h = proofHarness();
+  const ref = (await h.service.prepareDeliveryInspected(tx, A, B))!;
+  const row = h.versions.find((version) => version.id === ref.id)!;
+  const result = await h.service.lookup(
+    { hash: proofRecordId(row.id) },
+    verifier,
+  );
+  assert.equal(result.verification.dataResult, "PENDING");
+  assert.equal(result.verification.live, false);
+});
 void test("lookup reports each failing layer as a mismatch", async () => {
   const build = async () => {
     const h = proofHarness();
