@@ -27,21 +27,17 @@ import { RequestValidationError } from "../src/utils/request-validation";
 const schoolId = "00000000-0000-4000-8000-0000000000a1";
 const menuId = "00000000-0000-4000-8000-0000000000a2";
 const reviewerId = "00000000-0000-4000-8000-0000000000b1";
-const decisionMeal = (
-  code: string,
-  name: string,
-  sortOrder: number,
-  isRequired = true,
-) => ({
+const decisionMeal = (code: string, name: string, sortOrder: number) => ({
   id: `00000000-0000-4000-8000-${String(sortOrder).padStart(12, "0")}`,
   code,
   name,
   sortOrder,
-  isRequired,
   isActive: true,
   deletedAt: null,
 });
-const breakfast = decisionMeal("MEAL_3", "Bữa sáng", 3, false);
+const lunchDecisionMeal = decisionMeal("LUNCH", "trưa", 1);
+const afternoonDecisionMeal = decisionMeal("AFTERNOON", "xế", 2);
+const breakfast = decisionMeal("MEAL_3", "Bữa sáng", 3);
 
 const board: AuthPrincipal = {
   id: reviewerId,
@@ -94,12 +90,12 @@ function decisionWeek(
     id: menuId,
     schoolId,
     status,
-    optionalMeals: [],
+    optionalMeals: [
+      { schoolMealId: lunchDecisionMeal.id },
+      { schoolMealId: afternoonDecisionMeal.id },
+    ],
     School: {
-      schoolMeals: [
-        decisionMeal("LUNCH", "trưa", 1),
-        decisionMeal("AFTERNOON", "xế", 2),
-      ],
+      schoolMeals: [lunchDecisionMeal, afternoonDecisionMeal],
     },
     weekStartDate: new Date("2026-11-02"),
     menuDays: ready
@@ -284,7 +280,7 @@ void test("approval refuses an incomplete week before writing", async () => {
   assert.equal(writes.weeks.length, 0);
 });
 
-void test("TC19-40: thiếu bữa đang hoạt động làm thực đơn chưa đầy đủ", () => {
+void test("TC19-40: thiếu bữa đã chọn làm thực đơn chưa đầy đủ", () => {
   const week = decisionWeek();
   const menu = {
     ...week,
@@ -296,9 +292,15 @@ void test("TC19-40: thiếu bữa đang hoạt động làm thực đơn chưa �
     })),
   };
   const schoolMeals = week.School.schoolMeals;
-  const extra = { ...breakfast, isRequired: true };
+  const selectedIds = [...schoolMeals.map((meal) => meal.id), breakfast.id];
   assert.throws(
-    () => assertCompleteMenuWeek(menu, [], [...schoolMeals, extra], []),
+    () =>
+      assertCompleteMenuWeek(
+        menu,
+        [],
+        [...schoolMeals, breakfast],
+        selectedIds,
+      ),
     {
       statusCode: 422,
       message: /thiếu bữa.*Bữa sáng/,
@@ -308,18 +310,22 @@ void test("TC19-40: thiếu bữa đang hoạt động làm thực đơn chưa �
     assertCompleteMenuWeek(
       menu,
       [],
-      [...schoolMeals, { ...extra, isActive: false }],
-      [],
+      [...schoolMeals, { ...breakfast, isActive: false }],
+      selectedIds,
     ),
   );
   assert.doesNotThrow(() =>
     assertCompleteMenuWeek(
       menu,
       [],
-      [...schoolMeals, { ...extra, deletedAt: new Date() }],
-      [],
+      [...schoolMeals, { ...breakfast, deletedAt: new Date() }],
+      selectedIds,
     ),
   );
+  assert.throws(() => assertCompleteMenuWeek(menu, [], schoolMeals, []), {
+    statusCode: 422,
+    message: "Thực đơn cần chọn ít nhất một bữa.",
+  });
 });
 
 void test("approval rejects one saved day and a full week missing afternoon meals without recording a review", async () => {
@@ -341,7 +347,7 @@ void test("approval rejects one saved day and a full week missing afternoon meal
   }
 });
 
-void test("approval ignores unselected optional meals and requires selected meals", async () => {
+void test("approval ignores unselected meals and requires selected meals", async () => {
   const week = decisionWeek();
   week.School.schoolMeals.push(breakfast);
   const decide = (service: MenuApprovalService) =>
@@ -349,7 +355,7 @@ void test("approval ignores unselected optional meals and requires selected meal
   const unselected = decisionHarness({ week });
   assert.equal((await decide(unselected.service)).weeklyStatus, "APPROVED");
 
-  week.optionalMeals = [{ schoolMealId: breakfast.id }];
+  week.optionalMeals = [...week.optionalMeals, { schoolMealId: breakfast.id }];
   const selected = decisionHarness({ week });
   await assert.rejects(decide(selected.service), {
     statusCode: 422,
@@ -363,13 +369,25 @@ void test("approval ignores unselected optional meals and requires selected meal
     });
   assert.equal((await decide(selected.service)).weeklyStatus, "APPROVED");
 
-  week.optionalMeals = [];
+  week.optionalMeals = [
+    { schoolMealId: lunchDecisionMeal.id },
+    { schoolMealId: afternoonDecisionMeal.id },
+  ];
   const unexpected = decisionHarness({ week });
   await assert.rejects(decide(unexpected.service), {
     statusCode: 422,
     message: "Bữa Bữa sáng chưa được chọn cho thực đơn này.",
   });
   assert.equal(unexpected.writes.reviews.length, 0);
+
+  week.optionalMeals = [];
+  for (const day of week.menuDays) day.menuDayDishes = [];
+  const empty = decisionHarness({ week });
+  await assert.rejects(decide(empty.service), {
+    statusCode: 422,
+    message: "Thực đơn cần chọn ít nhất một bữa.",
+  });
+  assert.equal(empty.writes.reviews.length, 0);
 });
 
 void test("school holidays exempt missing weekdays but not a missing meal on an open day", async () => {

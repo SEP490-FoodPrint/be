@@ -67,7 +67,7 @@ type Tx = Prisma.TransactionClient;
 export const DEFAULT_BATCH1_DELIVERY_TIME = "06:30";
 /** Yêu cầu tuần: mọi ngày giao dùng chung mốc "Nhận đơn hàng đợt 1" của BGH (specs/batch1-weekly-shared-time). */
 export const RECEIPT_TIME_MISSING =
-  'Ban Giám hiệu chưa cấu hình mốc "Nhận đơn hàng đợt 1" ở màn Khung giờ vận hành. Nhờ Ban Giám hiệu cấu hình rồi tạo yêu cầu tuần.';
+  'Ban Giám hiệu chưa cấu hình mốc "Nhận đơn hàng đợt 1" ở màn Lịch nhắc việc. Nhờ Ban Giám hiệu cấu hình rồi tạo yêu cầu tuần.';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 export const dateOnly = (value: string) => new Date(`${value}T00:00:00.000Z`);

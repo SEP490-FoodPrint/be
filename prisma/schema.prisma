@@ -3322,7 +3322,6 @@ model SchoolMeal {
   servingEnd                DateTime?                  @map("serving_end") @db.Time(6)
   sortOrder                 Int                        @map("sort_order") @db.SmallInt
   isActive                  Boolean                    @default(true) @map("is_active")
-  isRequired                Boolean                    @default(true) @map("is_required")
   createdAt                 DateTime                   @default(now()) @map("created_at") @db.Timestamptz(6)
   updatedAt                 DateTime                   @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
   deletedAt                 DateTime?                  @map("deleted_at") @db.Timestamptz(6)

@@ -14,7 +14,6 @@ type BatchTimes = Record<BatchPoint, string | null>;
 type TimelineMeal = {
   name: string;
   isActive: boolean;
-  isRequired: boolean;
   servingStart: Date | null;
 };
 
@@ -129,7 +128,7 @@ export function earlyCookPointMessage(
 }
 
 export function missingSecondBatchMealMessage(time: string) {
-  return `Cần ít nhất một bữa bắt buộc đang hoạt động có giờ bắt đầu từ ${time} (giờ nhận hàng đợt 2) trở đi.`;
+  return `Cần ít nhất một bữa đang hoạt động có giờ bắt đầu từ ${time} (giờ nhận hàng đợt 2) trở đi.`;
 }
 
 /** Đầu vào chỉ gồm các bữa chưa xóa. */
@@ -150,8 +149,7 @@ export function timelineViolations<Meal extends TimelineMeal>(
         cookPoint,
         receiptTime: dr1,
       });
-    if (meal.isRequired && dr2 !== null && cookPoint >= dr2)
-      hasSecondBatchMeal = true;
+    if (dr2 !== null && cookPoint >= dr2) hasSecondBatchMeal = true;
   }
   if (dr2 !== null && !hasSecondBatchMeal)
     violations.push({

@@ -119,7 +119,6 @@ export interface SchoolContextResponseDTO {
     code: string;
     name: string;
     sortOrder: number;
-    isRequired: boolean;
     servingStart: string | null;
     servingEnd: string | null;
   }[];
