@@ -2098,10 +2098,7 @@ export function createBlockchainProofService(
         persist: false,
       });
       return options.showOperational
-        ? {
-            ...chain,
-            nodes: chain.nodes.map((node) => ({ ...node, lastError: null })),
-          }
+        ? publicProofDetail(chain)
         : publicView(chain);
     },
     /**
@@ -2199,10 +2196,9 @@ export function createBlockchainProofService(
         verify,
         persist: false,
       });
-      return {
-        ...chain,
-        nodes: chain.nodes.map((node) => ({ ...node, lastError: null })),
-      };
+      // The grade page has no login: it keeps slip and batch codes but never
+      // internal record ids (`publicProofDetail`).
+      return publicProofDetail(chain);
     },
     async chain(
       params: BlockchainProofChainParamsDTO,
@@ -2927,26 +2923,19 @@ export type BlockchainProofService = ReturnType<
 >;
 
 /**
- * What the public page may show of a meal's journey: vehicle plates, slip and
- * batch codes and send errors are operational details for staff only.
+ * What any page without a login may show of the proof chain itself: send errors,
+ * internal record and proof ids, and the names of changed columns are for staff.
+ *
+ * Separate from `publicView` on purpose. Slip codes, batch codes and vehicle
+ * plates are a different question — the grade and class pages are allowed to
+ * show those — but no page without a login may show internal identifiers,
+ * whatever operational detail it carries.
  */
-export function publicView(
+export function publicProofDetail(
   chain: BlockchainProofChainResponseDTO,
 ): BlockchainProofChainResponseDTO {
   return {
     ...chain,
-    steps: {
-      ...chain.steps,
-      deliveries: chain.steps.deliveries.map((delivery) => ({
-        ...delivery,
-        deliveryNo: null,
-        vehiclePlate: null,
-      })),
-      cookingBatches: chain.steps.cookingBatches.map((batch) => ({
-        ...batch,
-        batchCode: null,
-      })),
-    },
     verification: {
       ...chain.verification,
       // `corrections` names internal records; the public page gets the count only.
@@ -2958,9 +2947,43 @@ export function publicView(
     nodes: chain.nodes.map((node) => ({
       ...node,
       lastError: null,
+      // A reference tells the reader which step it points at through `sourceKind`
+      // and `field`; the record and proof ids add nothing they can use and are
+      // the ids staff endpoints are keyed by.
+      links: node.links.map((link) => ({
+        ...link,
+        sourceRecordId: null,
+        sourceProofId: null,
+      })),
       ...(node.verification
         ? { verification: publicVerification(node.verification) }
         : {}),
     })),
+  };
+}
+
+/**
+ * What the fully public page may show of a meal's journey: on top of
+ * `publicProofDetail`, vehicle plates and slip and batch codes are operational
+ * details for staff only.
+ */
+export function publicView(
+  chain: BlockchainProofChainResponseDTO,
+): BlockchainProofChainResponseDTO {
+  const base = publicProofDetail(chain);
+  return {
+    ...base,
+    steps: {
+      ...base.steps,
+      deliveries: base.steps.deliveries.map((delivery) => ({
+        ...delivery,
+        deliveryNo: null,
+        vehiclePlate: null,
+      })),
+      cookingBatches: base.steps.cookingBatches.map((batch) => ({
+        ...batch,
+        batchCode: null,
+      })),
+    },
   };
 }
