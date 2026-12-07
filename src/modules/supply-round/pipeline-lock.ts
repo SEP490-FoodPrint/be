@@ -5,6 +5,7 @@ import { hasRunningMealDay, readMealDayDone } from "../class/class-meal-lock";
 import {
   readIngredientMenuDay,
   readIngredientOrderDays,
+  readIngredientSchoolLinks,
   readOpenDeliveryDay,
   readRoundTwoOrder,
   readWasteRateBatchDays,
@@ -127,6 +128,34 @@ export async function assertSupplierIngredientUnlocked(
       `Không thể ${action} vì nguyên liệu đang được dùng trong thực đơn, đơn hàng hoặc chuyến giao ngày ${formatDateDMY(day)}.`,
     );
   }
+  if (!unitChange) await assertNoSchoolLinks(tx, ingredientId, today);
+}
+
+/** Nối tối đa 3 tên trường, phần còn lại ghi "và N trường khác". */
+export function schoolList(names: string[]) {
+  const shown = names.slice(0, 3).join(", ");
+  const rest = names.length - 3;
+  return rest > 0 ? `${shown} và ${rest} trường khác` : shown;
+}
+
+/** TASK-28: NCC không được ẩn nguyên liệu khi trường còn liên kết (L1 → L2 → L3). */
+async function assertNoSchoolLinks(tx: Tx, ingredientId: string, today: Date) {
+  const links = await readIngredientSchoolLinks(tx, ingredientId, today);
+  if (links.contract.length)
+    throw new HttpError(
+      409,
+      `Không thể ẩn nguyên liệu vì còn trong hợp đồng hiệu lực với trường ${schoolList(links.contract)}. Hãy chấm dứt hợp đồng trước.`,
+    );
+  if (links.dish.length)
+    throw new HttpError(
+      409,
+      `Không thể ẩn nguyên liệu vì trường ${schoolList(links.dish)} đang dùng trong món. Trường cần chấm dứt hợp đồng hoặc thay nguyên liệu trong món trước.`,
+    );
+  if (links.seasoning.length)
+    throw new HttpError(
+      409,
+      `Không thể ẩn nguyên liệu vì trường ${schoolList(links.seasoning)} đang dùng làm gia vị chung trong thực đơn sắp tới.`,
+    );
 }
 
 export async function assertRoundTwoPortionGroupsUnlocked(

@@ -38,3 +38,13 @@ Món ăn từng xuất hiện trong thực đơn đã chốt hoặc đã dùng �
 ## Dữ liệu cũ
 
 Migration không điền dữ liệu: mọi món hiện có là bản đầu chuỗi (`previous_dish_id = NULL`). Lịch sử chỉ bắt đầu từ thay đổi này. Payload, hash truy xuất và blockchain không đổi, vì payload chỉ chứa `dishId`.
+
+## Bổ sung: khóa NCC ẩn nguyên liệu khi trường còn liên kết (TASK-28)
+
+Gom chung nhánh này theo yêu cầu của chủ dự án. NCC đổi nguyên liệu sang `INACTIVE` (`PATCH /api/ingredients/management/:ingredientId/status`) bị từ chối 409 khi nguyên liệu, kể cả gia vị, còn liên kết với ít nhất một trường:
+
+- L1: còn trong hợp đồng `ACTIVE` có `endsOn` NULL hoặc từ hôm nay trở đi;
+- L2: còn món `ACTIVE` dùng (nguyên liệu chính hoặc gia vị của món);
+- L3: là gia vị chung của bữa từ hôm nay trở đi.
+
+Hợp đồng `DRAFT`, `CLOSED` hoặc đã quá hạn không khóa. Lô gia vị và đồ khô còn trong kho không tính là liên kết. Khóa cũ theo đơn hàng và chuyến giao chạy trước. Mở lại nguyên liệu và đổi đơn vị chuẩn không đổi. Thông báo nêu tối đa 3 tên trường; muốn ngừng cung cấp thì chấm dứt hợp đồng trước.

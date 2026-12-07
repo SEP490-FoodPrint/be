@@ -378,6 +378,9 @@ function pipelineFixture(stage: PipelineStage, existingSampleCount?: string) {
     menuMealPortionGroup: { findMany: () => Promise.resolve([group]) },
     menuDayDish: { findMany: () => Promise.resolve([{ dishId: "dish" }]) },
     menuMealSeasoning: { findMany: noRows },
+    // TASK-28: truy vấn liên kết với trường khi ẩn nguyên liệu (A5).
+    supplierContractItem: { findMany: noRows },
+    dishIngredientEntry: { findMany: noRows },
     classAllergy: { findMany: noRows },
     cookingBatch: { count: zero },
     menuMealSeasoningLot: { count: zero },

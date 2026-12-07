@@ -33,3 +33,9 @@
 - Validation ở zod và service, truy vấn ở repository, response chiếu DTO tường minh.
 - Migration chỉ thêm cột và ràng buộc, đổi unique tên thành partial, không xoá dữ liệu. Đã chạy thử trên bản restore dữ liệu local.
 - Không đổi payload truy xuất hay blockchain. Spec theo nhánh `feat/dish-versions`.
+
+## Bổ sung TASK-28
+
+- `supply-round/pipeline-lock.repository.ts`: `readIngredientSchoolLinks` gồm 3 truy vấn đọc (hợp đồng, món, gia vị chung), trả về tên trường đã bỏ trùng.
+- `supply-round/pipeline-lock.ts`: `assertSupplierIngredientUnlocked(…, "status")` gọi kiểm tra liên kết sau khóa cũ, trong cùng transaction và sau khi đã khóa dòng nguyên liệu.
+- Không đổi schema, không thêm migration, không đổi API contract (chỉ thêm trường hợp 409).

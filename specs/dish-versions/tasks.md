@@ -5,3 +5,4 @@
 - [x] Tự đổi món trong thực đơn còn sửa được; map `dishId` cũ khi lưu thực đơn.
 - [x] Route `GET /api/dishes/:id/versions`.
 - [x] Test unit, test migration, tài liệu module; chạy kiểm tra chất lượng.
+- [x] TASK-28: khóa NCC ẩn nguyên liệu/gia vị khi còn hợp đồng hiệu lực, món đang dùng hoặc gia vị chung sắp tới; test `supplier-ingredient-hide-lock.test.ts`.

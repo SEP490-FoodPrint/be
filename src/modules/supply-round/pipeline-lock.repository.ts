@@ -140,6 +140,53 @@ export async function readIngredientMenuDay(
   return row?.menuDate ?? null;
 }
 
+const schoolName = { select: { name: true } } as const;
+
+/**
+ * TASK-28: trường còn liên kết với nguyên liệu của NCC.
+ * L1 hợp đồng ACTIVE chưa hết hạn; L2 món ACTIVE dùng (chính hoặc gia vị);
+ * L3 gia vị chung của bữa từ hôm nay trở đi.
+ */
+export async function readIngredientSchoolLinks(
+  tx: Tx,
+  ingredientId: string,
+  today: Date,
+) {
+  const [contracts, dishes, seasonings] = await Promise.all([
+    tx.supplierContractItem.findMany({
+      where: {
+        ingredientId,
+        contract: {
+          status: "ACTIVE",
+          OR: [{ endsOn: null }, { endsOn: { gte: today } }],
+        },
+      },
+      select: { contract: { select: { school: schoolName } } },
+    }),
+    tx.dishIngredientEntry.findMany({
+      where: {
+        IngredientEntry: { ingredientId },
+        Dish: { status: "ACTIVE" },
+      },
+      select: { IngredientEntry: { select: { School: schoolName } } },
+    }),
+    tx.menuMealSeasoning.findMany({
+      where: {
+        ingredientEntry: { ingredientId },
+        menuDay: { menuDate: { gte: today } },
+      },
+      select: { ingredientEntry: { select: { School: schoolName } } },
+    }),
+  ]);
+  const names = (rows: string[]) =>
+    [...new Set(rows)].sort((a, b) => a.localeCompare(b, "vi"));
+  return {
+    contract: names(contracts.map((row) => row.contract.school.name)),
+    dish: names(dishes.map((row) => row.IngredientEntry.School.name)),
+    seasoning: names(seasonings.map((row) => row.ingredientEntry.School.name)),
+  };
+}
+
 export function readRoundTwoOrder(tx: Tx, schoolId: string, day: Date) {
   return tx.supplyRequest.findFirst({
     where: {
