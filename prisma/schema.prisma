@@ -2212,6 +2212,7 @@ model SupplierContractTermination {
   noticeDismissals     SupplierTerminationNoticeDismissal[]
   allergyArchives      ClassAllergyArchive[]
 
+  @@unique([contractId], map: "uq_supplier_contract_terminations_pending", where: raw("((status)::text = 'PENDING'::text)"))
   @@index([schoolId, status], map: "idx_supplier_contract_terminations_school")
   @@index([supplierId, status], map: "idx_supplier_contract_terminations_supplier")
   @@map("supplier_contract_terminations")
