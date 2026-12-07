@@ -1,3 +1,9 @@
+import type {
+  ChainSummary,
+  DataVerification,
+  LinkResult,
+} from "./blockchain-proof.verification";
+
 export interface BlockchainProofVersionResponseDTO {
   id: string;
   kind:
@@ -37,6 +43,12 @@ export interface BlockchainProofVersionResponseDTO {
   createdAt: string;
   /** Registrations only, on verify: each stored file against its anchored SHA-256. */
   documents?: RegistrationDocumentCheckDTO[];
+  /**
+   * Present only on a pass that actually ran a verification. Wider than
+   * `verificationStatus`, which is the four-value database enum: a stored enum
+   * cannot tell "the RPC was down" from "the data was changed".
+   */
+  verification?: DataVerification;
 }
 
 /**
@@ -70,6 +82,30 @@ export interface ProofLinkCheckDTO {
    * reference; NOT_LINKED mirrors `status`.
    */
   sourceState: "CONFIRMED" | "PENDING" | "FAILED" | "MISSING" | "NOT_LINKED";
+  /**
+   * The verdict to read (specs/blockchain-verification). Wider than `status`, and on a
+   * verified pass it compares the pinned hash with the source proof's hash **in the
+   * contract** rather than with the copy stored beside the source row.
+   */
+  result: LinkResult;
+  /** Vietnamese sentence for the UI. */
+  reason: string;
+  sourceKind: string | null;
+  /** The business record the reference points at; null on the public page. */
+  sourceRecordId: string | null;
+  sourceProofId: string | null;
+  sourceVersion: number | null;
+  /** The hash this proof pinned. */
+  includedHash: string | null;
+  /** The source proof's hash as the contract holds it; null until a pass reads it. */
+  sourceOnChainHash: string | null;
+  /**
+   * Set when the source record has a newer version than the one pinned. The link stays
+   * valid: pinning an older version is correct, and a correction is not a violation.
+   */
+  supersededBy: { proofId: string | null; version: number } | null;
+  /** True only for a pass that read the chain now. */
+  live: boolean;
 }
 
 /** One grade's meal on a day, for picking one to trace. */
@@ -152,8 +188,18 @@ export interface BlockchainProofChainResponseDTO {
     }[];
   };
   steps: BlockchainProofChainStepsDTO;
-  /** No broken link and, when verified, every confirmed proof VERIFIED. */
+  /**
+   * No broken link and, when verified, every confirmed proof VERIFIED. Kept as it
+   * was so the current screens do not change meaning; `chainResult` is the one to
+   * read, and `intact` goes away once the screens have moved over.
+   */
   intact: boolean;
+  /**
+   * Where the chain stands, with the four dimensions kept apart
+   * (specs/blockchain-verification): a missing step is not a violation, and a
+   * violation is not softened into a missing step.
+   */
+  verification: ChainSummary;
   nodes: (BlockchainProofVersionResponseDTO & { links: ProofLinkCheckDTO[] })[];
 }
 
@@ -342,6 +388,13 @@ export interface BlockchainProofLookupResponseDTO {
   matchedBy: "TRANSACTION_HASH" | "RECORD_ID";
   verdict: BlockchainProofLookupVerdict;
   checks: BlockchainProofLookupCheckDTO[];
+  /**
+   * The same verdict `POST …/verify` produces, from the same shared core
+   * (specs/blockchain-verification). The three `checks` above compare copies held
+   * inside the system; this one rebuilds the business data and compares it with the
+   * contract, which is the only check that can see data changed after anchoring.
+   */
+  verification: DataVerification;
   summary: BlockchainProofLookupSummaryDTO;
   related: BlockchainProofLookupRelatedDTO[];
 }

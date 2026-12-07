@@ -195,6 +195,36 @@ NCC (`INGREDIENT_SUPPLIER_ADMIN`/`INGREDIENT_SUPPLIER_STAFF` có `delivery.manag
 
 Truy xuất theo khối (đơn vị nhỏ nhất trên giao diện): `GET /api/blockchain-proofs/chains/grade-meals?date=YYYY-MM-DD` liệt kê bữa ăn của ngày theo khối; `GET /api/blockchain-proofs/chains/grade-meals/:gradeId?date=&mealType=LUNCH|AFTERNOON` (`gradeId` là UUID hoặc `none` cho lớp chưa xếp khối) trả hành trình của mọi lớp trong khối. Cần `traceability.view`, thêm `?verify=true` thì cần `traceability.verify`; tài khoản trường chỉ thấy trường mình, `schoolId` chỉ có tác dụng với tài khoản hệ thống (bắt buộc khi xem `none`).
 
+Kết quả kiểm chứng (specs/blockchain-verification). Mỗi lượt `verify=true` trả thêm trường `verification` bên cạnh `verificationStatus`. Cột `verification_status` trong cơ sở dữ liệu chỉ có bốn giá trị nên không phân biệt được "không đọc được blockchain" với "dữ liệu bị sửa"; `verification.dataResult` có bảy giá trị và map xuống cột như sau:
+
+| `dataResult`    | Nghĩa                                                                                    | Lưu vào `verification_status` |
+| --------------- | ---------------------------------------------------------------------------------------- | ----------------------------- |
+| `MATCH`         | Dữ liệu khớp bản ghi trên chain                                                          | `VERIFIED`                    |
+| `MISMATCH`      | Dữ liệu hiện tại khác dữ liệu đã neo                                                     | `MISMATCH`                    |
+| `INVALID_PROOF` | Contract không có bản ghi, hoặc giao dịch neo gửi sai hợp đồng / ghi bản ghi khác        | `MISMATCH`                    |
+| `UNVERIFIABLE`  | Chưa kiểm chứng được (RPC chết, không dựng lại được dữ liệu, bằng chứng thuộc mạng khác) | `FAILED`                      |
+| `PENDING`       | Đang chờ ghi lên chain                                                                   | không ghi                     |
+| `MISSING_PROOF` | Thiếu bằng chứng cho công đoạn                                                           | không ghi                     |
+| `NOT_ANCHORED`  | Công đoạn chưa tới mốc niêm phong                                                        | không ghi                     |
+
+Ba giá trị cuối mô tả sự thiếu vắng một bằng chứng dùng được, nên không có dòng nào để ghi và lượt đó không để lại dấu trong cơ sở dữ liệu.
+
+Hai điểm quan trọng khi đọc kết quả. Thứ nhất, hash dựng lại từ dữ liệu hiện tại được so với **hash trong contract**, không so với bản sao hash lưu trong cơ sở dữ liệu; nếu bản sao đó lệch thì `storedHashDiverged = true` và dữ liệu vẫn là `MATCH` — bản sao bị sửa không phải là dữ liệu bị sửa. Thứ hai, giao dịch neo được đọc lại bằng `chain.lookup` và đối chiếu `toContract` cùng log `HashConfirmed`, nên một `transaction_hash` bị đổi sang giao dịch khác bị bắt là `INVALID_PROOF` dù hash trong contract vẫn khớp. `verification.live = false` đánh dấu kết quả không đến từ một lượt đọc chain thật, và giao diện không được hiện nó là đã kiểm chứng.
+
+Tổng hợp cho cả chuỗi. API chuỗi trả thêm `verification` với bốn chiều tách riêng (`dataIntegrity`, `linkIntegrity`, `coverage`, `corrections`) và một `chainResult`: `INTEGRITY_VIOLATION` khi có công đoạn lệch hoặc liên kết đứt, `UNVERIFIABLE` khi chưa kiểm trực tiếp hoặc chuỗi không có bằng chứng nào, `PARTIALLY_VERIFIED` khi một phần đã khớp còn phần khác chưa kiểm được, `VERIFIED` khi mọi công đoạn và mọi liên kết đều khớp. Phiên bản điều chỉnh được liệt kê trong `corrections` nhưng không hạ trạng thái chuỗi.
+
+Cờ `intact` cũ giữ nguyên nghĩa để giao diện hiện tại không đổi hành vi, nên trong giai đoạn chuyển tiếp một lượt gọi không kèm `verify=true` trả `intact = true` cùng với `chainResult = UNVERIFIABLE`. Hai giá trị nói khác nhau có chủ ý; `chainResult` là giá trị đúng, và `intact` sẽ bỏ sau khi giao diện chuyển sang đọc `chainResult`.
+
+Route công khai lọc thêm: `corrections[].recordId` là `null`, và `verification.changedFields` cùng câu lý do liệt kê tên cột bị thay bằng câu chung. Hash và kết quả giao dịch vẫn giữ vì chúng đã công khai trên blockchain.
+
+Kiểm chứng liên kết. Mỗi phần tử `links[]` có thêm `result` với bảy giá trị: `MATCH`, `MISMATCH` (hash đã Include khác hash của bằng chứng nguồn trên contract), `WRONG_SOURCE` (tham chiếu trỏ tới bằng chứng của một bản ghi khác), `SOURCE_MISSING`, `SOURCE_PENDING`, `NOT_LINKED` và `UNVERIFIABLE`. Chỉ `MISMATCH` và `WRONG_SOURCE` tính là vi phạm. Hash đã Include được so với hash của bằng chứng nguồn **trong contract**, không so với bản sao hash của nguồn trong cơ sở dữ liệu, nên hai bản sao bị sửa cho trùng nhau không còn đọc thành liên kết hợp lệ. Nếu bằng chứng nguồn báo đã neo mà contract không có bản ghi thì liên kết là `UNVERIFIABLE` chứ không phải vi phạm: đó là vấn đề của chính bằng chứng nguồn và kiểm chứng dữ liệu của nó đã báo `INVALID_PROOF`, đếm hai lần sẽ nói thành hai lỗi khác nhau.
+
+`supersededBy` được trả khi bản ghi nguồn có phiên bản mới hơn phiên bản được tham chiếu; liên kết vẫn hợp lệ vì tham chiếu một phiên bản cũ là đúng. `live` chỉ `true` cho lượt vừa đọc chain; lượt không kèm `verify=true` để `sourceOnChainHash = null` và `live = false`. Hai trường cũ `status` và `sourceState` giữ nguyên nghĩa cho giao diện hiện tại, nên một nguồn chưa neo có thể cho `status = MATCH` cùng với `result = SOURCE_PENDING`; `result` là giá trị nên đọc.
+
+Ngoài việc đi theo từng tham chiếu, `links[]` còn có `MISSING_LINK` và `EXTRA_LINK` từ việc so **tập** quan hệ: tập (mẻ → lô) và (bữa → mẻ) mà bằng chứng đã neo, so với tập trong dữ liệu nghiệp vụ hiện tại. Đi theo từng tham chiếu không thấy được một lô được thêm vào mẻ sau khi neo, vì mọi tham chiếu đang có vẫn khớp và chỉ có tập là thiếu. Hai giá trị này chẩn đoán chứ không phát hiện thêm: tập quan hệ đổi cũng làm payload dựng lại khác đi nên bản ghi đã là `MISMATCH` ở kiểm chứng dữ liệu; giá trị của chúng là nói ra lô nào, mẻ nào, nên chúng xuất hiện cùng lúc với `MISMATCH` ở cùng node và đó là bình thường.
+
+`GET /api/blockchain-proofs/lookup` trả thêm `verification` từ cùng lõi với `POST …/verify`. Ba `checks` cũ (`snapshot`, `chain`, `transaction`) đều chỉ so các bản sao bên trong hệ thống, nên không kiểm nào trong đó phát hiện được dữ liệu nghiệp vụ bị sửa sau khi neo; `verification` dựng lại dữ liệu và so với contract. Route này vẫn chỉ đọc: tra cứu một bằng chứng không ghi gì và không làm thay đổi `verification_status` đã lưu của nó.
+
 Truy xuất công khai không cần đăng nhập, theo mã trường `ACTIVE`:
 
 - `GET /api/blockchain-proofs/public/schools/:schoolCode/grade-meals?date=YYYY-MM-DD`

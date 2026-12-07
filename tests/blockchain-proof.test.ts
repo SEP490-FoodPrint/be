@@ -355,6 +355,7 @@ function proofHarness(
     sampleIds: [],
     deliveryIds: [A],
     lotDeliveries: new Map([[C, A]]),
+    batchLots: new Map([[B, new Set([C])]]),
     meal: {
       gradeId: A,
       gradeName: "Khối 3",
@@ -1203,21 +1204,21 @@ void test("verify reports VERIFIED, each MISMATCH cause, FAILED and scope errors
   assert.equal(edited.verificationStatus, "MISMATCH");
   assert.equal(
     edited.verificationResult,
-    "Dữ liệu hiện tại khác dữ liệu đã neo: vehiclePlate",
+    "Dữ liệu hiện tại khác dữ liệu đã neo lên blockchain: vehiclePlate",
   );
+  assert.equal(edited.verification?.dataResult, "MISMATCH");
+  assert.deepEqual(edited.verification?.changedFields, ["vehiclePlate"]);
   h.deliveryRow.vehiclePlate = delivery().vehiclePlate;
 
   const recordId = proofRecordId(ref.id);
-  h.onChain.set(recordId, hashOf("e"));
-  assert.equal(
-    (await h.service.verify(params, verifier)).verificationResult,
-    "Hash trên blockchain khác hash đã lưu trong hệ thống",
-  );
   h.onChain.delete(recordId);
+  const orphan = await h.service.verify(params, verifier);
   assert.equal(
-    (await h.service.verify(params, verifier)).verificationResult,
-    "Không tìm thấy bản ghi trên blockchain",
+    orphan.verificationResult,
+    "Không tìm thấy bằng chứng này trên blockchain",
   );
+  assert.equal(orphan.verification?.dataResult, "INVALID_PROOF");
+  assert.equal(orphan.verificationStatus, "MISMATCH");
 
   await assert.rejects(
     () =>
@@ -1255,6 +1256,122 @@ void test("verify returns FAILED when the chain is unreachable", async () => {
   );
   assert.equal(result.verificationStatus, "FAILED");
   assert.equal(result.verificationResult, "Không kết nối được blockchain");
+});
+
+// specs/blockchain-verification V1: the chain is the only authority. The recomputed
+// hash is compared with what the contract holds, never with the copy stored beside
+// the proof, so tampering with that copy can no longer accuse intact data.
+void test("a tampered stored hash copy is reported without calling the data changed", async () => {
+  const h = proofHarness();
+  const ref = (await h.service.prepareDeliveryInspected(tx, A, B))!;
+  await h.service.anchorVersion(ref);
+  const row = h.versions.find((version) => version.id === ref.id)!;
+  const anchoredHash = row.dataHash;
+
+  row.dataHash = hashOf("tampered-copy");
+  const result = await h.service.verify(
+    { kind: "deliveries", versionId: ref.id },
+    verifier,
+  );
+
+  // The business data never moved, so the record stays VERIFIED…
+  assert.equal(result.verificationStatus, "VERIFIED");
+  assert.equal(result.verification?.dataResult, "MATCH");
+  // …but the wrong copy is said out loud, not hidden.
+  assert.equal(result.verification?.storedHashDiverged, true);
+  assert.match(result.verificationResult!, /bản sao hash/);
+  assert.doesNotMatch(result.verificationResult!, /Dữ liệu hiện tại khác/);
+  assert.equal(result.verification?.onChainHash, anchoredHash);
+  assert.equal(result.verification?.recomputedHash, anchoredHash);
+});
+
+// specs/blockchain-verification V2: reading `getHash` is not enough. A swapped
+// transaction hash leaves the contract hash intact, so the stored transaction has
+// to be read back and tied to this proof.
+void test("verify rejects a proof whose stored transaction went to another contract", async () => {
+  const h = proofHarness();
+  const ref = (await h.service.prepareDeliveryInspected(tx, A, B))!;
+  await h.service.anchorVersion(ref);
+  const row = h.versions.find((version) => version.id === ref.id)!;
+  h.txStates.set(row.transactionHash!, {
+    state: "mined",
+    blockNumber: 7,
+    toContract: false,
+    event: null,
+  });
+
+  const result = await h.service.verify(
+    { kind: "deliveries", versionId: ref.id },
+    verifier,
+  );
+  assert.equal(result.verification?.dataResult, "INVALID_PROOF");
+  assert.equal(result.verification?.transactionCheck, "WRONG_CONTRACT");
+  assert.equal(result.verificationStatus, "MISMATCH");
+  assert.match(result.verificationResult!, /không gửi tới hợp đồng/);
+});
+
+void test("verify rejects a proof whose stored transaction confirmed another record", async () => {
+  const h = proofHarness();
+  const ref = (await h.service.prepareDeliveryInspected(tx, A, B))!;
+  await h.service.anchorVersion(ref);
+  const row = h.versions.find((version) => version.id === ref.id)!;
+  h.txStates.set(row.transactionHash!, {
+    state: "mined",
+    blockNumber: 7,
+    toContract: true,
+    event: { recordId: proofRecordId(B), dataHash: row.dataHash },
+  });
+
+  const result = await h.service.verify(
+    { kind: "deliveries", versionId: ref.id },
+    verifier,
+  );
+  assert.equal(result.verification?.dataResult, "INVALID_PROOF");
+  assert.equal(result.verification?.transactionCheck, "WRONG_RECORD");
+  assert.match(result.verificationResult!, /không ghi đúng bằng chứng này/);
+});
+
+// specs/blockchain-verification V3: an unreachable RPC proves nothing either way,
+// and must never be stored or read as an integrity violation.
+void test("an unreachable chain is UNVERIFIABLE, not a mismatch", async () => {
+  const h = proofHarness({ failRead: true });
+  const ref = (await h.service.prepareDeliveryInspected(tx, A, B))!;
+  const row = h.versions.find((version) => version.id === ref.id)!;
+  Object.assign(row, {
+    transactionStatus: "CONFIRMED",
+    transactionHash: hashOf("tx"),
+    contractAddress: "0xRegistry",
+  });
+
+  const result = await h.service.verify(
+    { kind: "deliveries", versionId: ref.id },
+    verifier,
+  );
+  assert.equal(result.verification?.dataResult, "UNVERIFIABLE");
+  assert.equal(result.verificationStatus, "FAILED");
+  assert.equal(result.verification?.onChainHash, null);
+});
+
+// A node the chain view could not check has to say which of the two it is:
+// nothing anchored yet, or a check that failed.
+void test("a chain pass labels proofs that were never anchored instead of leaving them silent", async () => {
+  const h = proofHarness();
+  await h.service.prepareDeliveryInspected(tx, A, B);
+  // The chain view is scoped by the principal, and the harness only answers for school C.
+  const chain = await h.service.chain(
+    { mealAllocationId: A },
+    { verify: true },
+    { ...verifier, schoolId: C },
+  );
+  const pending = chain.nodes.filter(
+    (node) => node.transactionStatus !== "CONFIRMED",
+  );
+  assert.ok(pending.length > 0);
+  for (const node of pending) {
+    assert.equal(node.verification?.dataResult, "PENDING");
+    // Not a verification pass, so it must not read as verified anywhere.
+    assert.equal(node.verification?.live, false);
+  }
 });
 
 void test("verify hides versions outside the school scope", async () => {
@@ -1917,11 +2034,18 @@ void test("links pin the referenced source version and report its state", async 
     kind: "delivery-declarations",
     id: h.versions[0].id,
   });
-  assert.deepEqual(links()[0], {
-    field: "declarationHash",
-    status: "MATCH",
-    sourceState: "CONFIRMED",
-  });
+  const declaration = links()[0];
+  assert.equal(declaration.field, "declarationHash");
+  assert.equal(declaration.status, "MATCH");
+  assert.equal(declaration.sourceState, "CONFIRMED");
+  assert.equal(declaration.result, "MATCH");
+  assert.equal(declaration.sourceKind, "delivery-declarations");
+  assert.equal(declaration.sourceProofId, h.versions[0].id);
+  assert.equal(declaration.sourceVersion, 1);
+  assert.equal(declaration.supersededBy, null);
+  // No pass has read the chain yet, so nothing may claim it was checked.
+  assert.equal(declaration.live, false);
+  assert.equal(declaration.sourceOnChainHash, null);
 
   // AC14: a newer source version must not break a link anchored to an older one.
   // Simulate a corrected inspection: a second version of the same delivery.
@@ -1937,6 +2061,15 @@ void test("links pin the referenced source version and report its state", async 
     l.field.endsWith("deliveryInspectionHash"),
   );
   assert.deepEqual(cookingLink?.status, "MATCH");
+  // The old `status` only says the pinned hash matches the stored copy. `result` adds
+  // what that is worth: this source has not reached the chain yet, so the link is not
+  // proved — it is merely consistent with the database.
+  assert.equal(cookingLink?.result, "SOURCE_PENDING");
+  // The correction is reported beside the link, and does not break it.
+  assert.deepEqual(cookingLink?.supersededBy, {
+    proofId: hashOf("9"),
+    version: 2,
+  });
 
   // A pinned reference whose row is gone from the chain reads MISSING.
   const cooking = h.versions[2].snapshot as {
@@ -1946,11 +2079,64 @@ void test("links pin the referenced source version and report its state", async 
   assert.deepEqual(
     links()
       .filter((l) => l.field.endsWith("deliveryInspectionHash"))
-      .map((l) => [l.status, l.sourceState]),
-    [["MISMATCH", "MISSING"]],
+      .map((l) => [l.status, l.sourceState, l.result]),
+    [["MISMATCH", "MISSING", "SOURCE_MISSING"]],
   );
 });
 
+// specs/blockchain-verification: the pinned hash is checked against the source
+// proof's hash in the contract. Comparing the stored copies instead would let two
+// copies tampered to agree with each other read as a valid link.
+void test("a verified chain pass breaks a link whose source hash on chain differs", async () => {
+  const h = proofHarness();
+  const declaration = (await h.service.prepareDeliveryDeclared(tx, A, C))!;
+  const inspection = (await h.service.prepareDeliveryInspected(tx, A, B))!;
+  await h.service.anchorVersion(declaration);
+  await h.service.anchorVersion(inspection);
+
+  const scoped = { ...verifier, schoolId: C };
+  const intactPass = await h.service.chain(
+    { mealAllocationId: A },
+    { verify: true },
+    scoped,
+  );
+  const linkOf = (chain: typeof intactPass) =>
+    chain.nodes
+      .flatMap((currentNode) => currentNode.links)
+      .find((currentLink) => currentLink.field === "declarationHash");
+  assert.equal(linkOf(intactPass)?.result, "MATCH");
+  assert.equal(linkOf(intactPass)?.live, true);
+  assert.equal(linkOf(intactPass)?.sourceOnChainHash, h.versions[0].dataHash);
+
+  // The contract now holds a different hash for the source proof. The stored copies
+  // still agree with each other, so only a chain read can catch this.
+  h.onChain.set(proofRecordId(declaration.id), hashOf("rewritten"));
+  const tampered = await h.service.chain(
+    { mealAllocationId: A },
+    { verify: true },
+    scoped,
+  );
+  assert.equal(linkOf(tampered)?.result, "MISMATCH");
+  assert.equal(tampered.verification.linkIntegrity.broken, 1);
+  assert.equal(tampered.verification.chainResult, "INTEGRITY_VIOLATION");
+});
+
+void test("a chain pass without verify never claims a link was checked", async () => {
+  const h = proofHarness();
+  await h.service.prepareDeliveryDeclared(tx, A, C);
+  await h.service.prepareDeliveryInspected(tx, A, B);
+  const chain = await h.service.chain(
+    { mealAllocationId: A },
+    { verify: false },
+    { ...verifier, schoolId: C },
+  );
+  for (const currentLink of chain.nodes.flatMap((n) => n.links)) {
+    assert.equal(currentLink.live, false);
+    assert.equal(currentLink.sourceOnChainHash, null);
+  }
+  // Nothing was read from the chain, so the chain cannot be called verified.
+  assert.equal(chain.verification.chainResult, "UNVERIFIABLE");
+});
 void test("proofs anchored before source pinning still verify against today's data", async () => {
   const h = proofHarness();
   await h.service.prepareDeliveryInspected(tx, A, B);
@@ -2172,6 +2358,7 @@ void test("chain API lists a meal's proofs in scope and flags a broken link", as
     sampleIds: [],
     deliveryIds: [A],
     lotDeliveries: new Map([[C, A]]),
+    batchLots: new Map([[B, new Set([C])]]),
     meal: {
       gradeId: A,
       gradeName: "Khối 3",
@@ -2265,6 +2452,7 @@ void test("a chain with no proof at all is not reported as intact", async () => 
     sampleIds: [],
     deliveryIds: [],
     lotDeliveries: new Map(),
+    batchLots: new Map<string, Set<string>>(),
     meal: {
       gradeId: A,
       gradeName: "Khối 3",
@@ -2464,6 +2652,49 @@ void test("lookup finds a proof by transaction hash or record id and matches the
   assert.equal(byRecord.proof.id, ref.id);
 });
 
+// specs/blockchain-verification: the three `checks` of lookup compare copies held
+// inside the system. Only the shared core rebuilds the business data and compares it
+// with the contract, so only it can see data changed after anchoring.
+void test("lookup runs the shared verification core and never writes a result", async () => {
+  const h = proofHarness();
+  const ref = (await h.service.prepareDeliveryInspected(tx, A, B))!;
+  await h.service.anchorVersion(ref);
+  const row = h.versions.find((version) => version.id === ref.id)!;
+
+  const clean = await h.service.lookup(
+    { hash: row.transactionHash! },
+    verifier,
+  );
+  assert.equal(clean.verification.dataResult, "MATCH");
+  assert.equal(clean.verification.live, true);
+
+  // Business data edited after anchoring: the stored copies still agree with each
+  // other, so only the rebuild can catch it.
+  h.deliveryRow.vehiclePlate = "30A-00000";
+  const edited = await h.service.lookup(
+    { hash: row.transactionHash! },
+    verifier,
+  );
+  assert.equal(edited.verification.dataResult, "MISMATCH");
+  assert.deepEqual(edited.verification.changedFields, ["vehiclePlate"]);
+  h.deliveryRow.vehiclePlate = delivery().vehiclePlate;
+
+  // Read-only: looking a proof up must not record a verification.
+  assert.deepEqual(h.saved, []);
+  assert.equal(row.verificationStatus, "NOT_VERIFIED");
+});
+
+void test("lookup does not call an unanchored proof a mismatch", async () => {
+  const h = proofHarness();
+  const ref = (await h.service.prepareDeliveryInspected(tx, A, B))!;
+  const row = h.versions.find((version) => version.id === ref.id)!;
+  const result = await h.service.lookup(
+    { hash: proofRecordId(row.id) },
+    verifier,
+  );
+  assert.equal(result.verification.dataResult, "PENDING");
+  assert.equal(result.verification.live, false);
+});
 void test("lookup reports each failing layer as a mismatch", async () => {
   const build = async () => {
     const h = proofHarness();

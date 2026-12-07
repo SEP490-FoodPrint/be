@@ -347,6 +347,10 @@ async function mealSubjects(db: Db, where: Prisma.MealAllocationWhereInput) {
   if (!allocations.length) return null;
   const first = allocations[0].DailyMealPortion;
   const lotDeliveries = new Map<string, string>();
+  // Which lots each batch actually used, as the business data has it now. The
+  // relation-set comparison needs this beside the snapshot; `lotDeliveries` alone
+  // flattens it and loses which batch a lot belonged to.
+  const batchLots = new Map<string, Set<string>>();
   const deliveries = new Map<string, ChainDeliveryStep>();
   const batches = new Map<string, ChainCookingBatchStep>();
   const portionsByDish = new Map<string, Map<string, RuntimePrisma.Decimal>>();
@@ -394,6 +398,9 @@ async function mealSubjects(db: Db, where: Prisma.MealAllocationWhereInput) {
       for (const lot of batch.cookingBatchLots) {
         const delivery = lot.IngredientLot.DeliveryItem.Delivery;
         lotDeliveries.set(lot.ingredientLotId, delivery.id);
+        const used = batchLots.get(batch.id) ?? new Set<string>();
+        used.add(lot.ingredientLotId);
+        batchLots.set(batch.id, used);
         deliveries.set(delivery.id, {
           id: delivery.id,
           deliveryNo: delivery.deliveryNo,
@@ -427,6 +434,7 @@ async function mealSubjects(db: Db, where: Prisma.MealAllocationWhereInput) {
     sampleIds: [...samples.keys()],
     deliveryIds: [...deliveries.keys()],
     lotDeliveries,
+    batchLots,
     meal: {
       gradeId: first.Class.gradeId,
       gradeName: first.Class.grade?.name ?? null,
