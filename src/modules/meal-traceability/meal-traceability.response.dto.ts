@@ -191,7 +191,26 @@ export interface GradeSupplierDto {
   deliveries: GradeDeliveryDto[];
 }
 
-/** Mẻ nấu của món (dùng chung cho mọi lớp trong khối), chỉ để hiện mẫu lưu. */
+/**
+ * Một lô nguyên liệu đã dùng cho món này trong mẻ nấu.
+ *
+ * Không mang khối lượng: trang này để truy xuất nguồn gốc, và định lượng từng
+ * lô cho từng mẻ là số liệu vận hành.
+ */
+export interface GradeBatchLotDto {
+  ingredientLotId: string;
+  lotCode: string;
+  ingredientName: string;
+  /**
+   * Phiếu giao và nhà cung cấp đã mang lô này tới. Có ở đây để một mẻ đọc được
+   * mà không phải tự nối sang `suppliers[]`, và để lô vẫn nói được nguồn gốc
+   * nếu phiếu giao của nó không nằm trong cây nhà cung cấp của món.
+   */
+  deliveryNo: string;
+  supplierName: string;
+}
+
+/** Mẻ nấu của món (dùng chung cho mọi lớp trong khối): mẫu lưu và các lô đã dùng. */
 export interface GradeBatchDto {
   cookingBatchId: string;
   batchCode: string;
@@ -199,6 +218,8 @@ export interface GradeBatchDto {
   confirmedAt: string | null;
   completedAt: string | null;
   retainedSample: RetainedSampleDto | null;
+  /** Các lô đã dùng cho món này trong mẻ; rỗng khi mẻ chưa ghi nhận lô nào. */
+  lots: GradeBatchLotDto[];
 }
 
 /** Các mốc thời gian của quy trình phục vụ món cho khối. */
