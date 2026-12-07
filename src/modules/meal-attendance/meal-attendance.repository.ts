@@ -2,6 +2,10 @@ import type { Prisma } from "../../generated/prisma/client";
 import type { SchoolProcess } from "../../generated/prisma/enums";
 import { classesWithApprovedMeal } from "../../utils/menu-meals";
 import {
+  MEAL_ALLOCATED_STATUSES,
+  readMealDayDone,
+} from "../class/class-meal-lock";
+import {
   mealCodeSelect,
   mealCodeWhere,
   type schoolMealForWrite,
@@ -231,6 +235,28 @@ export function createMealAttendanceRepository() {
       });
     },
     /** Bữa đang hoạt động của trường (để GVCN biết bữa nào điểm danh từ hôm trước). */
+    /**
+     * Ngày `date` đã phân bổ xong (specs/next-day-attendance): không có thực đơn đã duyệt (không có gì để
+     * phân bổ) hoặc bữa cuối cùng đã phân bổ, tức mọi bữa có thực đơn của mọi lớp đã chốt và đã phân bổ
+     * (không bắt buộc đã bàn giao, không cố định bữa nào).
+     */
+    async isMealDayServed(
+      db: Prisma.TransactionClient,
+      schoolId: string,
+      date: Date,
+    ) {
+      const menus = await db.menuDay.count({
+        where: {
+          menuDate: date,
+          approvalStatus: "APPROVED",
+          WeeklyMenu: { schoolId },
+        },
+      });
+      return (
+        menus === 0 ||
+        readMealDayDone(db, schoolId, date, MEAL_ALLOCATED_STATUSES)
+      );
+    },
     findActiveMeals(db: Prisma.TransactionClient, schoolId: string) {
       return db.schoolMeal.findMany({
         where: { schoolId, isActive: true, deletedAt: null },
@@ -281,7 +307,65 @@ export function createMealAttendanceRepository() {
     findSubmissionState(tx: Prisma.TransactionClient, key: SubmissionKey) {
       return tx.dailyMealPortion.findFirst({
         where: submissionWhere(key),
-        select: { id: true, status: true },
+        select: {
+          id: true,
+          status: true,
+          MealAllocation: { select: { id: true } },
+        },
+      });
+    },
+    /**
+     * Ngày `date` đã bắt đầu quy trình dùng số điểm danh (specs/next-day-attendance): có đơn nhập hàng
+     * (không tính nháp/hủy), có đợt cung ứng hoặc có mẻ nấu chưa hủy. Khi đó không gửi lại điểm danh.
+     */
+    async findDayPipeline(
+      db: Prisma.TransactionClient,
+      schoolId: string,
+      date: Date,
+    ) {
+      const [requests, rounds, batches] = await Promise.all([
+        db.supplyRequest.count({
+          where: {
+            schoolId,
+            requestedDeliveryDate: date,
+            orderType: "DIRECT_USE",
+            status: { notIn: ["DRAFT", "CANCELLED"] },
+          },
+        }),
+        db.supplyRound.findMany({
+          where: { schoolId, deliveryDate: date },
+          select: { batchNo: true, status: true },
+        }),
+        db.cookingBatch.count({
+          where: {
+            schoolId,
+            status: { not: "CANCELLED" },
+            MenuDay: { menuDate: date },
+          },
+        }),
+      ]);
+      return { requests, rounds, batches };
+    },
+    /** Một người đã chốt điểm danh ngày `date` (ghi làm người chạy bước sau điểm danh). */
+    async findDayConfirmer(
+      db: Prisma.TransactionClient,
+      schoolId: string,
+      date: Date,
+    ) {
+      const row = await db.dailyMealPortion.findFirst({
+        where: { mealDate: date, status: "FINALIZED", Class: { schoolId } },
+        select: { confirmedByUserId: true },
+        orderBy: { finalizedAt: "desc" },
+      });
+      return row?.confirmedByUserId ?? null;
+    },
+    /** Gửi lại suất đã chốt (specs/next-day-attendance): bỏ phần chia nhóm suất cũ để chia lại. */
+    clearPortionGroups(
+      tx: Prisma.TransactionClient,
+      dailyMealPortionId: string,
+    ) {
+      return tx.dailyMealPortionGroup.deleteMany({
+        where: { dailyMealPortionId },
       });
     },
     async saveDraft(

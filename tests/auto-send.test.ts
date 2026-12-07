@@ -5,15 +5,20 @@ import type {
   AutoSendRepository,
   AutoSendSchool,
 } from "../src/modules/supply-order/auto-send.repository";
-import { startAutoSendRuntime } from "../src/modules/supply-order/auto-send.runtime";
+import {
+  AUTO_SEND_REFRESH_MS,
+  autoSendDelay,
+  startAutoSendRuntime,
+} from "../src/modules/supply-order/auto-send.runtime";
 import {
   createAutoSendService,
   dueAutoSends,
+  nextAutoSendAt,
   nextSchoolDay,
   vietnamAt,
 } from "../src/modules/supply-order/auto-send.service";
 
-// specs/batch1-auto-send-run: mốc BGH Đợt 1 lúc 15:00, Đợt 2 lúc 07:00 (giờ Việt Nam).
+// specs/batch1-auto-send-run: mốc BGH Đợt 1 lúc 05:00, Đợt 2 lúc 07:00 (giờ Việt Nam).
 const time = (hhmm: string) => new Date(`1970-01-01T${hhmm}:00.000Z`);
 const day = (iso: string) => new Date(`${iso}T00:00:00.000Z`);
 /** Giờ Việt Nam → UTC. */
@@ -29,7 +34,7 @@ const school = (
   name: "Trường A",
   batch1OrderMode,
   processWindows: [
-    { process: "SUPPLY_REQUEST_BATCH_1", timeOfDay: time("15:00") },
+    { process: "SUPPLY_REQUEST_BATCH_1", timeOfDay: time("05:00") },
     { process: "SUPPLY_REQUEST_BATCH_2", timeOfDay: time("07:00") },
   ],
   academicYears: years,
@@ -49,37 +54,62 @@ void test("nextSchoolDay skips the weekend", () => {
   assert.equal(iso(nextSchoolDay(day("2026-12-11"), years)!), "2026-12-14");
 });
 
-void test("daily + auto: Đợt 1 for Monday is due at Sunday's milestone, not before", () => {
-  // Thứ Sáu 15:05: Đợt 1 Thứ Hai chưa tới mốc (mốc là 15:00 Chủ nhật); Đợt 2 hôm nay đã tới mốc.
-  assert.deepEqual(
-    summary(dueAutoSends(school("DAILY_MANUAL"), vn("2026-12-11", "15:05"))),
-    ["2:2026-12-11"],
+void test("specs/next-day-attendance FR-012: đơn tới hạn chỉ trong [mốc − 2 phút, mốc] của chính ngày học", () => {
+  const due = (
+    at: Date,
+    mode: "DAILY_MANUAL" | "WEEKLY_AUTO" = "DAILY_MANUAL",
+  ) => summary(dueAutoSends(school(mode), at));
+  // Mốc Đợt 1 05:00: chưa tới 04:58 thì chưa gửi; 04:58–05:00 gửi Đợt 1 của chính Thứ Hai.
+  assert.deepEqual(due(vn("2026-12-14", "04:57")), []);
+  assert.deepEqual(due(vn("2026-12-14", "04:58")), ["1:2026-12-14"]);
+  assert.deepEqual(due(vn("2026-12-14", "05:00")), ["1:2026-12-14"]);
+  // Sau mốc không gửi nữa (mốc BGH là hạn chót).
+  assert.deepEqual(due(vn("2026-12-14", "05:01")), []);
+  // Mốc Đợt 2 07:00.
+  assert.deepEqual(due(vn("2026-12-14", "06:58")), ["2:2026-12-14"]);
+  assert.deepEqual(due(vn("2026-12-14", "07:01")), []);
+  // Chủ nhật không phải ngày học.
+  assert.deepEqual(due(vn("2026-12-13", "04:59")), []);
+  // Theo tuần: chỉ Đợt 2.
+  assert.deepEqual(due(vn("2026-12-14", "04:59"), "WEEKLY_AUTO"), []);
+  assert.deepEqual(due(vn("2026-12-14", "06:59"), "WEEKLY_AUTO"), [
+    "2:2026-12-14",
+  ]);
+});
+
+void test("specs/next-day-attendance FR-012: lần chạy kế tiếp là mốc − 2 phút gần nhất, bỏ qua ngày nghỉ", () => {
+  const next = (
+    at: Date,
+    mode: "DAILY_MANUAL" | "WEEKLY_AUTO" = "DAILY_MANUAL",
+  ) => nextAutoSendAt(school(mode), at)?.toISOString();
+  assert.equal(
+    next(vn("2026-12-14", "03:00")),
+    vn("2026-12-14", "04:58").toISOString(),
   );
-  // Chủ nhật 14:59: chưa tới mốc; 15:00: tới mốc. Chủ nhật không có Đợt 2.
-  assert.deepEqual(
-    summary(dueAutoSends(school("DAILY_MANUAL"), vn("2026-12-13", "14:59"))),
-    [],
+  assert.equal(
+    next(vn("2026-12-14", "04:58")),
+    vn("2026-12-14", "06:58").toISOString(),
   );
-  assert.deepEqual(
-    summary(dueAutoSends(school("DAILY_MANUAL"), vn("2026-12-13", "15:00"))),
-    ["1:2026-12-14"],
+  // Thứ Sáu chiều -> Thứ Hai 04:58.
+  assert.equal(
+    next(vn("2026-12-11", "15:00")),
+    vn("2026-12-14", "04:58").toISOString(),
   );
-  // Thứ Hai 06:59 chưa tới mốc Đợt 2; 15:00 tới mốc Đợt 1 của Thứ Ba.
-  assert.deepEqual(
-    summary(dueAutoSends(school("DAILY_MANUAL"), vn("2026-12-14", "06:59"))),
-    [],
-  );
-  assert.deepEqual(
-    summary(dueAutoSends(school("DAILY_MANUAL"), vn("2026-12-14", "15:00"))),
-    ["1:2026-12-15", "2:2026-12-14"],
+  assert.equal(
+    next(vn("2026-12-14", "03:00"), "WEEKLY_AUTO"),
+    vn("2026-12-14", "06:58").toISOString(),
   );
 });
 
-void test("weekly + auto: only Đợt 2 is sent automatically", () => {
-  assert.deepEqual(
-    summary(dueAutoSends(school("WEEKLY_AUTO"), vn("2026-12-14", "15:00"))),
-    ["2:2026-12-14"],
+void test("runtime hẹn giờ đúng lần chạy kế tiếp, tối đa 30 phút", () => {
+  const now = vn("2026-12-14", "04:50");
+  assert.equal(autoSendDelay(vn("2026-12-14", "04:58"), now), 8 * 60 * 1000);
+  assert.equal(
+    autoSendDelay(vn("2026-12-14", "09:00"), now),
+    AUTO_SEND_REFRESH_MS,
   );
+  assert.equal(autoSendDelay(null, now), AUTO_SEND_REFRESH_MS);
+  assert.equal(autoSendDelay(vn("2026-12-14", "04:00"), now), 0);
 });
 
 function fakeRepository(overrides: Partial<AutoSendRepository>) {
@@ -115,7 +145,7 @@ void test("orders already sent for the batch are not sent again", async () => {
   });
   const service = createAutoSendService({
     connect: () => Promise.resolve({} as PrismaClient),
-    now: () => vn("2026-12-14", "15:00"),
+    now: () => vn("2026-12-14", "06:59"),
     repository,
     autoFinalizeDay: () => {
       throw new Error("must not finalize");
@@ -125,12 +155,12 @@ void test("orders already sent for the batch are not sent again", async () => {
   assert.equal(emails.length, 0);
 });
 
-void test("a blocked auto-send emails BQL NL once per reason and retries later", async () => {
+void test("a blocked auto-send emails BQL NL once per reason, retries only until the milestone", async () => {
   const { repository, emails } = fakeRepository({});
   const errors: string[] = [];
   const service = createAutoSendService({
     connect: () => Promise.resolve({} as PrismaClient),
-    now: () => vn("2026-12-13", "15:00"),
+    now: () => vn("2026-12-14", "05:00"),
     repository,
     logError: (message) => errors.push(message),
   });
@@ -144,7 +174,16 @@ void test("a blocked auto-send emails BQL NL once per reason and retries later",
   // Lượt sau cùng lý do: cùng khóa, outbox bỏ qua bản trùng.
   await service.runDue();
   assert.equal(emails[1].menuEventKey, emails[0].menuEventKey);
+  assert.match(emails[0].subject, /Đợt 1/);
   assert.deepEqual(errors, []);
+  // Sau mốc: không thử lại, không email thêm.
+  const late = createAutoSendService({
+    connect: () => Promise.resolve({} as PrismaClient),
+    now: () => vn("2026-12-14", "05:01"),
+    repository,
+  });
+  assert.equal(await late.runDue(), 0);
+  assert.equal(emails.length, 2);
 });
 
 void test("Đợt 2 is skipped when the round is not needed", async () => {
@@ -169,10 +208,11 @@ void test("Đợt 2 is skipped when the round is not needed", async () => {
   assert.equal(emails.length, 0);
 });
 
-void test("runtime does not overlap runs and stop waits for the active run", async () => {
+void test("runtime does not overlap runs, schedules the next run and stop waits for the active run", async () => {
   let release!: () => void;
   let runs = 0;
-  let tick!: () => void;
+  let tick: (() => void) | undefined;
+  const delays: number[] = [];
   const runtime = startAutoSendRuntime(undefined, {
     run: () => {
       runs++;
@@ -180,21 +220,30 @@ void test("runtime does not overlap runs and stop waits for the active run", asy
         release = resolve;
       });
     },
-    schedule: (callback) => {
+    nextRunAt: () => Promise.resolve(vn("2026-12-14", "04:58")),
+    now: () => vn("2026-12-14", "04:50"),
+    setTimer: (callback, delayMs) => {
       tick = callback;
+      delays.push(delayMs);
       return () => undefined;
     },
   });
-  // Lượt đầu chạy ngay khi khởi động; tick trong lúc đang chạy bị bỏ qua.
-  await Promise.resolve();
-  tick();
+  // Lượt đầu chạy ngay khi khởi động; chưa xong thì chưa hẹn giờ.
   await Promise.resolve();
   assert.equal(runs, 1);
+  assert.equal(tick, undefined);
+  release();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(delays, [8 * 60 * 1000]);
+  tick!();
+  await Promise.resolve();
+  assert.equal(runs, 2);
+  tick!();
+  assert.equal(runs, 2, "không chạy chồng");
   const stopped = runtime.stop();
   release();
   await stopped;
-  tick();
-  assert.equal(runs, 1);
+  assert.deepEqual(delays, [8 * 60 * 1000], "đã dừng thì không hẹn thêm");
 });
 
 void test("missing milestones: BGH is emailed once per school day, weekly mode only needs Đợt 2", async () => {

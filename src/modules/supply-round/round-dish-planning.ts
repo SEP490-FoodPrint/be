@@ -160,7 +160,7 @@ type FullMeals = {
   actualByMeal: Map<string, Map<string, number>> | null;
 };
 
-/** Bữa đặt đủ ở Đợt 1 và suất đã chốt (điểm danh bữa này đóng từ hôm trước). */
+/** Bữa đặt đủ ở Đợt 1 và suất đã chốt (điểm danh đóng trước mốc tạo Đợt 1 của ngày ăn). */
 async function fullMealsContext(
   tx: Tx,
   schoolId: string,
