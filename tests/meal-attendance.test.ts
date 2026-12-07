@@ -186,21 +186,37 @@ void test("TC19-25: điểm danh xếp bữa theo thứ tự của trường và
 });
 
 // ---------------------------------------------------------------------------
-// specs/batch1-meal-attendance: bữa giữa Đợt 1 và Đợt 2 điểm danh từ hôm trước
+// specs/batch1-meal-attendance + specs/next-day-attendance: trường có bữa sáng
 // ---------------------------------------------------------------------------
 const time = (hhmm: string) => new Date(`1970-01-01T${hhmm}:00.000Z`);
+// Thứ tự mốc trong ngày: tạo Đợt 1 05:00 → nhận Đợt 1 06:00 → bữa sáng 07:00 → nhận Đợt 2 09:00.
 const batch1Calendar = {
   mealType: "MEAL_3" as const,
   thirdMealServingStart: time("07:00"),
   windows: [
+    { process: "SUPPLY_REQUEST_BATCH_1", timeOfDay: time("05:00") },
     { process: "DELIVERY_RECEIPT_BATCH_1", timeOfDay: time("06:00") },
     { process: "DELIVERY_RECEIPT_BATCH_2", timeOfDay: time("09:00") },
-    { process: "SUPPLY_REQUEST_BATCH_1", timeOfDay: time("14:00") },
   ],
 };
 const THURSDAY = new Date("2026-11-05T00:00:00.000Z");
+const serviceAt = (
+  now: () => Date,
+  today: "none" | "pending" | "allocated" | "served" = "none",
+) => {
+  const { db, writes } = database("NONE", { ...batch1Calendar, today });
+  return {
+    writes,
+    service: createMealAttendanceService(
+      undefined,
+      () => Promise.resolve(db),
+      undefined,
+      now,
+    ),
+  };
+};
 
-void test("bữa giữa Đợt 1 và Đợt 2: hạn là mốc tạo yêu cầu Đợt 1 hôm trước trừ 60 phút; Thứ Hai hạn Chủ nhật", () => {
+void test("bữa giữa Đợt 1 và Đợt 2: hạn điểm danh là mốc tạo yêu cầu Đợt 1 của chính ngày ăn trừ 30 phút", () => {
   assert.equal(
     isBatch1Meal(time("07:00"), {
       deliveryReceiptBatch1: time("06:00"),
@@ -222,64 +238,135 @@ void test("bữa giữa Đợt 1 và Đợt 2: hạn là mốc tạo yêu cầu 
     }),
     false,
   );
-  // Ăn Thứ Năm 05/11, mốc 14:00 -> hạn 13:00 Thứ Tư 04/11 (06:00Z).
+  // Ăn Thứ Năm 05/11, Đợt 1 tạo 05:00 Thứ Năm -> hạn 04:30 Thứ Năm (21:30Z hôm trước).
   assert.equal(
-    batch1AttendanceDeadline(THURSDAY, time("14:00")).toISOString(),
-    "2026-11-04T06:00:00.000Z",
+    batch1AttendanceDeadline(THURSDAY, time("05:00")).toISOString(),
+    "2026-11-04T21:30:00.000Z",
   );
-  // Ăn Thứ Hai 09/11 -> hạn 13:00 Chủ nhật 08/11.
+  // Ăn Thứ Hai 09/11 -> hạn 04:30 Thứ Hai.
   assert.equal(
     batch1AttendanceDeadline(
       new Date("2026-11-09T00:00:00.000Z"),
-      time("14:00"),
+      time("05:00"),
     ).toISOString(),
-    "2026-11-08T06:00:00.000Z",
+    "2026-11-08T21:30:00.000Z",
   );
 });
 
-void test("bữa giữa Đợt 1 và Đợt 2: GVCN khai cho ngày học kế tiếp trước hạn, không khai trong ngày, quá hạn bị chặn", async () => {
-  const { db, writes } = database("NONE", batch1Calendar);
+void test("specs/next-day-attendance: điểm danh Thứ Năm mở sau khi phân bổ xong Thứ Tư, sửa được tới 04:30 Thứ Năm", async () => {
+  // Thứ Tư mới phân bổ bữa trưa, chưa phân bổ bữa cuối (bữa chiều): chưa mở điểm danh Thứ Năm.
+  const pending = serviceAt(clock, "pending");
+  await assert.rejects(
+    pending.service.saveDraft(draftInput({ date: THURSDAY }), teacher),
+    {
+      statusCode: 422,
+      message: /mở sau khi phân bổ xong các bữa của ngày học trước đó/,
+    },
+  );
+  const waiting = await pending.service.getMySchedule(teacher);
+  assert.ok(waiting.meals.every((meal) => !meal.opened));
+
+  // Bữa cuối (bữa chiều) đã phân bổ, chưa bàn giao: mở luôn.
+  const allocated = serviceAt(clock, "allocated");
+  await allocated.service.saveDraft(draftInput({ date: THURSDAY }), teacher);
+  assert.equal(allocated.writes[0].operation, "upsert");
+
+  // Thứ Tư đã bàn giao xong: điểm danh mọi bữa (cả bữa trưa) cho Thứ Năm.
+  const served = serviceAt(clock, "served");
+  await served.service.saveDraft(draftInput({ date: THURSDAY }), teacher);
+  await served.service.saveDraft(
+    draftInput({ date: THURSDAY, mealType: "MEAL_3" }),
+    teacher,
+  );
+  assert.equal(served.writes.length > 0, true);
+  // Thứ Tư đã qua hạn 04:30 Thứ Tư.
+  await assert.rejects(served.service.saveDraft(draftInput(), teacher), {
+    statusCode: 422,
+    message: /quá hạn điểm danh ngày 04\/11\/2026 \(04:30 04\/11\/2026\)/,
+  });
+  const schedule = await served.service.getMySchedule(teacher);
+  assert.deepEqual(
+    schedule.meals.map((meal) => [
+      meal.mealType,
+      meal.nextDay,
+      meal.date,
+      meal.opened,
+      meal.deadline,
+    ]),
+    [
+      ["LUNCH", true, "2026-11-05", true, "2026-11-04T21:30:00.000Z"],
+      ["MEAL_3", true, "2026-11-05", true, "2026-11-04T21:30:00.000Z"],
+    ],
+  );
+
+  // 04:00 Thứ Năm: GVCN vẫn điều chỉnh điểm danh Thứ Năm.
+  const early = serviceAt(() => new Date("2026-11-04T21:00:00.000Z"), "served");
+  await early.service.saveDraft(draftInput({ date: THURSDAY }), teacher);
+  assert.equal(early.writes[0].operation, "upsert");
+
+  // 05:00 Thứ Năm: đã quá hạn 04:30, chuyển sang điểm danh Thứ Sáu.
+  const late = serviceAt(() => new Date("2026-11-04T22:00:00.000Z"), "served");
+  await assert.rejects(
+    late.service.saveDraft(draftInput({ date: THURSDAY }), teacher),
+    {
+      statusCode: 422,
+      message: /quá hạn điểm danh ngày 05\/11\/2026 \(04:30 05\/11\/2026\)/,
+    },
+  );
+  const next = await late.service.getMySchedule(teacher);
+  assert.equal(next.meals[0].date, "2026-11-06");
+});
+
+void test("specs/next-day-attendance: đã gửi bếp vẫn gửi lại được trước hạn, hệ thống chốt lại và chia lại nhóm suất", async () => {
+  const { db, writes } = database("FINALIZED", {
+    ...batch1Calendar,
+    today: "served",
+  });
   const service = createMealAttendanceService(
     undefined,
     () => Promise.resolve(db),
     undefined,
     clock,
   );
-  await service.saveDraft(
-    draftInput({ date: THURSDAY, mealType: "MEAL_3" }),
+  const result = await service.saveDraft(
+    draftInput({ date: THURSDAY, totalPortions: 20 }),
     teacher,
   );
-  assert.equal(writes[0].operation, "upsert");
+  assert.equal(result.status, "FINALIZED");
+  assert.deepEqual(
+    writes.map((row) => row.operation),
+    ["clearPortionGroups", "upsert", "deleteAllergies", "update"],
+  );
 
+  // Quá hạn 04:30 Thứ Năm: không gửi lại được.
+  const late = database("FINALIZED", { ...batch1Calendar, today: "served" });
   await assert.rejects(
-    service.saveDraft(draftInput({ mealType: "MEAL_3" }), teacher),
-    { statusCode: 422, message: /điểm danh từ hôm trước.*05\/11\/2026/ },
+    createMealAttendanceService(
+      undefined,
+      () => Promise.resolve(late.db),
+      undefined,
+      () => new Date("2026-11-04T22:00:00.000Z"),
+    ).saveDraft(draftInput({ date: THURSDAY }), teacher),
+    { statusCode: 422, message: /quá hạn/ },
   );
+  assert.equal(late.writes.length, 0);
 
-  // 14:00 Thứ Tư (07:00Z) đã quá hạn 13:00.
-  const late = database("NONE", batch1Calendar);
-  const lateService = createMealAttendanceService(
-    undefined,
-    () => Promise.resolve(late.db),
-    undefined,
-    () => new Date("2026-11-04T07:00:00.000Z"),
-  );
+  // Đã có đơn đồ tươi cho Thứ Năm (BQL NL tạo sớm): số điểm danh đã được dùng, không gửi lại.
+  const ordered = database("FINALIZED", {
+    ...batch1Calendar,
+    today: "served",
+    orderSent: true,
+  });
   await assert.rejects(
-    lateService.saveDraft(
-      draftInput({ date: THURSDAY, mealType: "MEAL_3" }),
-      teacher,
-    ),
-    {
-      statusCode: 422,
-      message: /quá hạn điểm danh Bữa sáng \(13:00 04\/11\/2026\)/,
-    },
+    createMealAttendanceService(
+      undefined,
+      () => Promise.resolve(ordered.db),
+      undefined,
+      clock,
+    ).saveDraft(draftInput({ date: THURSDAY }), teacher),
+    { statusCode: 409, message: /đã đặt hàng hoặc lập mẻ/ },
   );
-
-  const schedule = await service.getMySchedule(teacher);
-  const breakfast = schedule.meals.find((meal) => meal.mealType === "MEAL_3");
-  assert.equal(breakfast?.nextDay, true);
-  assert.equal(breakfast?.date, "2026-11-05");
-  assert.equal(breakfast?.deadline, "2026-11-04T06:00:00.000Z");
+  assert.equal(ordered.writes.length, 0);
 });
 
 void test("T21-5: điểm danh chỉ đòi a, b, c cho khối 1 và a, b, d cho khối 2", () => {

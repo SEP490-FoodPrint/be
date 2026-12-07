@@ -35,7 +35,7 @@ export const SCHOOL_PROCESS_LABELS: Readonly<
   SUPPLY_REQUEST_BATCH_2: "Tạo yêu cầu nhập hàng đợt 2",
   DELIVERY_RECEIPT_BATCH_2: "Nhận đơn hàng đợt 2",
   MEAL: "Bữa ăn",
-  BATCH1_MEAL_ATTENDANCE: "Điểm danh bữa sáng hôm sau",
+  BATCH1_MEAL_ATTENDANCE: "Điểm danh ngày học kế tiếp",
 };
 
 /** Quy trình có mốc theo thứ trong tuần (thuộc tuần liền trước tuần áp dụng); các quy trình khác là mốc hằng ngày. */

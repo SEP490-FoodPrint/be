@@ -249,7 +249,7 @@ export function schoolMilestones(school: ReminderSchool): ProcessMilestone[] {
       minuteOfDay: timeOfDayMinutes(window.timeOfDay),
     });
   }
-  // Bữa giữa Đợt 1 và Đợt 2: mốc = "Tạo yêu cầu nhập hàng đợt 1" của hôm trước ngày ăn − 60 phút.
+  // Trường có bữa giữa Đợt 1 và Đợt 2: hạn điểm danh = mốc "Tạo yêu cầu nhập hàng đợt 1" của ngày ăn − 30 phút.
   const windowTime = (process: SchoolProcess) =>
     school.processWindows.find((window) => window.process === process)
       ?.timeOfDay ?? null;
@@ -267,10 +267,11 @@ export function schoolMilestones(school: ReminderSchool): ProcessMilestone[] {
         continue;
       let minute =
         timeOfDayMinutes(supplyRequest) - BATCH1_ATTENDANCE_LEAD_MINUTES;
-      let offset = 1;
+      // Đợt 1 tạo đúng ngày ăn: mốc rơi vào chính ngày ăn (trước 00:30 thì lùi sang tối hôm trước).
+      let offset = 0;
       if (minute < 0) {
         minute += 24 * 60;
-        offset = 2;
+        offset = 1;
       }
       milestones.push({
         process: "BATCH1_MEAL_ATTENDANCE",
@@ -325,7 +326,7 @@ export function dueProcessReminders(
         !occurrenceDate ||
         (milestone.meal &&
           !milestone.meal.menuDates.has(occurrenceDate.getTime())) ||
-        // Điểm danh bữa sáng hôm sau: mốc có thể rơi vào Chủ nhật; đã lọc theo thực đơn của ngày ăn.
+        // Điểm danh trường có bữa sáng: đã lọc theo thực đơn của ngày ăn.
         (milestone.mealDateOffsetDays === undefined &&
           !isReminderDay(
             milestone.process,
@@ -512,17 +513,18 @@ export function buildProcessReminderEmail(
   if (reminder.attendanceMealDate) {
     const mealDay = `${getDayOfWeekName(reminder.attendanceMealDate)} ${formatDateDMY(reminder.attendanceMealDate)}`;
     const meal = reminder.schoolMealName ?? "bữa sáng";
+    // specs/next-day-attendance: trường có bữa sáng điểm danh mọi bữa của ngày ăn trước mốc tạo Đợt 1.
     const subject = truncateSubject(
-      `[FoodPrint] Nhắc điểm danh ${meal} ${mealDay}: hạn ${time} ${day}`,
+      `[FoodPrint] Nhắc điểm danh các bữa ${mealDay}: hạn ${time} ${day}`,
     );
     return {
       subject,
       letter: {
         title: subject,
-        preheader: `Điểm danh ${meal} ${mealDay} trước ${time} ${day}.`,
+        preheader: `Điểm danh các bữa ${mealDay} trước ${time} ${day}.`,
         greeting,
         intro: [
-          `Vui lòng điểm danh ${meal} ${mealDay} của lớp trước ${time} ${day}. Quá hạn, hệ thống tự lấy đủ sĩ số bán trú để đặt hàng Đợt 1.`,
+          `Vui lòng điểm danh các bữa ${mealDay} của lớp (gồm ${meal}) trước ${time} ${day}. Điểm danh mở sau khi phân bổ xong các bữa của ngày học trước đó. Quá hạn, hệ thống tự lấy đủ sĩ số bán trú cho các bữa chưa chốt để đặt hàng Đợt 1.`,
           `Đây là lời nhắc trước hạn ${lead}.`,
         ],
         fields: [
@@ -531,7 +533,7 @@ export function buildProcessReminderEmail(
             value: SCHOOL_PROCESS_LABELS[reminder.process],
           },
           { label: "Trường", value: reminder.schoolName },
-          { label: "Bữa", value: `${meal}, ${mealDay}` },
+          { label: "Ngày ăn", value: mealDay },
           { label: "Hạn điểm danh", value: `${time}, ${day}` },
         ],
         outro: [AUTO_NOTE],

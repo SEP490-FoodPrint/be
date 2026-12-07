@@ -32,7 +32,13 @@ export interface MealDayClass {
   }[];
 }
 
-const SERVED = new Set(["DISTRIBUTED", "FINALIZED"]);
+const SERVED: ReadonlySet<string> = new Set(["DISTRIBUTED", "FINALIZED"]);
+/** Suất đã phân bổ (kể cả đã bàn giao): mở điểm danh ngày học sau (specs/next-day-attendance). */
+export const MEAL_ALLOCATED_STATUSES: ReadonlySet<string> = new Set([
+  "ALLOCATED",
+  "DISTRIBUTED",
+  "FINALIZED",
+]);
 
 /**
  * Ngày đã "bàn giao mọi bữa": mỗi lớp có suất đã chốt điểm danh cho từng bữa mà khối của lớp
@@ -41,6 +47,7 @@ const SERVED = new Set(["DISTRIBUTED", "FINALIZED"]);
 export function isMealDayDone(
   menus: readonly MealDayMenu[],
   classes: readonly MealDayClass[],
+  done: ReadonlySet<string> = SERVED,
 ): boolean {
   for (const row of classes) {
     const required = new Set<string>();
@@ -55,7 +62,7 @@ export function isMealDayDone(
       if (!portion || portion.status !== "FINALIZED") return false;
       if (
         portion.totalPortions > 0 &&
-        !SERVED.has(portion.allocationStatus ?? "")
+        !done.has(portion.allocationStatus ?? "")
       )
         return false;
     }
@@ -141,6 +148,7 @@ export async function readMealDayDone(
   tx: Tx,
   schoolId: string,
   day: Date,
+  done: ReadonlySet<string> = SERVED,
 ): Promise<boolean> {
   const academicYear = currentAcademicYear(day);
   const [menuDays, classes] = await Promise.all([
@@ -198,6 +206,7 @@ export async function readMealDayDone(
           allocationStatus: portion.MealAllocation?.status ?? null,
         })),
       })),
+      done,
     )
   );
 }

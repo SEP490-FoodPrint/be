@@ -1,11 +1,12 @@
 // Bữa giữa Đợt 1 và Đợt 2 ("bữa sáng", specs/batch1-meal-attendance). File thuần: không truy cập DB.
 //
 // Bữa đang hoạt động có giờ bắt đầu phát sau mốc "Nhận đơn hàng đợt 1" và trước mốc "Nhận đơn hàng đợt 2"
-// của trường chỉ nấu được bằng hàng Đợt 1: Đợt 1 đặt đủ suất cho bữa này, GVCN điểm danh từ hôm trước
-// và điểm danh đóng 60 phút trước mốc "Tạo yêu cầu nhập hàng đợt 1" của ngày liền trước ngày ăn.
+// của trường chỉ nấu được bằng hàng Đợt 1: Đợt 1 đặt đủ suất cho bữa này. Đợt 1 của ngày D tạo vào chính
+// ngày D theo mốc BGH. Trường có bữa này thì GVCN điểm danh cả ngày D: mở khi ngày học trước D phân bổ xong,
+// đóng 30 phút trước mốc "Tạo yêu cầu nhập hàng đợt 1" của ngày D (specs/next-day-attendance).
 
-/** Điểm danh bữa sáng hôm sau đóng trước mốc "Tạo yêu cầu nhập hàng đợt 1" bao nhiêu phút. */
-export const BATCH1_ATTENDANCE_LEAD_MINUTES = 60;
+/** Điểm danh ngày học kế tiếp đóng trước mốc "Tạo yêu cầu nhập hàng đợt 1" bao nhiêu phút. */
+export const BATCH1_ATTENDANCE_LEAD_MINUTES = 30;
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 const VIETNAM_OFFSET_MINUTES = 7 * 60;
@@ -37,8 +38,8 @@ export function isBatch1Meal(
 }
 
 /**
- * Hạn điểm danh bữa sáng của ngày ăn `mealDate` (00:00 UTC = ngày Việt Nam): mốc "Tạo yêu cầu nhập hàng đợt 1"
- * của ngày liền trước trừ 60 phút. Ăn Thứ Hai thì hạn là Chủ nhật, nên Thứ Sáu điểm danh được qua cuối tuần.
+ * Hạn điểm danh của ngày ăn `mealDate` (00:00 UTC = ngày Việt Nam): mốc "Tạo yêu cầu nhập hàng đợt 1"
+ * của chính ngày ăn trừ 30 phút (Đợt 1 tạo đúng ngày giao).
  */
 export function batch1AttendanceDeadline(
   mealDate: Date,
@@ -48,7 +49,7 @@ export function batch1AttendanceDeadline(
     minuteOfTime(supplyRequestBatch1) -
     BATCH1_ATTENDANCE_LEAD_MINUTES -
     VIETNAM_OFFSET_MINUTES;
-  return new Date(mealDate.getTime() - DAY_MS + minutes * 60 * 1000);
+  return new Date(mealDate.getTime() + minutes * 60 * 1000);
 }
 
 /** Ngày Việt Nam (00:00 UTC) của thời điểm `at`. */
