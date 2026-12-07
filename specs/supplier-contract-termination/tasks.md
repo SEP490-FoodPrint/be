@@ -14,4 +14,4 @@
 - [x] T013 Cảnh báo và tắt cảnh báo; quyền sửa bảng ghép của nhân viên dinh dưỡng — FR-019, FR-020
 - [x] T014 Test bổ sung — SC-001
 - [x] T015 Ghép muộn khôi phục món, dị ứng; email nhân viên dinh dưỡng — FR-021, FR-022
-- [ ] T009 FE: NCC gửi/rút/xác nhận; trường xem yêu cầu, đề xuất NCC, bảng ghép
+- [x] T009 FE (repo `fe`): màn "Chấm dứt hợp đồng" cho trường và NCC (gửi, rút, "Đã nhận thông báo"); trường xem đơn còn mở, nhà cung cấp có thể thay thế, chọn nguyên liệu thay thế; cảnh báo có nút X cho BGH và nhân viên dinh dưỡng

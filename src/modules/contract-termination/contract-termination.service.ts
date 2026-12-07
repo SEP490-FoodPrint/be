@@ -619,7 +619,7 @@ export function createContractTerminationService(
         !current.relationshipId ||
         !current.endsOn
       )
-        throw new HttpError(409, "Chỉ chấm dứt được hợp đồng đang hiệu lực.");
+        throw new HttpError(409, "Chỉ chấm dứt được hợp đồng đang dùng.");
       if (current.endsOn < vietnamDate(now))
         throw new HttpError(409, "Hợp đồng đã hết hạn.");
       if (await repo.pendingOf(tx, current.id))
@@ -660,7 +660,7 @@ export function createContractTerminationService(
         actorId: actor.id,
         actorName: actor.fullName,
         action: "CONTRACT_TERMINATION_REQUESTED",
-        reason: `${SIDE_LABEL[party.side]} ${urgent ? "chấm dứt khẩn" : "yêu cầu chấm dứt"}, hiệu lực tới hết ${formatDay(effectiveOn)}. Lý do: ${input.reason}`,
+        reason: `${SIDE_LABEL[party.side]} ${urgent ? "chấm dứt khẩn" : "đề nghị chấm dứt"}, hợp đồng dùng đến hết ngày ${formatDay(effectiveOn)}. Lý do: ${input.reason}`,
       });
       return created.id;
     });
@@ -717,7 +717,7 @@ export function createContractTerminationService(
           actorId: actor.id,
           actorName: actor.fullName,
           action: "CONTRACT_TERMINATION_WITHDRAWN",
-          reason: `${SIDE_LABEL[party.side]} rút yêu cầu chấm dứt; hợp đồng hiệu lực lại tới ${formatDay(current.previousEndsOn)}.`,
+          reason: `${SIDE_LABEL[party.side]} rút yêu cầu chấm dứt; hợp đồng dùng lại đến hết ngày ${formatDay(current.previousEndsOn)}.`,
         });
     });
     await notify(async () => {
@@ -732,7 +732,7 @@ export function createContractTerminationService(
           subject:
             `[FoodPrint] Đã rút yêu cầu chấm dứt hợp đồng ${current.contract.number ?? ""}`.trim(),
           intro: [
-            `${SIDE_LABEL[current.initiatedBy as TerminationSide]} đã rút yêu cầu chấm dứt. Hợp đồng tiếp tục hiệu lực tới ngày ${formatDay(current.previousEndsOn)}.`,
+            `${SIDE_LABEL[current.initiatedBy as TerminationSide]} đã rút yêu cầu chấm dứt. Hợp đồng vẫn dùng bình thường đến hết ngày ${formatDay(current.previousEndsOn)}.`,
           ],
           fields: baseFields(current).slice(0, 3),
         },
@@ -941,6 +941,7 @@ export function createContractTerminationService(
       id: row.id,
       status: row.status as TerminationStatus,
       initiatedBy: row.initiatedBy as TerminationSide,
+      urgent: row.urgent,
       reason: row.reason,
       requestedAt: row.requestedAt.toISOString(),
       effectiveOn: formatIso(row.effectiveOn),
@@ -1109,7 +1110,7 @@ export function createContractTerminationService(
           actorId: current.requestedByUserId,
           actorName: "Hệ thống",
           action: "CONTRACT_CLOSED",
-          reason: `Hết hiệu lực theo yêu cầu chấm dứt (${formatDay(lastDay)}).`,
+          reason: `Hợp đồng kết thúc sau ngày ${formatDay(lastDay)} theo yêu cầu chấm dứt.`,
         });
         if (!(await repo.otherActiveContracts(tx, current))) {
           const relationship = await tx.schoolSupplierRelationship.findUnique({
@@ -1131,7 +1132,7 @@ export function createContractTerminationService(
               actorId: current.requestedByUserId,
               actorName: "Hệ thống",
               action: "UNLINKED",
-              reason: "Không còn hợp đồng hiệu lực sau khi chấm dứt.",
+              reason: "Không còn hợp đồng nào đang dùng sau khi chấm dứt.",
             });
           }
         }
