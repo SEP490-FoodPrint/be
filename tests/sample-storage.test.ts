@@ -660,8 +660,18 @@ function retainedSampleFixture(
     $transaction: <T>(operation: (client: typeof tx) => Promise<T>) =>
       operation(tx),
   };
-  const service = createRetainedSampleService(undefined, () =>
-    Promise.resolve(db as never),
+  // The proof service is injected, not the real one: `prepareSampleStored`
+  // decides what to do from `process.env.BLOCKCHAIN_ENABLED`, so leaving it out
+  // makes this unit test pass or fail by whichever `.env` the developer has.
+  // It reads `db.blockchainProof`, which this fake has no reason to carry.
+  const service = createRetainedSampleService(
+    undefined,
+    () => Promise.resolve(db as never),
+    {
+      prepareSampleStored: () => Promise.resolve(null),
+      prepareSampleDisposed: () => Promise.resolve(null),
+      scheduleAnchor: () => undefined,
+    },
   );
   return {
     create: async (quantity?: string, unit?: string) =>
