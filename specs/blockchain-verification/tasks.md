@@ -116,7 +116,13 @@ Tách khỏi `verifyRow` thành đường không ghi, không ném lỗi. `verify
 
 ### T22 — `verification` trong DTO của `lookup` — xong
 
-Ba `checks` cũ giữ nguyên. Chúng chỉ so các bản sao bên trong hệ thống, nên không kiểm nào trong đó phát hiện được dữ liệu bị sửa sau khi neo.
+Ba `checks` cũ giữ nguyên.
+
+**Sửa lại mô tả trong đợt này** (câu cũ: "chúng chỉ so các bản sao bên trong hệ thống"): câu đó sai. Hai trong ba phép **có** đọc blockchain — phép `chain` so hash đã lưu với hash trong hợp đồng, phép `transaction` so sự kiện của giao dịch với hash đã lưu — nên một bản sao hash bị sửa thì chúng báo `FAIL`.
+
+Điều không phép nào trong ba làm được là **băm lại dữ liệu nghiệp vụ đang sống**. Cả ba chỉ đối chiếu những thứ đã niêm phong với nhau: snapshot, hash đã lưu, giao dịch. Nên nếu ai sửa bảng nghiệp vụ (phiếu giao, mẻ nấu) mà không chạm snapshot thì cả ba vẫn `PASS` — đó là khoảng trống mà `verification` lấp, vì `rebuild` đọc dữ liệu hiện tại.
+
+Kết luận cũ ("không kiểm nào phát hiện được dữ liệu bị sửa sau khi neo") đúng; lý do tôi viết kèm thì sai, và nó đã lan sang mô tả PR và một câu trên giao diện.
 
 ### T23 — Test — xong
 
