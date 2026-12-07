@@ -997,38 +997,7 @@ export async function activateContract(
   return contractDto(await findContract(principal, id));
 }
 
-export async function closeContract(
-  principal: AuthPrincipal,
-  id: string,
-  reason: string,
-) {
-  const owner = await findContract(principal, id);
-  await write(principal, owner.supplierId, async (tx, actor, schoolId) => {
-    const current = await tx.supplierContract.findFirst({
-      where: { id, schoolId, status: "ACTIVE" },
-    });
-    if (!current?.relationshipId)
-      throw new HttpError(409, "Chỉ đóng hợp đồng đã kích hoạt.");
-    await tx.supplierContract.update({
-      where: { id },
-      data: {
-        status: "CLOSED",
-        closedAt: new Date(),
-        closeReason: reason,
-        revision: { increment: 1 },
-      },
-    });
-    await event(
-      tx,
-      actor,
-      current.relationshipId,
-      "CONTRACT_CLOSED",
-      reason,
-      id,
-    );
-  });
-  return contractDto(await findContract(principal, id));
-}
+// Trường kết thúc hợp đồng: gửi yêu cầu chấm dứt (contract-termination), không đóng ngay.
 
 export async function changeRelationship(
   principal: AuthPrincipal,
