@@ -3039,10 +3039,24 @@ void test("trace verify re-hashes live business data for every confirmed proof i
     verifier,
   );
   assert.match(result.root.label, /Mẫu lưu Gà kho · B-1/);
-  assert.deepEqual(result.verification, { verifiedCount: 2, truncated: false });
+  assert.equal(result.verification?.verifiedCount, 2);
+  assert.equal(result.verification?.truncated, false);
   assert.ok(
     result.proofs.every((proof) => proof.verificationStatus === "VERIFIED"),
   );
+  // specs/reverse-trace-chain-verification: một kết luận cho cả phạm vi, vì câu hỏi
+  // của một lượt điều tra là "trong phạm vi này có gì bị sửa không".
+  const scope = result.verification?.scope;
+  assert.equal(scope?.dataIntegrity.match, 2);
+  assert.equal(scope?.dataIntegrity.mismatch, 0);
+  assert.equal(scope?.coverage.anchored, 2);
+  // Mẻ nấu trỏ về biên bản kiểm nhận; liên kết đó được kiểm lại với chain nên
+  // không còn ở trạng thái chưa chứng minh.
+  assert.equal(scope?.linkIntegrity.broken, 0);
+  assert.equal(scope?.chainResult, "PARTIALLY_VERIFIED");
+  // `NOT_LINKED` ở đây là thật: fixture không có bằng chứng khai báo giao hàng,
+  // nên `declarationHash` là null. Chuỗi chưa chứng minh được hết, không phải lỗi.
+  assert.equal(scope?.linkIntegrity.notLinked, 1);
   // Kết quả kiểm được lưu lại như POST /verify, không chỉ trả về.
   assert.equal(h.saved.length, 2);
 

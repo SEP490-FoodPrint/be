@@ -1907,10 +1907,30 @@ export function createBlockchainProofService(
         schoolDays: [...schoolDays.values()],
       });
 
+      const lotDeliveries = new Map(
+        lots.map((lot) => [lot.id, lot.deliveryId]),
+      );
+      // The business batch→lot relation the traversal already read, so the
+      // relation-set comparison works here too and not only on the chain view.
+      const traceBatchLots = new Map<string, Set<string>>();
+      for (const link of batchLinks) {
+        const used =
+          traceBatchLots.get(link.cookingBatchId) ?? new Set<string>();
+        used.add(link.ingredientLotId);
+        traceBatchLots.set(link.cookingBatchId, used);
+      }
+      const batchIdSet = new Set(batchIds);
+      const links = linkChecks(proofRows, lotDeliveries, batchIdSet, {
+        batchLots: traceBatchLots,
+        batchIds: batchIdSet,
+      });
+
       // verify=true: every CONFIRMED proof is re-hashed from live business data
-      // and compared with the chain, up to a per-request cap.
+      // and compared with the chain, up to a per-request cap. Its links are
+      // re-checked against the chain in the same pass.
       let verification: BlockchainProofTraceResponseDTO["verification"] = null;
       const verifiedById = new Map<string, BlockchainProofVersionResponseDTO>();
+      const checkedLinks = new Map<string, ProofLinkCheckDTO[]>();
       if (query.verify) {
         requireEnabled();
         const confirmed = proofRows.filter(
@@ -1923,6 +1943,10 @@ export function createBlockchainProofService(
         for (const row of confirmed.slice(0, VERIFY_CAP)) {
           try {
             verifiedById.set(row.id, await verifyRow(db, row, true, cache));
+            checkedLinks.set(
+              row.id,
+              await verifyLinks(links.get(row.id) ?? [], cache),
+            );
           } catch {
             // Kept with its stored verification fields; verifyRow's own
             // FAILED outcome already covers RPC errors.
@@ -1931,13 +1955,9 @@ export function createBlockchainProofService(
         verification = {
           verifiedCount: verifiedById.size,
           truncated: confirmed.length > VERIFY_CAP,
+          scope: null,
         };
       }
-
-      const lotDeliveries = new Map(
-        lots.map((lot) => [lot.id, lot.deliveryId]),
-      );
-      const links = linkChecks(proofRows, lotDeliveries, new Set(batchIds));
       const rows: TraceRows = {
         deliveries,
         lots,
@@ -1948,6 +1968,10 @@ export function createBlockchainProofService(
         seasonings,
         truncated,
       };
+      const proofs = proofRows.map((row) => ({
+        ...(verifiedById.get(row.id) ?? toDTO(row)),
+        links: checkedLinks.get(row.id) ?? links.get(row.id) ?? [],
+      }));
       return {
         root: {
           nodeType: params.nodeType,
@@ -1955,13 +1979,29 @@ export function createBlockchainProofService(
           label: traceRootLabel(params.nodeType, params.id, rows),
         },
         ...assembleTraceTree(rows),
-        proofs: proofRows.map((row) => ({
-          ...(verifiedById.get(row.id) ?? toDTO(row)),
-          links: links.get(row.id) ?? [],
-        })),
+        proofs,
         impact: traceImpactOf(rows),
         truncated,
-        verification,
+        verification:
+          verification === null
+            ? null
+            : {
+                ...verification,
+                // One verdict for the whole traversal, not just per proof: an
+                // investigation needs to know whether anything in the scope was
+                // tampered with, and the per-proof list does not answer that.
+                scope: summariseChain(
+                  proofs.map((proof) => ({
+                    kind: proof.kind,
+                    recordId: proof.recordId,
+                    eventType: proof.eventType,
+                    version: proof.version,
+                    transactionStatus: proof.transactionStatus,
+                    verification: proof.verification,
+                    links: proof.links,
+                  })),
+                ),
+              },
       };
     },
     /** Grade meals of a day to pick from; a school only sees its own. */
