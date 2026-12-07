@@ -23,6 +23,8 @@ import {
   createBlockchainProofService,
   linkChecks,
   explorerUrl,
+  publicProofDetail,
+  publicView,
   proofRecordId,
   retryDelayMs,
   safeError,
@@ -3039,10 +3041,24 @@ void test("trace verify re-hashes live business data for every confirmed proof i
     verifier,
   );
   assert.match(result.root.label, /Mẫu lưu Gà kho · B-1/);
-  assert.deepEqual(result.verification, { verifiedCount: 2, truncated: false });
+  assert.equal(result.verification?.verifiedCount, 2);
+  assert.equal(result.verification?.truncated, false);
   assert.ok(
     result.proofs.every((proof) => proof.verificationStatus === "VERIFIED"),
   );
+  // specs/reverse-trace-chain-verification: một kết luận cho cả phạm vi, vì câu hỏi
+  // của một lượt điều tra là "trong phạm vi này có gì bị sửa không".
+  const scope = result.verification?.scope;
+  assert.equal(scope?.dataIntegrity.match, 2);
+  assert.equal(scope?.dataIntegrity.mismatch, 0);
+  assert.equal(scope?.coverage.anchored, 2);
+  // Mẻ nấu trỏ về biên bản kiểm nhận; liên kết đó được kiểm lại với chain nên
+  // không còn ở trạng thái chưa chứng minh.
+  assert.equal(scope?.linkIntegrity.broken, 0);
+  assert.equal(scope?.chainResult, "PARTIALLY_VERIFIED");
+  // `NOT_LINKED` ở đây là thật: fixture không có bằng chứng khai báo giao hàng,
+  // nên `declarationHash` là null. Chuỗi chưa chứng minh được hết, không phải lỗi.
+  assert.equal(scope?.linkIntegrity.notLinked, 1);
   // Kết quả kiểm được lưu lại như POST /verify, không chỉ trả về.
   assert.equal(h.saved.length, 2);
 
@@ -3064,4 +3080,78 @@ void test("trace verify re-hashes live business data for every confirmed proof i
   );
   assert.equal(view.downstream.batches[0].samples.length, 1);
   assert.deepEqual(view.proofs, []);
+});
+
+// specs/public-proof-projection: `/api/meal-traceability/grade` has no
+// `authenticate`, so whatever the proof chain carries there is public.
+void test("a chain without a login carries no internal record or proof id", async () => {
+  const h = proofHarness();
+  const declaration = (await h.service.prepareDeliveryDeclared(tx, A, C))!;
+  const inspection = (await h.service.prepareDeliveryInspected(tx, A, B))!;
+  await h.service.anchorVersion(declaration);
+  await h.service.anchorVersion(inspection);
+  const scoped = { ...verifier, schoolId: C };
+  const staff = await h.service.chain(
+    { mealAllocationId: A },
+    { verify: true },
+    scoped,
+  );
+
+  // The staff chain names the records a reference points at: that is what the
+  // page is for, and these ids are the ones staff endpoints are keyed by.
+  const staffLinks = staff.nodes.flatMap((node) => node.links);
+  assert.ok(staffLinks.some((link) => link.sourceRecordId !== null));
+  assert.ok(staffLinks.some((link) => link.sourceProofId !== null));
+
+  const open = publicProofDetail(staff);
+  for (const link of open.nodes.flatMap((node) => node.links)) {
+    assert.equal(link.sourceRecordId, null);
+    assert.equal(link.sourceProofId, null);
+    // What the reference points at is still readable without an id.
+    assert.ok(typeof link.field === "string");
+  }
+  for (const node of open.nodes) {
+    assert.equal(node.lastError, null);
+    // Column names of what changed are staff detail; the verdict is not.
+    if (node.verification)
+      assert.deepEqual(node.verification.changedFields, []);
+  }
+  for (const correction of open.verification.corrections) {
+    assert.equal(correction.recordId, null);
+  }
+  // The verdict itself must survive the projection, or the public page would
+  // have nothing to show.
+  assert.equal(open.verification.chainResult, staff.verification.chainResult);
+  assert.equal(open.nodes.length, staff.nodes.length);
+});
+
+void test("slip and batch codes are a separate question from internal ids", async () => {
+  const h = proofHarness();
+  await h.service.prepareDeliveryDeclared(tx, A, C);
+  const staff = await h.service.chain(
+    { mealAllocationId: A },
+    { verify: false },
+    { ...verifier, schoolId: C },
+  );
+
+  // The grade and class pages are allowed slip and batch codes; the fully
+  // public page is not. Both are denied internal ids.
+  const keptCodes = publicProofDetail(staff);
+  assert.deepEqual(
+    keptCodes.steps.deliveries.map((d) => d.deliveryNo),
+    staff.steps.deliveries.map((d) => d.deliveryNo),
+  );
+
+  const stripped = publicView(staff);
+  for (const delivery of stripped.steps.deliveries) {
+    assert.equal(delivery.deliveryNo, null);
+    assert.equal(delivery.vehiclePlate, null);
+  }
+  for (const batch of stripped.steps.cookingBatches) {
+    assert.equal(batch.batchCode, null);
+  }
+  // `publicView` still does everything `publicProofDetail` does.
+  for (const link of stripped.nodes.flatMap((node) => node.links)) {
+    assert.equal(link.sourceRecordId, null);
+  }
 });

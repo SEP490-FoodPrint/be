@@ -4,6 +4,7 @@ import { objectBody, uuid } from "../../utils/auth-validation";
 import { HttpError } from "../../utils/http-error";
 import { sendSuccess } from "../../utils/response";
 import * as service from "./supplier-onboarding.service";
+import { contractTerminationService } from "../contract-termination/contract-termination.service";
 import {
   activationPayload,
   contractPayload,
@@ -123,15 +124,16 @@ export const onboardingController = {
       ),
     );
   }),
+  // specs/supplier-contract-termination: trường kết thúc hợp đồng = gửi yêu cầu chấm dứt (hiệu lực hết Chủ nhật
+  // tuần kế tiếp), cùng luồng với NCC; trả hồ sơ hợp đồng như trước.
   close: asyncHandler(async (req, res) => {
-    sendSuccess(
-      res,
-      await service.closeContract(
-        requirePrincipal(req),
-        uuid(req.params.id),
-        reasonPayload(req.body as unknown),
-      ),
-    );
+    const principal = requirePrincipal(req);
+    const id = uuid(req.params.id);
+    await contractTerminationService.request(principal, {
+      contractId: id,
+      reason: reasonPayload(req.body as unknown),
+    });
+    sendSuccess(res, await service.getContract(principal, id));
   }),
   transition: asyncHandler(async (req, res) => {
     sendSuccess(

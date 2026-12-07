@@ -311,6 +311,12 @@ export interface BlockchainProofTraceResponseDTO extends TraceResultTreeDTO {
     verifiedCount: number;
     /** True when more confirmed proofs existed than the per-request cap. */
     truncated: boolean;
+    /**
+     * One verdict for the whole traversal. An investigation asks "was anything in
+     * this scope tampered with", and a per-proof list does not answer that; null
+     * when the pass did not verify.
+     */
+    scope: ChainSummary | null;
   } | null;
 }
 

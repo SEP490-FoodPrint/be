@@ -419,3 +419,118 @@ void describe("progressive meal traceability before allocation", () => {
     assert.equal(result.blockchainProof?.nodes.length, 1);
   });
 });
+
+// specs/grade-batch-lots: trang truy xuất cho thấy "mẻ này có mẫu lưu" ở một
+// nhánh và "nhà cung cấp này đã giao những lô này" ở nhánh khác, nhưng không
+// chỗ nào nối hai việc. Người đọc thấy một mẻ nấu mà không truy được nó dùng lô
+// nào của ai.
+void it("mẻ nấu nói ra các lô đã dùng, kèm phiếu giao và nhà cung cấp", async (context) => {
+  const at = new Date("2026-11-18T03:00:00.000Z");
+  const lotOf = (id: string, code: string, ingredient: string) => ({
+    dishId: "dish-1",
+    quantityUsed: 1,
+    unit: "kg",
+    IngredientLot: {
+      id,
+      lotCode: code,
+      DeliveryItem: {
+        Ingredient: { name: ingredient },
+        Delivery: {
+          id: "delivery-1",
+          deliveryNo: "FP-DE-12345",
+          status: "RECEIVED",
+          receivedAt: at,
+          Supplier: {
+            id: "supplier-1",
+            name: "Rau Sạch",
+            supplierCertifications: [],
+          },
+          SupplyRequest: { orderType: "DIRECT_USE", batchNo: 1 },
+          inspectionRoles: [],
+          School: { deliveryInspectionRoles: [] },
+          deliveryApprovals: [],
+        },
+      },
+    },
+  });
+  const record = {
+    id: "allocation-1",
+    portions: 10,
+    status: "DISTRIBUTED",
+    allocatedAt: at,
+    distributedAt: at,
+    DailyMealPortion: {
+      mealDate: new Date("2026-11-18T00:00:00.000Z"),
+      schoolMeal: { code: "LUNCH", name: "Bữa trưa" },
+      Class: {
+        grade: { name: "Grade 1" },
+        School: { id: "school-1", name: "School 1", code: "FP-SCHOOL-01" },
+      },
+    },
+    mealAllocationBatches: [
+      {
+        dishId: "dish-1",
+        CookingBatch: {
+          id: "batch-1",
+          batchCode: "FP-CB-00021",
+          status: "COMPLETED",
+          dishes: [
+            {
+              dishId: "dish-1",
+              Dish: { id: "dish-1", name: "Canh cải", schoolCategory: null },
+              retainedFoodSamples: [],
+            },
+          ],
+          cookingBatchLots: [
+            lotOf("lot-2", "LOT-B", "Cải ngọt"),
+            lotOf("lot-1", "LOT-A", "Thịt lợn"),
+            // Cùng một lô ghi hai dòng (hai lần thêm nguyên liệu) chỉ hiện một lần.
+            lotOf("lot-1", "LOT-A", "Thịt lợn"),
+            // Lô của món khác không được lẫn vào mẻ của món này.
+            { ...lotOf("lot-9", "LOT-Z", "Gạo"), dishId: "dish-9" },
+          ],
+        },
+      },
+    ],
+  } as unknown as MealAllocationTraceRecord;
+
+  context.mock.method(
+    mealTraceabilityRepository,
+    "findGradeAllocationRecords",
+    () => Promise.resolve([record]),
+  );
+  context.mock.method(blockchainProofService, "publicGradeMealChain", () =>
+    Promise.reject(
+      new Error("Blockchain unavailable in this database-free test"),
+    ),
+  );
+
+  const result = await mealTraceabilityService.getGradeMealTraceability({
+    gradeId: "123e4567-e89b-12d3-a456-426614174000",
+    date: "2026-11-18",
+    mealType: "LUNCH",
+  });
+  assert.ok(result);
+  const batch = result.dishes[0].batches[0];
+  assert.deepEqual(
+    batch.lots.map((lot) => [
+      lot.lotCode,
+      lot.ingredientName,
+      lot.deliveryNo,
+      lot.supplierName,
+    ]),
+    [
+      ["LOT-A", "Thịt lợn", "FP-DE-12345", "Rau Sạch"],
+      ["LOT-B", "Cải ngọt", "FP-DE-12345", "Rau Sạch"],
+    ],
+  );
+  // Không mang khối lượng: trang này để truy nguồn gốc, định lượng từng lô cho
+  // từng mẻ là số liệu vận hành (BC-05 Q4).
+  assert.deepEqual(Object.keys(batch.lots[0]).sort(), [
+    "deliveryNo",
+    "ingredientLotId",
+    "ingredientName",
+    "lotCode",
+    "supplierName",
+  ]);
+});

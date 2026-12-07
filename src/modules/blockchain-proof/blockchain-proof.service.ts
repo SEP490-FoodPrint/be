@@ -1907,10 +1907,30 @@ export function createBlockchainProofService(
         schoolDays: [...schoolDays.values()],
       });
 
+      const lotDeliveries = new Map(
+        lots.map((lot) => [lot.id, lot.deliveryId]),
+      );
+      // The business batch→lot relation the traversal already read, so the
+      // relation-set comparison works here too and not only on the chain view.
+      const traceBatchLots = new Map<string, Set<string>>();
+      for (const link of batchLinks) {
+        const used =
+          traceBatchLots.get(link.cookingBatchId) ?? new Set<string>();
+        used.add(link.ingredientLotId);
+        traceBatchLots.set(link.cookingBatchId, used);
+      }
+      const batchIdSet = new Set(batchIds);
+      const links = linkChecks(proofRows, lotDeliveries, batchIdSet, {
+        batchLots: traceBatchLots,
+        batchIds: batchIdSet,
+      });
+
       // verify=true: every CONFIRMED proof is re-hashed from live business data
-      // and compared with the chain, up to a per-request cap.
+      // and compared with the chain, up to a per-request cap. Its links are
+      // re-checked against the chain in the same pass.
       let verification: BlockchainProofTraceResponseDTO["verification"] = null;
       const verifiedById = new Map<string, BlockchainProofVersionResponseDTO>();
+      const checkedLinks = new Map<string, ProofLinkCheckDTO[]>();
       if (query.verify) {
         requireEnabled();
         const confirmed = proofRows.filter(
@@ -1923,6 +1943,10 @@ export function createBlockchainProofService(
         for (const row of confirmed.slice(0, VERIFY_CAP)) {
           try {
             verifiedById.set(row.id, await verifyRow(db, row, true, cache));
+            checkedLinks.set(
+              row.id,
+              await verifyLinks(links.get(row.id) ?? [], cache),
+            );
           } catch {
             // Kept with its stored verification fields; verifyRow's own
             // FAILED outcome already covers RPC errors.
@@ -1931,13 +1955,9 @@ export function createBlockchainProofService(
         verification = {
           verifiedCount: verifiedById.size,
           truncated: confirmed.length > VERIFY_CAP,
+          scope: null,
         };
       }
-
-      const lotDeliveries = new Map(
-        lots.map((lot) => [lot.id, lot.deliveryId]),
-      );
-      const links = linkChecks(proofRows, lotDeliveries, new Set(batchIds));
       const rows: TraceRows = {
         deliveries,
         lots,
@@ -1948,6 +1968,10 @@ export function createBlockchainProofService(
         seasonings,
         truncated,
       };
+      const proofs = proofRows.map((row) => ({
+        ...(verifiedById.get(row.id) ?? toDTO(row)),
+        links: checkedLinks.get(row.id) ?? links.get(row.id) ?? [],
+      }));
       return {
         root: {
           nodeType: params.nodeType,
@@ -1955,13 +1979,29 @@ export function createBlockchainProofService(
           label: traceRootLabel(params.nodeType, params.id, rows),
         },
         ...assembleTraceTree(rows),
-        proofs: proofRows.map((row) => ({
-          ...(verifiedById.get(row.id) ?? toDTO(row)),
-          links: links.get(row.id) ?? [],
-        })),
+        proofs,
         impact: traceImpactOf(rows),
         truncated,
-        verification,
+        verification:
+          verification === null
+            ? null
+            : {
+                ...verification,
+                // One verdict for the whole traversal, not just per proof: an
+                // investigation needs to know whether anything in the scope was
+                // tampered with, and the per-proof list does not answer that.
+                scope: summariseChain(
+                  proofs.map((proof) => ({
+                    kind: proof.kind,
+                    recordId: proof.recordId,
+                    eventType: proof.eventType,
+                    version: proof.version,
+                    transactionStatus: proof.transactionStatus,
+                    verification: proof.verification,
+                    links: proof.links,
+                  })),
+                ),
+              },
       };
     },
     /** Grade meals of a day to pick from; a school only sees its own. */
@@ -2058,10 +2098,7 @@ export function createBlockchainProofService(
         persist: false,
       });
       return options.showOperational
-        ? {
-            ...chain,
-            nodes: chain.nodes.map((node) => ({ ...node, lastError: null })),
-          }
+        ? publicProofDetail(chain)
         : publicView(chain);
     },
     /**
@@ -2159,10 +2196,9 @@ export function createBlockchainProofService(
         verify,
         persist: false,
       });
-      return {
-        ...chain,
-        nodes: chain.nodes.map((node) => ({ ...node, lastError: null })),
-      };
+      // The grade page has no login: it keeps slip and batch codes but never
+      // internal record ids (`publicProofDetail`).
+      return publicProofDetail(chain);
     },
     async chain(
       params: BlockchainProofChainParamsDTO,
@@ -2887,26 +2923,19 @@ export type BlockchainProofService = ReturnType<
 >;
 
 /**
- * What the public page may show of a meal's journey: vehicle plates, slip and
- * batch codes and send errors are operational details for staff only.
+ * What any page without a login may show of the proof chain itself: send errors,
+ * internal record and proof ids, and the names of changed columns are for staff.
+ *
+ * Separate from `publicView` on purpose. Slip codes, batch codes and vehicle
+ * plates are a different question — the grade and class pages are allowed to
+ * show those — but no page without a login may show internal identifiers,
+ * whatever operational detail it carries.
  */
-export function publicView(
+export function publicProofDetail(
   chain: BlockchainProofChainResponseDTO,
 ): BlockchainProofChainResponseDTO {
   return {
     ...chain,
-    steps: {
-      ...chain.steps,
-      deliveries: chain.steps.deliveries.map((delivery) => ({
-        ...delivery,
-        deliveryNo: null,
-        vehiclePlate: null,
-      })),
-      cookingBatches: chain.steps.cookingBatches.map((batch) => ({
-        ...batch,
-        batchCode: null,
-      })),
-    },
     verification: {
       ...chain.verification,
       // `corrections` names internal records; the public page gets the count only.
@@ -2918,9 +2947,43 @@ export function publicView(
     nodes: chain.nodes.map((node) => ({
       ...node,
       lastError: null,
+      // A reference tells the reader which step it points at through `sourceKind`
+      // and `field`; the record and proof ids add nothing they can use and are
+      // the ids staff endpoints are keyed by.
+      links: node.links.map((link) => ({
+        ...link,
+        sourceRecordId: null,
+        sourceProofId: null,
+      })),
       ...(node.verification
         ? { verification: publicVerification(node.verification) }
         : {}),
     })),
+  };
+}
+
+/**
+ * What the fully public page may show of a meal's journey: on top of
+ * `publicProofDetail`, vehicle plates and slip and batch codes are operational
+ * details for staff only.
+ */
+export function publicView(
+  chain: BlockchainProofChainResponseDTO,
+): BlockchainProofChainResponseDTO {
+  const base = publicProofDetail(chain);
+  return {
+    ...base,
+    steps: {
+      ...base.steps,
+      deliveries: base.steps.deliveries.map((delivery) => ({
+        ...delivery,
+        deliveryNo: null,
+        vehiclePlate: null,
+      })),
+      cookingBatches: base.steps.cookingBatches.map((batch) => ({
+        ...batch,
+        batchCode: null,
+      })),
+    },
   };
 }

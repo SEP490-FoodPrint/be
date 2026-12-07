@@ -217,13 +217,40 @@ Cờ `intact` cũ giữ nguyên nghĩa để giao diện hiện tại không đ�
 
 Route công khai lọc thêm: `corrections[].recordId` là `null`, và `verification.changedFields` cùng câu lý do liệt kê tên cột bị thay bằng câu chung. Hash và kết quả giao dịch vẫn giữ vì chúng đã công khai trên blockchain.
 
+Phần lọc chia theo **hai trục độc lập** (specs/public-proof-projection), vì chúng trả lời hai câu hỏi khác nhau:
+
+| Hàm                 | Lọc gì                                                                                                                             | Dùng ở đâu                    |
+| ------------------- | ---------------------------------------------------------------------------------------------------------------------------------- | ----------------------------- |
+| `publicProofDetail` | Id nội bộ (`links[].sourceRecordId`, `links[].sourceProofId`, `corrections[].recordId`), `verification.changedFields`, `lastError` | **Mọi** đường không đăng nhập |
+| `publicView`        | Tất cả những trên, cộng mã phiếu giao, mã mẻ, biển số xe                                                                           | Trang công khai hoàn toàn     |
+
+Trang theo khối (`/api/meal-traceability/grade`, không có `authenticate`) và trang theo lớp được phép hiện mã phiếu giao và mã mẻ, nên dùng `publicProofDetail`. Không trang nào không đăng nhập được hiện id nội bộ, bất kể nó mang bao nhiêu chi tiết vận hành. Kết luận kiểm chứng (`chainResult`, `dataResult`, `result` của từng liên kết) **không** bị lọc: mục đích của trang công khai là để người đọc tự kiểm.
+
+Một tham chiếu vẫn đọc được mà không cần id nội bộ: `field` và `sourceKind` nói nó trỏ tới công đoạn nào, `result` nói kết quả.
+
+### Ba `checks` của `lookup` kiểm gì, và không kiểm gì
+
+`GET /blockchain-proofs/lookup` trả ba `checks` cạnh `verification`. Chúng **không** phải phiên bản rút gọn của `verification`:
+
+| Phép          | So cái gì                                                   | Đọc blockchain |
+| ------------- | ----------------------------------------------------------- | -------------- |
+| `snapshot`    | Bản đã niêm phong lưu trong DB, băm lại, so với hash đã lưu | Không          |
+| `chain`       | Hash đã lưu so với hash trong hợp đồng                      | Có             |
+| `transaction` | Sự kiện của giao dịch so với hash đã lưu                    | Có             |
+
+Nên một **bản sao hash** bị sửa thì hai phép sau báo `FAIL`. Điều không phép nào làm được là **băm lại dữ liệu nghiệp vụ đang sống**: nếu ai sửa bảng phiếu giao hay mẻ nấu mà không chạm snapshot thì cả ba vẫn `PASS`. Đó là việc của `verification`, vì `rebuild` dựng payload từ dữ liệu hiện tại. Giao diện phải đọc `verification.dataResult` làm kết luận, không đọc ba `checks`.
+
 Kiểm chứng liên kết. Mỗi phần tử `links[]` có thêm `result` với bảy giá trị: `MATCH`, `MISMATCH` (hash đã Include khác hash của bằng chứng nguồn trên contract), `WRONG_SOURCE` (tham chiếu trỏ tới bằng chứng của một bản ghi khác), `SOURCE_MISSING`, `SOURCE_PENDING`, `NOT_LINKED` và `UNVERIFIABLE`. Chỉ `MISMATCH` và `WRONG_SOURCE` tính là vi phạm. Hash đã Include được so với hash của bằng chứng nguồn **trong contract**, không so với bản sao hash của nguồn trong cơ sở dữ liệu, nên hai bản sao bị sửa cho trùng nhau không còn đọc thành liên kết hợp lệ. Nếu bằng chứng nguồn báo đã neo mà contract không có bản ghi thì liên kết là `UNVERIFIABLE` chứ không phải vi phạm: đó là vấn đề của chính bằng chứng nguồn và kiểm chứng dữ liệu của nó đã báo `INVALID_PROOF`, đếm hai lần sẽ nói thành hai lỗi khác nhau.
 
 `supersededBy` được trả khi bản ghi nguồn có phiên bản mới hơn phiên bản được tham chiếu; liên kết vẫn hợp lệ vì tham chiếu một phiên bản cũ là đúng. `live` chỉ `true` cho lượt vừa đọc chain; lượt không kèm `verify=true` để `sourceOnChainHash = null` và `live = false`. Hai trường cũ `status` và `sourceState` giữ nguyên nghĩa cho giao diện hiện tại, nên một nguồn chưa neo có thể cho `status = MATCH` cùng với `result = SOURCE_PENDING`; `result` là giá trị nên đọc.
 
 Ngoài việc đi theo từng tham chiếu, `links[]` còn có `MISSING_LINK` và `EXTRA_LINK` từ việc so **tập** quan hệ: tập (mẻ → lô) và (bữa → mẻ) mà bằng chứng đã neo, so với tập trong dữ liệu nghiệp vụ hiện tại. Đi theo từng tham chiếu không thấy được một lô được thêm vào mẻ sau khi neo, vì mọi tham chiếu đang có vẫn khớp và chỉ có tập là thiếu. Hai giá trị này chẩn đoán chứ không phát hiện thêm: tập quan hệ đổi cũng làm payload dựng lại khác đi nên bản ghi đã là `MISMATCH` ở kiểm chứng dữ liệu; giá trị của chúng là nói ra lô nào, mẻ nào, nên chúng xuất hiện cùng lúc với `MISMATCH` ở cùng node và đó là bình thường.
 
-`GET /api/blockchain-proofs/lookup` trả thêm `verification` từ cùng lõi với `POST …/verify`. Ba `checks` cũ (`snapshot`, `chain`, `transaction`) đều chỉ so các bản sao bên trong hệ thống, nên không kiểm nào trong đó phát hiện được dữ liệu nghiệp vụ bị sửa sau khi neo; `verification` dựng lại dữ liệu và so với contract. Route này vẫn chỉ đọc: tra cứu một bằng chứng không ghi gì và không làm thay đổi `verification_status` đã lưu của nó.
+`GET /api/blockchain-proofs/lookup` trả thêm `verification` từ cùng lõi với `POST …/verify`. Ba `checks` cũ (`snapshot`, `chain`, `transaction`) không phát hiện được dữ liệu nghiệp vụ bị sửa sau khi neo — nhưng không phải vì chúng chỉ so các bản sao nội bộ: hai trong ba **có** đọc blockchain. Lý do thật là không phép nào băm lại dữ liệu nghiệp vụ đang sống; cả ba chỉ đối chiếu những thứ đã niêm phong với nhau. Bảng chi tiết ở cuối mục này. `verification` dựng lại dữ liệu từ bảng nghiệp vụ hiện tại và so với contract. Route này vẫn chỉ đọc: tra cứu một bằng chứng không ghi gì và không làm thay đổi `verification_status` đã lưu của nó.
+
+Lượt truy xuất ngược với `verify=true` trả thêm `verification.scope`: cùng cấu trúc bốn chiều và `chainResult` như API chuỗi, nhưng cho toàn bộ phạm vi đã duyệt. Câu hỏi của một lượt điều tra là "trong phạm vi này có gì bị sửa không", và danh sách từng bằng chứng không trả lời câu đó — một `MISMATCH` lẫn trong hàng chục dòng `MATCH` rất dễ bị bỏ qua. Liên kết của mỗi bằng chứng được kiểm cũng được đối chiếu lại với contract trong cùng lượt, nên hash Include ở đường này không còn chỉ so với bản sao hash của nguồn trong cơ sở dữ liệu.
+
+`scope` và `truncated` phải đọc cùng nhau. Một lượt chỉ kiểm tối đa 60 bằng chứng đã neo, nên nếu `verification.truncated` là `true` thì `scope` chỉ nói về phần đã kiểm, không phải toàn bộ phạm vi.
 
 Truy xuất công khai không cần đăng nhập, theo mã trường `ACTIVE`:
 
