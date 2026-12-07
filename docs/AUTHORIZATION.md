@@ -225,6 +225,10 @@ Ngoài việc đi theo từng tham chiếu, `links[]` còn có `MISSING_LINK` v�
 
 `GET /api/blockchain-proofs/lookup` trả thêm `verification` từ cùng lõi với `POST …/verify`. Ba `checks` cũ (`snapshot`, `chain`, `transaction`) đều chỉ so các bản sao bên trong hệ thống, nên không kiểm nào trong đó phát hiện được dữ liệu nghiệp vụ bị sửa sau khi neo; `verification` dựng lại dữ liệu và so với contract. Route này vẫn chỉ đọc: tra cứu một bằng chứng không ghi gì và không làm thay đổi `verification_status` đã lưu của nó.
 
+Lượt truy xuất ngược với `verify=true` trả thêm `verification.scope`: cùng cấu trúc bốn chiều và `chainResult` như API chuỗi, nhưng cho toàn bộ phạm vi đã duyệt. Câu hỏi của một lượt điều tra là "trong phạm vi này có gì bị sửa không", và danh sách từng bằng chứng không trả lời câu đó — một `MISMATCH` lẫn trong hàng chục dòng `MATCH` rất dễ bị bỏ qua. Liên kết của mỗi bằng chứng được kiểm cũng được đối chiếu lại với contract trong cùng lượt, nên hash Include ở đường này không còn chỉ so với bản sao hash của nguồn trong cơ sở dữ liệu.
+
+`scope` và `truncated` phải đọc cùng nhau. Một lượt chỉ kiểm tối đa 60 bằng chứng đã neo, nên nếu `verification.truncated` là `true` thì `scope` chỉ nói về phần đã kiểm, không phải toàn bộ phạm vi.
+
 Truy xuất công khai không cần đăng nhập, theo mã trường `ACTIVE`:
 
 - `GET /api/blockchain-proofs/public/schools/:schoolCode/grade-meals?date=YYYY-MM-DD`
