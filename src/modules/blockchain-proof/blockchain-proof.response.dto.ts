@@ -1,3 +1,5 @@
+import type { DataVerification } from "./blockchain-proof.verification";
+
 export interface BlockchainProofVersionResponseDTO {
   id: string;
   kind:
@@ -37,6 +39,12 @@ export interface BlockchainProofVersionResponseDTO {
   createdAt: string;
   /** Registrations only, on verify: each stored file against its anchored SHA-256. */
   documents?: RegistrationDocumentCheckDTO[];
+  /**
+   * Present only on a pass that actually ran a verification. Wider than
+   * `verificationStatus`, which is the four-value database enum: a stored enum
+   * cannot tell "the RPC was down" from "the data was changed".
+   */
+  verification?: DataVerification;
 }
 
 /**

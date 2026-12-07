@@ -101,6 +101,19 @@ import type {
   SealViewDTO,
   TraceSearchResultDTO,
 } from "./blockchain-proof.response.dto";
+import {
+  ChainReadCache,
+  classifyData,
+  classifyTransaction,
+  isViolation,
+  storedStatus,
+  unreadableResult,
+  unverifiable,
+} from "./blockchain-proof.verification";
+import type {
+  TransactionCheck,
+  VerificationBasis,
+} from "./blockchain-proof.verification";
 
 type Tx = Prisma.TransactionClient;
 
@@ -977,7 +990,17 @@ export function createBlockchainProofService(
     return { checks: [snapshotCheck, chainCheck, transactionCheck], unchecked };
   }
 
-  async function rebuild(db: Tx, row: VersionRow): Promise<ProofPayload> {
+  /**
+   * Rebuilds the payload from the data as it stands now. `meta` reports back how
+   * the payload was obtained: one branch can only re-hash the stored snapshot, and
+   * a pass over a snapshot proves less than a pass over live data, so the caller
+   * has to be able to say which it ran.
+   */
+  async function rebuild(
+    db: Tx,
+    row: VersionRow,
+    meta?: { basis: VerificationBasis },
+  ): Promise<ProofPayload> {
     const snapshot = asPayload(row.snapshot);
     // The anchored format decides which branch of the builder re-hashes this row:
     // older proofs must keep producing their original hash (no `...ProofId` fields).
@@ -988,8 +1011,10 @@ export function createBlockchainProofService(
       if (row.eventType === "REGISTRATION_APPROVED")
         return approvedPayload(registration, text(snapshot, "submittedHash"));
       // A resubmission replaces the data; older versions can only be checked as stored.
-      if ((await currentSubmission(db, row.recordId))?.id !== row.id)
+      if ((await currentSubmission(db, row.recordId))?.id !== row.id) {
+        if (meta) meta.basis = "SNAPSHOT";
         return snapshot;
+      }
       return (
         submittedPayload(registration, text(snapshot, "previousHash")) ?? {}
       );
@@ -1882,9 +1907,12 @@ export function createBlockchainProofService(
           (row) => row.transactionStatus === "CONFIRMED",
         );
         const VERIFY_CAP = 60;
+        // A trace reaches the same source proof from many batches; one memo per
+        // request keeps that to a single chain read without caching across requests.
+        const cache = new ChainReadCache();
         for (const row of confirmed.slice(0, VERIFY_CAP)) {
           try {
-            verifiedById.set(row.id, await verifyRow(db, row));
+            verifiedById.set(row.id, await verifyRow(db, row, true, cache));
           } catch {
             // Kept with its stored verification fields; verifyRow's own
             // FAILED outcome already covers RPC errors.
@@ -2168,20 +2196,33 @@ export function createBlockchainProofService(
       new Set(subjects.cookingBatchIds),
     );
     const nodes: BlockchainProofChainResponseDTO["nodes"] = [];
+    // One memo per pass: a source proof shared by several batches is read from the
+    // chain once, and nothing survives the request — a verification always reads
+    // the chain itself at least once.
+    const cache = new ChainReadCache();
     for (const row of rows) {
       let checked = toDTO(row);
-      if (options.verify && row.transactionStatus === "CONFIRMED")
-        try {
-          checked = await verifyRow(db, row, options.persist);
-        } catch (error) {
-          // One proof on another network or contract must not hide the rest.
-          if (!(error instanceof HttpError)) throw error;
+      if (options.verify)
+        if (row.transactionStatus === "CONFIRMED")
+          try {
+            checked = await verifyRow(db, row, options.persist, cache);
+          } catch (error) {
+            // One proof on another network or contract must not hide the rest.
+            if (!(error instanceof HttpError)) throw error;
+            checked = {
+              ...checked,
+              verificationStatus: "FAILED",
+              verificationResult: error.message,
+              verification: unverifiable(error.message),
+            };
+          }
+        // Nothing was anchored to check, which is not the same as a failed check:
+        // say which of the two it is instead of leaving the node silent.
+        else
           checked = {
             ...checked,
-            verificationStatus: "FAILED",
-            verificationResult: error.message,
+            verification: unreadableResult(row.transactionStatus),
           };
-        }
       nodes.push({ ...checked, links: links.get(row.id) ?? [] });
     }
     return {
@@ -2205,10 +2246,22 @@ export function createBlockchainProofService(
     };
   }
 
+  /**
+   * Verifies one confirmed proof against the chain and records the result.
+   *
+   * The chain is the only authority here. The recomputed hash is compared with the
+   * hash the contract holds, never with the copy stored beside the proof, so a
+   * tampered copy can no longer make intact data look changed; the copy is reported
+   * separately through `storedHashDiverged`. The anchoring transaction is read back
+   * as well, so a proof whose transaction went to another contract or confirmed
+   * another record is called out instead of passing because its hash happened to
+   * match. `cache` memoises chain reads for the length of one pass.
+   */
   async function verifyRow(
     db: Tx,
     row: VersionRow,
     persist = true,
+    cache?: ChainReadCache,
   ): Promise<BlockchainProofVersionResponseDTO> {
     if (row.transactionStatus !== "CONFIRMED")
       throw new HttpError(409, "Bằng chứng chưa được xác nhận trên blockchain");
@@ -2222,45 +2275,61 @@ export function createBlockchainProofService(
     )
       throw new HttpError(409, "Bằng chứng không khớp hệ thống hiện tại.");
 
-    const current = await rebuild(db, row);
-    const recomputed = hashPayload(current);
-    let outcome: {
-      verificationStatus: "VERIFIED" | "MISMATCH" | "FAILED";
-      verificationResult: string;
-    };
+    const meta = { basis: "LIVE_DATA" as VerificationBasis };
+    let current: ProofPayload | null = null;
+    let recomputedHash: string | null = null;
     try {
-      const { onChainHash } = await chain.read(proofRecordId(row.id));
-      if (onChainHash === null)
-        outcome = {
-          verificationStatus: "MISMATCH",
-          verificationResult: "Không tìm thấy bản ghi trên blockchain",
-        };
-      else if (!same(onChainHash, row.dataHash))
-        outcome = {
-          verificationStatus: "MISMATCH",
-          verificationResult:
-            "Hash trên blockchain khác hash đã lưu trong hệ thống",
-        };
-      else if (!same(recomputed, onChainHash))
-        outcome = {
-          verificationStatus: "MISMATCH",
-          verificationResult:
-            `Dữ liệu hiện tại khác dữ liệu đã neo: ${changedFields(asPayload(row.snapshot), current).join(", ")}`.slice(
-              0,
-              500,
-            ),
-        };
-      else
-        outcome = {
-          verificationStatus: "VERIFIED",
-          verificationResult: "Dữ liệu khớp với bản ghi trên blockchain",
-        };
+      current = await rebuild(db, row, meta);
+      recomputedHash = hashPayload(current);
     } catch {
-      outcome = {
-        verificationStatus: "FAILED",
-        verificationResult: "Không kết nối được blockchain",
-      };
+      // Nothing to compare: `recomputedHash` stays null, and the pass says it
+      // proved nothing rather than calling the data a mismatch.
     }
+
+    const recordId = proofRecordId(row.id);
+    let onChainHash: string | null = null;
+    let transactionCheck: TransactionCheck = "NOT_CHECKED";
+    let chainUnreachable = false;
+    try {
+      onChainHash = (
+        await (cache
+          ? cache.hash(recordId, () => chain.read(recordId))
+          : chain.read(recordId))
+      ).onChainHash;
+      if (row.transactionHash && onChainHash !== null) {
+        const txHash = row.transactionHash;
+        const state = await (cache
+          ? cache.transaction(txHash, () => chain.lookup(txHash))
+          : chain.lookup(txHash));
+        // Expected against the chain's own hash, not the stored copy: a diverged
+        // copy is a separate finding and must not turn into a bad transaction.
+        transactionCheck = classifyTransaction(state, {
+          recordId,
+          dataHash: onChainHash,
+        });
+      }
+    } catch {
+      chainUnreachable = true;
+    }
+
+    let verification = classifyData({
+      recomputedHash,
+      onChainHash,
+      storedHash: row.dataHash,
+      basis: meta.basis,
+      changedFields:
+        current === null ? [] : changedFields(asPayload(row.snapshot), current),
+      transactionCheck,
+      chainUnreachable,
+    });
+
+    const stored = storedStatus(verification.dataResult);
+    let outcome: Outcome = {
+      // `verifyRow` only runs on a confirmed proof, so every outcome it can reach
+      // maps onto the database enum; `FAILED` is the honest fallback either way.
+      verificationStatus: stored ?? "FAILED",
+      verificationResult: verification.reason,
+    };
     let documents: RegistrationDocumentCheckDTO[] | null = null;
     if (row.kind === "registrations") {
       try {
@@ -2276,8 +2345,22 @@ export function createBlockchainProofService(
     }
     if (outcome.verificationStatus !== "FAILED")
       outcome = withNotes(outcome, await reconcile(db, row));
+    // Document and note folding can turn an intact record into a mismatch, so the
+    // detailed result follows the recorded one instead of contradicting it.
+    verification = {
+      ...verification,
+      dataResult:
+        outcome.verificationStatus === "MISMATCH" &&
+        !isViolation(verification.dataResult)
+          ? "MISMATCH"
+          : outcome.verificationStatus === "FAILED" &&
+              verification.dataResult === "MATCH"
+            ? "UNVERIFIABLE"
+            : verification.dataResult,
+      reason: outcome.verificationResult,
+    };
     const verifiedAt = now();
-    if (persist)
+    if (persist && stored !== null)
       await repo.setVerification(db, row.kind, row.id, {
         ...outcome,
         verifiedAt,
@@ -2285,6 +2368,7 @@ export function createBlockchainProofService(
     return {
       ...toDTO({ ...row, ...outcome, verifiedAt }),
       ...(documents ? { documents } : {}),
+      verification,
     };
   }
 

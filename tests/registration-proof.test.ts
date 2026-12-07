@@ -142,6 +142,10 @@ function harness(options: { enabled?: boolean } = {}) {
     },
   };
   let sent = 0;
+  // Anchoring records what it sent so `lookup` can answer for it. Verification reads
+  // the anchoring transaction back (specs/blockchain-verification), so a fake that
+  // always answered "missing" would contradict its own `anchor`.
+  const txStates = new Map<string, Awaited<ReturnType<ProofChain["lookup"]>>>();
   const chain: ProofChain = {
     contractAddress: () => "0xRegistry",
     read: (recordId) =>
@@ -153,9 +157,16 @@ function harness(options: { enabled?: boolean } = {}) {
       const txHash = `0x${String(++sent).repeat(64)}`;
       await onSubmitted(txHash, "0xRegistry");
       onChain.set(recordId, dataHash);
+      txStates.set(txHash, {
+        state: "mined",
+        blockNumber: 9,
+        toContract: true,
+        event: { recordId, dataHash },
+      });
       return { txHash, blockNumber: 9, contractAddress: "0xRegistry" };
     },
-    lookup: () => Promise.resolve({ state: "missing" }),
+    lookup: (txHash) =>
+      Promise.resolve(txStates.get(txHash) ?? { state: "missing" }),
   };
   const service = createBlockchainProofService({
     connect: () => Promise.resolve({} as never),

@@ -1203,21 +1203,21 @@ void test("verify reports VERIFIED, each MISMATCH cause, FAILED and scope errors
   assert.equal(edited.verificationStatus, "MISMATCH");
   assert.equal(
     edited.verificationResult,
-    "Dữ liệu hiện tại khác dữ liệu đã neo: vehiclePlate",
+    "Dữ liệu hiện tại khác dữ liệu đã neo lên blockchain: vehiclePlate",
   );
+  assert.equal(edited.verification?.dataResult, "MISMATCH");
+  assert.deepEqual(edited.verification?.changedFields, ["vehiclePlate"]);
   h.deliveryRow.vehiclePlate = delivery().vehiclePlate;
 
   const recordId = proofRecordId(ref.id);
-  h.onChain.set(recordId, hashOf("e"));
-  assert.equal(
-    (await h.service.verify(params, verifier)).verificationResult,
-    "Hash trên blockchain khác hash đã lưu trong hệ thống",
-  );
   h.onChain.delete(recordId);
+  const orphan = await h.service.verify(params, verifier);
   assert.equal(
-    (await h.service.verify(params, verifier)).verificationResult,
-    "Không tìm thấy bản ghi trên blockchain",
+    orphan.verificationResult,
+    "Không tìm thấy bằng chứng này trên blockchain",
   );
+  assert.equal(orphan.verification?.dataResult, "INVALID_PROOF");
+  assert.equal(orphan.verificationStatus, "MISMATCH");
 
   await assert.rejects(
     () =>
@@ -1255,6 +1255,122 @@ void test("verify returns FAILED when the chain is unreachable", async () => {
   );
   assert.equal(result.verificationStatus, "FAILED");
   assert.equal(result.verificationResult, "Không kết nối được blockchain");
+});
+
+// specs/blockchain-verification V1: the chain is the only authority. The recomputed
+// hash is compared with what the contract holds, never with the copy stored beside
+// the proof, so tampering with that copy can no longer accuse intact data.
+void test("a tampered stored hash copy is reported without calling the data changed", async () => {
+  const h = proofHarness();
+  const ref = (await h.service.prepareDeliveryInspected(tx, A, B))!;
+  await h.service.anchorVersion(ref);
+  const row = h.versions.find((version) => version.id === ref.id)!;
+  const anchoredHash = row.dataHash;
+
+  row.dataHash = hashOf("tampered-copy");
+  const result = await h.service.verify(
+    { kind: "deliveries", versionId: ref.id },
+    verifier,
+  );
+
+  // The business data never moved, so the record stays VERIFIED…
+  assert.equal(result.verificationStatus, "VERIFIED");
+  assert.equal(result.verification?.dataResult, "MATCH");
+  // …but the wrong copy is said out loud, not hidden.
+  assert.equal(result.verification?.storedHashDiverged, true);
+  assert.match(result.verificationResult!, /bản sao hash/);
+  assert.doesNotMatch(result.verificationResult!, /Dữ liệu hiện tại khác/);
+  assert.equal(result.verification?.onChainHash, anchoredHash);
+  assert.equal(result.verification?.recomputedHash, anchoredHash);
+});
+
+// specs/blockchain-verification V2: reading `getHash` is not enough. A swapped
+// transaction hash leaves the contract hash intact, so the stored transaction has
+// to be read back and tied to this proof.
+void test("verify rejects a proof whose stored transaction went to another contract", async () => {
+  const h = proofHarness();
+  const ref = (await h.service.prepareDeliveryInspected(tx, A, B))!;
+  await h.service.anchorVersion(ref);
+  const row = h.versions.find((version) => version.id === ref.id)!;
+  h.txStates.set(row.transactionHash!, {
+    state: "mined",
+    blockNumber: 7,
+    toContract: false,
+    event: null,
+  });
+
+  const result = await h.service.verify(
+    { kind: "deliveries", versionId: ref.id },
+    verifier,
+  );
+  assert.equal(result.verification?.dataResult, "INVALID_PROOF");
+  assert.equal(result.verification?.transactionCheck, "WRONG_CONTRACT");
+  assert.equal(result.verificationStatus, "MISMATCH");
+  assert.match(result.verificationResult!, /không gửi tới hợp đồng/);
+});
+
+void test("verify rejects a proof whose stored transaction confirmed another record", async () => {
+  const h = proofHarness();
+  const ref = (await h.service.prepareDeliveryInspected(tx, A, B))!;
+  await h.service.anchorVersion(ref);
+  const row = h.versions.find((version) => version.id === ref.id)!;
+  h.txStates.set(row.transactionHash!, {
+    state: "mined",
+    blockNumber: 7,
+    toContract: true,
+    event: { recordId: proofRecordId(B), dataHash: row.dataHash },
+  });
+
+  const result = await h.service.verify(
+    { kind: "deliveries", versionId: ref.id },
+    verifier,
+  );
+  assert.equal(result.verification?.dataResult, "INVALID_PROOF");
+  assert.equal(result.verification?.transactionCheck, "WRONG_RECORD");
+  assert.match(result.verificationResult!, /không ghi đúng bằng chứng này/);
+});
+
+// specs/blockchain-verification V3: an unreachable RPC proves nothing either way,
+// and must never be stored or read as an integrity violation.
+void test("an unreachable chain is UNVERIFIABLE, not a mismatch", async () => {
+  const h = proofHarness({ failRead: true });
+  const ref = (await h.service.prepareDeliveryInspected(tx, A, B))!;
+  const row = h.versions.find((version) => version.id === ref.id)!;
+  Object.assign(row, {
+    transactionStatus: "CONFIRMED",
+    transactionHash: hashOf("tx"),
+    contractAddress: "0xRegistry",
+  });
+
+  const result = await h.service.verify(
+    { kind: "deliveries", versionId: ref.id },
+    verifier,
+  );
+  assert.equal(result.verification?.dataResult, "UNVERIFIABLE");
+  assert.equal(result.verificationStatus, "FAILED");
+  assert.equal(result.verification?.onChainHash, null);
+});
+
+// A node the chain view could not check has to say which of the two it is:
+// nothing anchored yet, or a check that failed.
+void test("a chain pass labels proofs that were never anchored instead of leaving them silent", async () => {
+  const h = proofHarness();
+  await h.service.prepareDeliveryInspected(tx, A, B);
+  // The chain view is scoped by the principal, and the harness only answers for school C.
+  const chain = await h.service.chain(
+    { mealAllocationId: A },
+    { verify: true },
+    { ...verifier, schoolId: C },
+  );
+  const pending = chain.nodes.filter(
+    (node) => node.transactionStatus !== "CONFIRMED",
+  );
+  assert.ok(pending.length > 0);
+  for (const node of pending) {
+    assert.equal(node.verification?.dataResult, "PENDING");
+    // Not a verification pass, so it must not read as verified anywhere.
+    assert.equal(node.verification?.live, false);
+  }
 });
 
 void test("verify hides versions outside the school scope", async () => {
