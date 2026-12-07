@@ -7,7 +7,6 @@ export type MenuSchoolMeal = {
   name: string;
   sortOrder: number;
   isActive: boolean;
-  isRequired: boolean;
   deletedAt: Date | null;
 };
 
@@ -27,9 +26,7 @@ export function applicableMeals(
 ): MenuSchoolMeal[] {
   const selected = new Set(optionalMealIds);
   return schoolMeals
-    .filter(
-      (meal) => isAvailable(meal) && (meal.isRequired || selected.has(meal.id)),
-    )
+    .filter((meal) => isAvailable(meal) && selected.has(meal.id))
     .sort((a, b) => a.sortOrder - b.sortOrder || a.code.localeCompare(b.code));
 }
 
@@ -81,10 +78,7 @@ export function assertNoUnselectedMealDishes(
   );
   const unselected = schoolMeals.filter(
     (meal) =>
-      isAvailable(meal) &&
-      !meal.isRequired &&
-      !selected.has(meal.id) &&
-      usedCodes.has(meal.code),
+      isAvailable(meal) && !selected.has(meal.id) && usedCodes.has(meal.code),
   );
   if (unselected.length)
     throw new MenuMealSelectionError(

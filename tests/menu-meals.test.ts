@@ -7,23 +7,18 @@ import {
 } from "../src/utils/menu-meals";
 import { assertCompleteMenuWeek } from "../src/utils/menu-week";
 
-const meal = (
-  code: string,
-  isRequired: boolean,
-  sortOrder: number,
-): MenuSchoolMeal => ({
+const meal = (code: string, sortOrder: number): MenuSchoolMeal => ({
   id: code.toLowerCase(),
   code,
   name: code,
   sortOrder,
-  isRequired,
   isActive: true,
   deletedAt: null,
 });
-const a = meal("A", true, 1);
-const b = meal("B", true, 2);
-const c = meal("C", false, 2);
-const d = meal("D", false, 0);
+const a = meal("A", 1);
+const b = meal("B", 2);
+const c = meal("C", 2);
+const d = meal("D", 0);
 const schoolMeals = [c, b, d, a];
 const weekStartDate = new Date("2026-11-09");
 const week = (codes: string[]) => ({
@@ -34,40 +29,55 @@ const week = (codes: string[]) => ({
   })),
 });
 
-void test("applicableMeals sorts by order and code and excludes unselected, hidden and deleted meals", () => {
+void test("applicableMeals sorts selected active meals by order and code and excludes unselected, hidden, deleted, or empty", () => {
   const configured = [
     ...schoolMeals,
-    { ...meal("HIDDEN", true, 0), isActive: false },
-    { ...meal("DELETED", false, 0), deletedAt: weekStartDate },
+    { ...meal("HIDDEN", 0), isActive: false },
+    { ...meal("DELETED", 0), deletedAt: weekStartDate },
   ];
   assert.deepEqual(
-    applicableMeals(configured, [c.id, "deleted"]).map(({ id }) => id),
+    applicableMeals(configured, [c.id, a.id, b.id, "hidden", "deleted"]).map(
+      ({ id }) => id,
+    ),
     [a.id, b.id, c.id],
   );
   assert.deepEqual(
-    applicableMeals(configured, [d.id]).map(({ id }) => id),
-    [d.id, a.id, b.id],
+    applicableMeals(configured, [a.id, d.id]).map(({ id }) => id),
+    [d.id, a.id],
   );
+  assert.deepEqual(applicableMeals(configured, []), []);
 });
 
-void test("completeness requires the selected optional meal, skipping holidays", () => {
-  const menu = week([a.code, b.code, c.code]);
+void test("completeness requires selected meals per grade, rejects empty selection, and skips holidays", () => {
+  const grade1Selected = [a.id, b.id, c.id];
+  const grade2Selected = [a.id, d.id];
+  const grade1Menu = week([a.code, b.code, c.code]);
   assert.doesNotThrow(() =>
-    assertCompleteMenuWeek(menu, [], schoolMeals, [c.id]),
+    assertCompleteMenuWeek(grade1Menu, [], schoolMeals, grade1Selected),
   );
   assert.doesNotThrow(() =>
-    assertCompleteMenuWeek(week([a.code, b.code, d.code]), [], schoolMeals, [
-      d.id,
-    ]),
+    assertCompleteMenuWeek(
+      week([a.code, d.code]),
+      [],
+      schoolMeals,
+      grade2Selected,
+    ),
   );
-  menu.menuDays[0].menuDayDishes.pop();
-  assert.throws(() => assertCompleteMenuWeek(menu, [], schoolMeals, [c.id]), {
+  grade1Menu.menuDays[0].menuDayDishes.pop();
+  assert.throws(
+    () => assertCompleteMenuWeek(grade1Menu, [], schoolMeals, grade1Selected),
+    {
+      statusCode: 422,
+      message: /Thực đơn còn 1 ngày thiếu bữa: .*C/,
+    },
+  );
+  assert.throws(() => assertCompleteMenuWeek(grade1Menu, [], schoolMeals, []), {
     statusCode: 422,
-    message: /Thực đơn còn 1 ngày thiếu bữa: .*C/,
+    message: "Thực đơn cần chọn ít nhất một bữa.",
   });
   assert.doesNotThrow(() =>
     assertCompleteMenuWeek(
-      menu,
+      grade1Menu,
       [
         {
           startDate: weekStartDate,
@@ -76,26 +86,27 @@ void test("completeness requires the selected optional meal, skipping holidays",
         },
       ],
       schoolMeals,
-      [c.id],
+      grade1Selected,
     ),
   );
 });
 
-void test("unselected optional meals may have neither dishes nor seasonings", () => {
+void test("unselected meals may have neither dishes nor seasonings regardless of meal", () => {
+  const grade2Selected = [a.id, d.id];
   for (const row of [
     { dishes: [{}], seasonings: [] },
     { dishes: [], seasonings: [{}] },
   ]) {
-    const days = [{ meals: [{ ...row, mealType: c.code }] }];
+    const days = [{ meals: [{ ...row, mealType: b.code }] }];
     assert.throws(
-      () => assertNoUnselectedMealDishes(days, schoolMeals, [d.id]),
+      () => assertNoUnselectedMealDishes(days, schoolMeals, grade2Selected),
       {
         statusCode: 422,
-        message: "Bữa C chưa được chọn cho thực đơn này.",
+        message: "Bữa B chưa được chọn cho thực đơn này.",
       },
     );
     assert.doesNotThrow(() =>
-      assertNoUnselectedMealDishes(days, schoolMeals, [c.id]),
+      assertNoUnselectedMealDishes(days, schoolMeals, [a.id, b.id, c.id]),
     );
   }
 });

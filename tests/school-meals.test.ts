@@ -79,7 +79,6 @@ function meal(
     servingEnd: null,
     sortOrder: number,
     isActive: true,
-    isRequired: true,
     deletedAt: null,
     ...overrides,
   };
@@ -310,12 +309,12 @@ void test("TC19-3: create trims the name, allocates code and ranks by serving ti
     servingEnd: "08:00",
     sortOrder: 1,
     isActive: true,
-    isRequired: true,
     isDefault: false,
     inUse: false,
   });
+  assert.equal("isRequired" in result, false);
+  assert.equal("isRequired" in mealWrites[0].data, false);
   assert.deepEqual(rows[2].servingStart, time("07:00"));
-  assert.equal(mealWrites[0].data.isRequired, true);
   assert.deepEqual(transactions, ["Serializable"]);
 });
 
@@ -389,7 +388,6 @@ void test("TC19-4: locks used and default meals, isolates tenants and soft-delet
     /^Bữa đang được thực đơn sử dụng, không sửa\/xóa được\.$/,
   );
   await assert.rejects(patch(used.id, { name: "Tên mới" }), usedError);
-  await assert.rejects(patch(used.id, { isRequired: false }), usedError);
   await assert.rejects(service.remove(used.id, board), usedError);
   await assert.rejects(service.remove(lunch.id, board), isHttp(409));
   await assert.rejects(patch(afternoon.id, { isActive: false }), isHttp(409));
@@ -476,7 +474,7 @@ void test("GET sorts and projects school meals, with inUse through Friday in Vi�
   const { service, mealWrites } = fakeDatabase(
     [
       { ...lunch, sortOrder: 2 },
-      { ...breakfast, isRequired: false },
+      breakfast,
       afternoon,
       meal(4, "MEAL_4", "Bữa đã xóa", { deletedAt: date("2026-12-01") }),
       meal(5, "MEAL_5", "Bữa trường khác", { schoolId: otherSchoolId }),
@@ -499,17 +497,16 @@ void test("GET sorts and projects school meals, with inUse through Friday in Vi�
   );
   const friday = await service.list(teacher);
   assert.deepEqual(
-    friday.map(({ code, isDefault, isRequired, inUse }) => [
-      code,
-      isDefault,
-      isRequired,
-      inUse,
-    ]),
+    friday.map(({ code, isDefault, inUse }) => [code, isDefault, inUse]),
     [
-      ["AFTERNOON", true, true, false],
-      ["LUNCH", true, true, true],
-      ["MEAL_3", false, false, false],
+      ["AFTERNOON", true, false],
+      ["LUNCH", true, true],
+      ["MEAL_3", false, false],
     ],
+  );
+  assert.equal(
+    friday.some((item) => "isRequired" in item),
+    false,
   );
   assert.equal(friday[1].servingEnd, "12:00");
   assert.equal(friday[0].servingEnd, null);
@@ -525,18 +522,15 @@ void test("a weekly optional selection alone prevents changing, hiding, or delet
     apis: ["Date"],
     now: new Date("2026-12-04T16:59:59Z"),
   });
-  const { service, mealWrites } = fakeDatabase(
-    [lunch, afternoon, { ...breakfast, isRequired: false }],
-    {
-      optionalUsage: [
-        {
-          schoolMealId: breakfast.id,
-          schoolId,
-          weekStartDate: date("2026-11-30"),
-        },
-      ],
-    },
-  );
+  const { service, mealWrites } = fakeDatabase([lunch, afternoon, breakfast], {
+    optionalUsage: [
+      {
+        schoolMealId: breakfast.id,
+        schoolId,
+        weekStartDate: date("2026-11-30"),
+      },
+    ],
+  });
   assert.equal(
     (await service.list(teacher)).find(({ id }) => id === breakfast.id)?.inUse,
     true,
@@ -545,10 +539,6 @@ void test("a weekly optional selection alone prevents changing, hiding, or delet
     statusCode: 409,
     message: "Bữa đang được thực đơn sử dụng, không sửa/xóa được.",
   };
-  await assert.rejects(
-    service.update(breakfast.id, { isRequired: true }, board),
-    error,
-  );
   await assert.rejects(
     service.update(breakfast.id, { name: "Tên mới" }, board),
     error,
@@ -637,33 +627,30 @@ void test("TC19-5: router requires management permission for writes and school s
   );
   actor = board;
   for (const defaultMeal of [lunch, afternoon]) {
-    const response = await fetch(
-      `${path}/${defaultMeal.id}`,
-      json("PATCH", { isRequired: false }),
+    assert.equal(
+      (
+        await fetch(
+          `${path}/${defaultMeal.id}`,
+          json("PATCH", { isActive: false }),
+        )
+      ).status,
+      409,
     );
-    assert.equal(response.status, 422);
-    assert.deepEqual(await response.json(), {
-      success: false,
-      statusCode: 422,
-      message: "Bữa mặc định luôn là bữa bắt buộc.",
-      error: { code: "DEFAULT_MEAL_REQUIRED" },
-    });
+    assert.equal(
+      (await fetch(`${path}/${defaultMeal.id}`, { method: "DELETE" })).status,
+      409,
+    );
   }
   assert.equal(mealWrites.length, 0);
-  for (const defaultMeal of [lunch, afternoon]) {
-    const response = await fetch(
-      `${path}/${defaultMeal.id}`,
-      json(
-        "PATCH",
-        defaultMeal === lunch
-          ? { isRequired: true }
-          : { isRequired: true, servingStart: "14:00", servingEnd: "15:00" },
-      ),
-    );
-    assert.equal(response.status, 200);
-    const result = (await response.json()) as { data: { isRequired: boolean } };
-    assert.equal(result.data.isRequired, true);
-  }
+  const patchedAfternoon = await fetch(
+    `${path}/${afternoon.id}`,
+    json("PATCH", { servingStart: "14:00", servingEnd: "15:00" }),
+  );
+  assert.equal(patchedAfternoon.status, 200);
+  const patchedAfternoonBody = (await patchedAfternoon.json()) as {
+    data: Record<string, unknown>;
+  };
+  assert.equal("isRequired" in patchedAfternoonBody.data, false);
   assert.equal(
     (await fetch(path, json("POST", { name: "Bữa tối", servingEnd: "24:00" })))
       .status,
@@ -681,14 +668,12 @@ void test("TC19-5: router requires management permission for writes and school s
     { field: "servingEnd", message: MISSING_SERVING_END },
   ]);
   for (const response of [
+    await fetch(path, json("POST", { name: "Bữa tối", isRequired: false })),
     await fetch(path, json("POST", { name: "Bữa tối", isRequired: "false" })),
+    await fetch(`${path}/${lunch.id}`, json("PATCH", { isRequired: false })),
     await fetch(`${path}/${lunch.id}`, json("PATCH", { isRequired: null })),
   ]) {
     assert.equal(response.status, 400);
-    const result = (await response.json()) as { error: { fields: unknown[] } };
-    assert.deepEqual(result.error.fields, [
-      { field: "isRequired", message: "Loại bữa phải là true hoặc false" },
-    ]);
   }
   const created = await fetch(
     path,
@@ -697,38 +682,36 @@ void test("TC19-5: router requires management permission for writes and school s
       servingStart: "17:00",
       servingEnd: "18:00",
       sortOrder: 32767,
-      isRequired: false,
     }),
   );
   assert.equal(created.status, 201);
   const body = (await created.json()) as {
-    data: { id: string; code: string; sortOrder: number; isRequired: boolean };
+    data: Record<string, unknown> & {
+      id: string;
+      code: string;
+      sortOrder: number;
+    };
   };
   assert.equal(body.data.code, "MEAL_3");
   assert.equal(body.data.sortOrder, 3);
-  assert.equal(body.data.isRequired, false);
-  assert.equal(
-    mealWrites.find(({ id }) => id === body.data.id)?.data.isRequired,
-    false,
-  );
+  assert.equal("isRequired" in body.data, false);
   const updated = await fetch(
     `${path}/${body.data.id}`,
     json("PATCH", { name: "Bữa đêm" }),
   );
   assert.equal(updated.status, 200);
   const updatedBody = (await updated.json()) as {
-    data: { isRequired: boolean };
+    data: Record<string, unknown>;
   };
-  assert.equal(updatedBody.data.isRequired, false);
-  assert.equal(mealWrites.at(-1)?.data.isRequired, false);
+  assert.equal("isRequired" in updatedBody.data, false);
   const listed = await fetch(path);
   assert.equal(listed.status, 200);
   const listedBody = (await listed.json()) as {
-    data: { isRequired: boolean }[];
+    data: Record<string, unknown>[];
   };
-  assert.deepEqual(
-    listedBody.data.map(({ isRequired }) => isRequired),
-    [true, true, false],
+  assert.equal(
+    listedBody.data.some((item) => "isRequired" in item),
+    false,
   );
   assert.equal(
     (await fetch(`${path}/${body.data.id}`, { method: "DELETE" })).status,
@@ -740,10 +723,9 @@ void test("D2 (TASK-22): current meal errors point to the serving start", async 
   const { service, mealWrites } = fakeDatabase(undefined, {
     windows: standardWindows,
   });
-  for (const [field, clock, isRequired] of [
-    ["servingStart", "06:59", true],
-    ["servingStart", "06:59", false],
-    ["servingStart", "06:45", true],
+  for (const [field, clock] of [
+    ["servingStart", "06:59"],
+    ["servingStart", "06:45"],
   ] as const) {
     const name = "Bữa sáng";
     await assert.rejects(
@@ -752,7 +734,6 @@ void test("D2 (TASK-22): current meal errors point to the serving start", async 
           name,
           servingStart: clock,
           servingEnd: "08:00",
-          isRequired,
         }),
         board,
       ),
@@ -804,7 +785,7 @@ void test("D6/D15: configuring one default meal succeeds while the other has no 
   });
 });
 
-void test("D3/D7: editing, hiding, removing or making the last qualifying meal optional is rejected", async () => {
+void test("D3/D7: editing, hiding or removing the last active qualifying meal is rejected", async () => {
   const late = {
     ...breakfast,
     servingStart: time("10:30"),
@@ -823,7 +804,7 @@ void test("D3/D7: editing, hiding, removing or making the last qualifying meal o
       {
         field: "timeline",
         message:
-          "Cần ít nhất một bữa bắt buộc đang hoạt động có giờ bắt đầu từ 10:30 (giờ nhận hàng đợt 2) trở đi.",
+          "Cần ít nhất một bữa đang hoạt động có giờ bắt đầu từ 10:30 (giờ nhận hàng đợt 2) trở đi.",
       },
     ],
   };
@@ -835,10 +816,6 @@ void test("D3/D7: editing, hiding, removing or making the last qualifying meal o
     service.update(late.id, { isActive: false }, board),
     error,
   );
-  await assert.rejects(
-    service.update(late.id, { isRequired: false }, board),
-    error,
-  );
   await assert.rejects(service.remove(late.id, board), error);
   assert.deepEqual(mealWrites, []);
 
@@ -846,17 +823,13 @@ void test("D3/D7: editing, hiding, removing or making the last qualifying meal o
     windows: standardWindows,
   }).service;
   assert.equal(
-    (await withLunch.update(late.id, { isRequired: false }, board)).isRequired,
-    false,
-  );
-  assert.equal(
     (await withLunch.update(late.id, { isActive: false }, board)).isActive,
     false,
   );
   await withLunch.remove(late.id, board);
 });
 
-void test("D3: only an active required meal at or after DR2 can satisfy the timeline", async () => {
+void test("D3: any active meal at or after DR2 satisfies the timeline and hidden meals do not count", async () => {
   const early = {
     ...lunch,
     servingStart: time("09:00"),
@@ -870,22 +843,33 @@ void test("D3: only an active required meal at or after DR2 can satisfy the time
   const { service, mealWrites } = fakeDatabase([early, afternoon, hidden], {
     windows: standardWindows,
   });
-  const input = {
-    name: "Bữa muộn",
-    servingStart: "10:30",
-    servingEnd: "11:00",
-  };
-  await assert.rejects(service.create({ ...input, isRequired: false }, board), {
-    statusCode: 400,
-    fields: [
-      { field: "timeline", message: missingSecondBatchMealMessage("10:30") },
-    ],
-  });
-  assert.deepEqual(mealWrites, []);
-  assert.equal(
-    (await service.create({ ...input, isRequired: true }, board)).isRequired,
-    true,
+  await assert.rejects(
+    service.create(
+      {
+        name: "Bữa sáng",
+        servingStart: "07:30",
+        servingEnd: "08:00",
+      },
+      board,
+    ),
+    {
+      statusCode: 400,
+      fields: [
+        { field: "timeline", message: missingSecondBatchMealMessage("10:30") },
+      ],
+    },
   );
+  assert.deepEqual(mealWrites, []);
+  const created = await service.create(
+    {
+      name: "Bữa muộn",
+      servingStart: "10:30",
+      servingEnd: "11:00",
+    },
+    board,
+  );
+  assert.equal(created.servingStart, "10:30");
+  assert.equal("isRequired" in created, false);
 });
 
 void test("D13/D14: unrelated or partial edits preserve all old violations in the error response", async () => {

@@ -10,7 +10,6 @@ const mealSelect = {
   servingEnd: true,
   sortOrder: true,
   isActive: true,
-  isRequired: true,
 } as const satisfies Prisma.SchoolMealSelect;
 
 export type SchoolMealRow = Prisma.SchoolMealGetPayload<{

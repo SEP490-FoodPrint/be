@@ -21,9 +21,6 @@ export const schoolMealCreateSchema = z.strictObject({
   servingEnd: mealTime,
   // Deprecated (TASK-22): đã bỏ hạn nấu xong; chỉ nhận để client cũ không lỗi, máy chủ bỏ qua.
   cookCutoff: mealTime,
-  isRequired: z
-    .boolean({ error: "Loại bữa phải là true hoặc false" })
-    .optional(),
   // Deprecated: chỉ giữ tương thích với client cũ, thứ tự do máy chủ tính.
   sortOrder: z
     .number({ error: "Thứ tự phải là số nguyên từ 1 đến 32767" })

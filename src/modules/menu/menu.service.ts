@@ -1516,20 +1516,23 @@ function createMenuOperations(
   ) {
     const schoolMeals = await cachedSchoolMeals(tx, schoolId, validationCache);
     const previousIds = menu?.optionalMealIds ?? [];
-    const selectedIds = requestedIds ?? previousIds;
+    const defaultIds = schoolMeals
+      .filter((meal) => meal.isActive && meal.deletedAt === null)
+      .map((meal) => meal.id);
+    const selectedIds = requestedIds ?? (menu ? previousIds : defaultIds);
     const removedCodes = new Set<string>();
     const affectedDays = new Map<number, string[]>();
     if (requestedIds !== undefined) {
+      if (!requestedIds.length)
+        throw new MenuMealSelectionError("Thực đơn cần chọn ít nhất một bữa.");
       const byId = new Map(schoolMeals.map((meal) => [meal.id, meal]));
       const invalid = requestedIds.filter((id) => {
         const meal = byId.get(id);
-        return (
-          !meal || meal.isRequired || !meal.isActive || meal.deletedAt !== null
-        );
+        return !meal || !meal.isActive || meal.deletedAt !== null;
       });
       if (invalid.length)
         throw new MenuMealSelectionError(
-          `Bữa tùy chọn không hợp lệ: ${invalid.map((id) => byId.get(id)?.name ?? id).join(", ")}`,
+          `Bữa không hợp lệ: ${invalid.map((id) => byId.get(id)?.name ?? id).join(", ")}`,
         );
 
       const selected = new Set(selectedIds);
@@ -2590,7 +2593,7 @@ function createMenuOperations(
     );
 
     await writeDays(tx, menu.id, input, schoolId, validationCache);
-    if (input.optionalMealIds !== undefined)
+    if (selectedIds.length)
       await repository.replaceOptionalMeals(tx, menu, previousIds, selectedIds);
 
     const saved = await owned(tx, menu.id, schoolId);
@@ -3134,7 +3137,7 @@ function createMenuOperations(
         );
       const optionalMealIds =
         weeklyMenu?.optionalMeals.map((meal) => meal.schoolMealId) ?? [];
-      const requiredCodes = applicableMeals(schoolMeals, optionalMealIds).map(
+      const selectedCodes = applicableMeals(schoolMeals, optionalMealIds).map(
         ({ code }) => code,
       );
       const availableMenus = weeklyMenus.map((menu) => ({
@@ -3187,7 +3190,8 @@ function createMenuOperations(
           dishCount: found?.menuDayDishes?.length ?? 0,
           isComplete:
             !!found &&
-            requiredCodes.every((mealType) =>
+            selectedCodes.length > 0 &&
+            selectedCodes.every((mealType) =>
               found.menuDayDishes.some((dish) => mealCodeOf(dish) === mealType),
             ),
         };

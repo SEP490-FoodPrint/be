@@ -94,7 +94,6 @@ export const menuSchoolMealSelect = {
   name: true,
   sortOrder: true,
   isActive: true,
-  isRequired: true,
   deletedAt: true,
 } as const satisfies Prisma.SchoolMealSelect;
 export const menuOptionalMealSelect = {

@@ -6788,4 +6788,135 @@ void test("versioned migrations on a fresh disposable local PostgreSQL database"
       }
     },
   );
+
+  await context.test(
+    "remove_school_meal_is_required backfills active required meals for open weeks and drops school_meals.is_required",
+    async () => {
+      const migration = "20261231000100_remove_school_meal_is_required";
+      assert(migrationNames.includes(migration));
+      const name = `foodprint_migration_test_drop_req_${randomUUID().replaceAll("-", "").slice(0, 16)}`;
+      await db.query(`CREATE DATABASE "${name}"`);
+      recordLocalTestDatabase(name);
+      const isolated = new URL(url);
+      isolated.pathname = `/${name}`;
+      const client = new Client({ connectionString: isolated.toString() });
+      const one = async (sql: string, values: unknown[] = []) =>
+        (await client.query<{ id: string }>(sql, values)).rows[0].id;
+      try {
+        await client.connect();
+        await client.query(
+          "CREATE SCHEMA IF NOT EXISTS foodprint; SET search_path = foodprint, public;",
+        );
+        for (const previous of migrationNames.filter(
+          (value) => value < migration,
+        ))
+          await client.query(
+            await readFile(
+              path.join(root, "prisma/migrations", previous, "migration.sql"),
+              "utf8",
+            ),
+          );
+
+        const schoolId = await one(
+          "INSERT INTO foodprint.schools(name) VALUES ('Drop required meal school') RETURNING id",
+        );
+        const roleId = await one(
+          "INSERT INTO foodprint.roles(code,name,type) VALUES ('DROP_REQ_MEAL_FIXTURE','Fixture','SCHOOL') ON CONFLICT (code) DO UPDATE SET name = EXCLUDED.name RETURNING id",
+        );
+        const userId = await one(
+          "INSERT INTO foodprint.users(role_id,role_code,school_id,username,email,password_hash,full_name,status) VALUES ($1,'DROP_REQ_MEAL_FIXTURE',$2,'drop-req-user','drop-req@example.test','fixture','Fixture','ACTIVE') RETURNING id",
+          [roleId, schoolId],
+        );
+        const lunchId = await one(
+          "SELECT id FROM foodprint.school_meals WHERE school_id = $1 AND code = 'LUNCH'",
+          [schoolId],
+        );
+        const afternoonId = await one(
+          "SELECT id FROM foodprint.school_meals WHERE school_id = $1 AND code = 'AFTERNOON'",
+          [schoolId],
+        );
+        const optionalMealId = await one(
+          "INSERT INTO foodprint.school_meals(school_id,code,name,sort_order,is_active,is_required) VALUES ($1,'MEAL_3','Bữa sáng',3,true,false) RETURNING id",
+          [schoolId],
+        );
+        const hiddenRequiredId = await one(
+          "INSERT INTO foodprint.school_meals(school_id,code,name,sort_order,is_active,is_required) VALUES ($1,'MEAL_4','Bữa tối ẩn',4,false,true) RETURNING id",
+          [schoolId],
+        );
+
+        const dishId = await one(
+          "INSERT INTO foodprint.dishes(school_id,name,standard_quantity,standard_unit) VALUES ($1,'Cơm trắng',150,'g') RETURNING id",
+          [schoolId],
+        );
+        const pastWeekId = await one(
+          "INSERT INTO foodprint.weekly_menus(school_id,created_by_user_id,week_start_date) VALUES ($1,$2,'2025-01-06') RETURNING id",
+          [schoolId, userId],
+        );
+        const pastDayId = await one(
+          "INSERT INTO foodprint.menu_days(weekly_menu_id,menu_date) VALUES ($1,'2025-01-07') RETURNING id",
+          [pastWeekId],
+        );
+        await client.query(
+          "INSERT INTO foodprint.menu_day_dishes(menu_day_id,dish_id,school_meal_id) VALUES ($1,$2,$3)",
+          [pastDayId, dishId, lunchId],
+        );
+
+        const futureWeekId = await one(
+          "INSERT INTO foodprint.weekly_menus(school_id,created_by_user_id,week_start_date) VALUES ($1,$2,'2030-01-07') RETURNING id",
+          [schoolId, userId],
+        );
+        const futureDayId = await one(
+          "INSERT INTO foodprint.menu_days(weekly_menu_id,menu_date) VALUES ($1,'2030-01-08') RETURNING id",
+          [futureWeekId],
+        );
+        await client.query(
+          "INSERT INTO foodprint.weekly_menu_optional_meals(weekly_menu_id,school_meal_id,school_id,week_start_date) VALUES ($1,$2,$3,'2030-01-07')",
+          [futureWeekId, optionalMealId, schoolId],
+        );
+        await client.query(
+          "INSERT INTO foodprint.menu_day_dishes(menu_day_id,dish_id,school_meal_id) VALUES ($1,$2,$3)",
+          [futureDayId, dishId, optionalMealId],
+        );
+
+        await client.query(
+          await readFile(
+            path.join(root, "prisma/migrations", migration, "migration.sql"),
+            "utf8",
+          ),
+        );
+
+        const pastSelected = await client.query<{ school_meal_id: string }>(
+          "SELECT school_meal_id FROM foodprint.weekly_menu_optional_meals WHERE weekly_menu_id = $1 ORDER BY school_meal_id",
+          [pastWeekId],
+        );
+        assert.deepEqual(
+          pastSelected.rows.map((row) => row.school_meal_id),
+          [lunchId],
+        );
+
+        const futureSelected = await client.query<{ school_meal_id: string }>(
+          "SELECT school_meal_id FROM foodprint.weekly_menu_optional_meals WHERE weekly_menu_id = $1 ORDER BY school_meal_id",
+          [futureWeekId],
+        );
+        assert.deepEqual(
+          futureSelected.rows.map((row) => row.school_meal_id),
+          [lunchId, afternoonId, optionalMealId].sort(),
+        );
+        assert.equal(
+          futureSelected.rows.some(
+            (row) => row.school_meal_id === hiddenRequiredId,
+          ),
+          false,
+        );
+
+        const columnCount = await client.query<{ count: number }>(
+          "SELECT count(*)::int AS count FROM information_schema.columns WHERE table_schema = 'foodprint' AND table_name = 'school_meals' AND column_name = 'is_required'",
+        );
+        assert.equal(columnCount.rows[0].count, 0);
+      } finally {
+        await client.end();
+        await db.query(`DROP DATABASE "${name}"`);
+      }
+    },
+  );
 });

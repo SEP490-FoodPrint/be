@@ -704,7 +704,6 @@ export const kitchenRepository = {
           orderBy: [{ sortOrder: "asc" }, { code: "asc" }],
           select: {
             ...schoolMealSelect,
-            isRequired: true,
             servingEnd: true,
           },
         },

@@ -23,7 +23,6 @@ void test("TC8-2 | kitchen context exposes both seeded meals with unset times", 
     code,
     name: index === 0 ? "Bữa trưa" : "Bữa xế",
     sortOrder: index + 1,
-    isRequired: true,
     servingStart: null,
     servingEnd: null,
   }));

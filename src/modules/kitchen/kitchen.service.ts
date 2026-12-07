@@ -1360,7 +1360,6 @@ export async function readSchoolContext(
       code: meal.code,
       name: meal.name,
       sortOrder: meal.sortOrder,
-      isRequired: meal.isRequired,
       servingStart: formatMealTime(meal.servingStart),
       servingEnd: formatMealTime(meal.servingEnd),
     })),

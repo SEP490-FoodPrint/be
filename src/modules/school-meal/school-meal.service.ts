@@ -70,7 +70,6 @@ function toResponse(row: SchoolMealRow, inUse: boolean): SchoolMealResponseDTO {
     servingEnd: formatMealTime(row.servingEnd),
     sortOrder: row.sortOrder,
     isActive: row.isActive,
-    isRequired: row.isRequired,
     isDefault: isLegacyMealCode(row.code),
     inUse,
   };
@@ -284,7 +283,6 @@ export function createSchoolMealService(
           servingStart: parseMealTime(input.servingStart ?? null),
           servingEnd: parseMealTime(input.servingEnd ?? null),
           isActive: true,
-          isRequired: input.isRequired ?? true,
         };
         validateTimes(fields);
         const remaining = meals.filter((meal) => meal.deletedAt === null);
@@ -311,12 +309,6 @@ export function createSchoolMealService(
     ): Promise<SchoolMealResponseDTO> {
       return writeForSchool(principal, async (tx, schoolId) => {
         const meal = await findEditableMeal(tx, schoolId, id);
-        if (input.isRequired === false && isLegacyMealCode(meal.code))
-          throw new HttpError(
-            422,
-            "Bữa mặc định luôn là bữa bắt buộc.",
-            "DEFAULT_MEAL_REQUIRED",
-          );
         if (input.isActive === false && isLegacyMealCode(meal.code))
           throw new HttpError(409, "Không thể ẩn bữa ăn mặc định.");
 
@@ -331,7 +323,6 @@ export function createSchoolMealService(
               ? meal.servingEnd
               : parseMealTime(input.servingEnd),
           isActive: input.isActive ?? meal.isActive,
-          isRequired: input.isRequired ?? meal.isRequired,
         };
         validateTimes(fields);
         const meals = await repository.listForValidation(tx, schoolId);
