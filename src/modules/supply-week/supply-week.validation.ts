@@ -83,52 +83,79 @@ export function normalizeDriverPhone(value: string) {
   return digits;
 }
 
+const vehiclePlateSchema = z
+  .string({ error: "Biển số xe là bắt buộc" })
+  .trim()
+  .min(1, { error: "Biển số xe không được để trống" })
+  .max(40, { error: "Biển số xe chỉ nhận tối đa 40 ký tự" });
+const driverNameSchema = z
+  .string({ error: "Tên tài xế là bắt buộc" })
+  .trim()
+  .transform((value) => value.replace(/\s+/g, " "))
+  .pipe(
+    z
+      .string()
+      .min(2, { error: "Tên tài xế phải có ít nhất 2 ký tự" })
+      .max(100, { error: "Tên tài xế chỉ nhận tối đa 100 ký tự" })
+      .regex(DRIVER_NAME_PATTERN, {
+        error: "Tên tài xế chỉ gồm chữ cái và khoảng trắng",
+      }),
+  );
+const driverPhoneSchema = z
+  .string({ error: "Số điện thoại tài xế là bắt buộc" })
+  .trim()
+  .transform(normalizeDriverPhone)
+  .pipe(
+    z.string().regex(DRIVER_PHONE_PATTERN, {
+      error:
+        "Số điện thoại tài xế không hợp lệ (di động Việt Nam 10 số, ví dụ 0912345678)",
+    }),
+  );
+const sourcesSchema = z
+  .array(
+    z.strictObject({
+      ingredientEntryId: requestUuidSchema,
+      sourceFacilityId: requestUuidSchema,
+    }),
+    { error: "Danh sách nguồn cung ứng phải là mảng" },
+  )
+  .min(1, { error: "Chọn cơ sở cung ứng cho từng nguyên liệu" })
+  .max(200, { error: "Tối đa 200 nguyên liệu" })
+  .refine(
+    (sources) =>
+      new Set(sources.map((source) => source.ingredientEntryId)).size ===
+      sources.length,
+    "Mỗi nguyên liệu chỉ chọn một cơ sở cung ứng",
+  );
+
 export const supplyWeekAcceptBodySchema = z.strictObject({
-  vehiclePlate: z
-    .string({ error: "Biển số xe là bắt buộc" })
-    .trim()
-    .min(1, { error: "Biển số xe không được để trống" })
-    .max(40, { error: "Biển số xe chỉ nhận tối đa 40 ký tự" }),
-  driverName: z
-    .string({ error: "Tên tài xế là bắt buộc" })
-    .trim()
-    .transform((value) => value.replace(/\s+/g, " "))
-    .pipe(
-      z
-        .string()
-        .min(2, { error: "Tên tài xế phải có ít nhất 2 ký tự" })
-        .max(100, { error: "Tên tài xế chỉ nhận tối đa 100 ký tự" })
-        .regex(DRIVER_NAME_PATTERN, {
-          error: "Tên tài xế chỉ gồm chữ cái và khoảng trắng",
-        }),
-    ),
-  driverPhone: z
-    .string({ error: "Số điện thoại tài xế là bắt buộc" })
-    .trim()
-    .transform(normalizeDriverPhone)
-    .pipe(
-      z.string().regex(DRIVER_PHONE_PATTERN, {
-        error:
-          "Số điện thoại tài xế không hợp lệ (di động Việt Nam 10 số, ví dụ 0912345678)",
-      }),
-    ),
-  sources: z
-    .array(
-      z.strictObject({
-        ingredientEntryId: requestUuidSchema,
-        sourceFacilityId: requestUuidSchema,
-      }),
-      { error: "Danh sách nguồn cung ứng phải là mảng" },
-    )
-    .min(1, { error: "Chọn cơ sở cung ứng cho từng nguyên liệu" })
-    .max(200, { error: "Tối đa 200 nguyên liệu" })
-    .refine(
-      (sources) =>
-        new Set(sources.map((source) => source.ingredientEntryId)).size ===
-        sources.length,
-      "Mỗi nguyên liệu chỉ chọn một cơ sở cung ứng",
-    ),
+  vehiclePlate: vehiclePlateSchema,
+  driverName: driverNameSchema,
+  driverPhone: driverPhoneSchema,
+  sources: sourcesSchema,
 });
+
+export const supplyWeekDeliveryParamsSchema = z.strictObject({
+  id: requestUuidSchema,
+  deliveryId: requestUuidSchema,
+});
+
+/** NCC sửa chuyến của một ngày (specs/weekly-delivery-day-edit): chỉ gửi phần muốn đổi. */
+export const supplyWeekDeliveryUpdateBodySchema = z
+  .strictObject({
+    vehiclePlate: vehiclePlateSchema.optional(),
+    driverName: driverNameSchema.optional(),
+    driverPhone: driverPhoneSchema.optional(),
+    sources: sourcesSchema.optional(),
+  })
+  .refine(
+    (value) =>
+      value.vehiclePlate !== undefined ||
+      value.driverName !== undefined ||
+      value.driverPhone !== undefined ||
+      value.sources !== undefined,
+    "Không có thông tin cần sửa",
+  );
 
 export const supplyWeekEmptySchema = z.strictObject({});
 
@@ -148,3 +175,7 @@ export const validateSupplyWeekAcceptBody = (value: unknown) =>
   parseRequest(supplyWeekAcceptBodySchema, value);
 export const validateSupplyWeekEmptyQuery = (value: unknown) =>
   parseRequest(supplyWeekEmptySchema, value);
+export const validateSupplyWeekDeliveryParams = (value: unknown) =>
+  parseRequest(supplyWeekDeliveryParamsSchema, value);
+export const validateSupplyWeekDeliveryUpdateBody = (value: unknown) =>
+  parseRequest(supplyWeekDeliveryUpdateBodySchema, value);

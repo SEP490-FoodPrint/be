@@ -48,6 +48,8 @@ import type {
   SupplyWeekCreateRequestDTO,
   SupplyWeekDayParamsRequestDTO,
   SupplyWeekDayUpdateRequestDTO,
+  SupplyWeekDeliveryParamsRequestDTO,
+  SupplyWeekDeliveryUpdateRequestDTO,
   SupplyWeekListQueryRequestDTO,
   SupplyWeekParamsRequestDTO,
   SupplyWeekQueryRequestDTO,
@@ -153,6 +155,14 @@ export function weekStatus(statuses: readonly string[]): SupplyWeekStatus {
   return "ACCEPTED";
 }
 
+/** NCC sửa được chuyến tuần tới khi trường xác nhận xe đến (specs/weekly-delivery-day-edit). */
+function supplierCanEdit(delivery: { status: string; arrivedAt: Date | null }) {
+  return (
+    (delivery.status === "PREPARING" || delivery.status === "IN_TRANSIT") &&
+    delivery.arrivedAt === null
+  );
+}
+
 export function mapSupplyWeek(
   row: SupplyWeekRow,
   today: Date,
@@ -183,6 +193,19 @@ export function mapSupplyWeek(
               status: delivery.status,
               expectedArrivalAt:
                 delivery.expectedArrivalAt?.toISOString() ?? null,
+              vehiclePlate:
+                delivery.vehiclePlate ??
+                delivery.plannedVehiclePlate ??
+                row.vehiclePlate,
+              driverName: delivery.driverName ?? row.driverName,
+              driverPhone: delivery.driverPhone ?? row.driverPhone,
+              arrivedAt: delivery.arrivedAt?.toISOString() ?? null,
+              supplierEditable: supplierCanEdit(delivery),
+              sources: delivery.deliveryItems.map((item) => ({
+                ingredientEntryId: item.ingredientEntryId ?? "",
+                sourceFacilityId: item.sourceFacilityId,
+                sourceFacilityName: item.sourceFacilityNameSnapshot,
+              })),
             }
           : null,
         items: request.supplyRequestItems.map((item) => ({
@@ -290,7 +313,7 @@ type Dependencies = {
   renderQrBatch: (urls: readonly string[]) => Promise<unknown>;
   proofs: Pick<
     typeof blockchainProofService,
-    "prepareDeliveryDeclared" | "scheduleAnchor"
+    "prepareDeliveryDeclared" | "prepareDeliveryRedeclared" | "scheduleAnchor"
   >;
   /** Kho dữ liệu dùng chung với luồng theo ngày: danh mục nguyên liệu trường, tiếp nhận đơn, phiếu giao. */
   intake: Pick<typeof orderIntakeRepository, "findEntries">;
@@ -417,6 +440,9 @@ export function createSupplyWeekService(overrides: Partial<Dependencies> = {}) {
           supplierName: item.supplierName,
           quantity: orderQuantity(item),
           carryOverQuantity: round3(item.carryOverQuantity),
+          ...(item.sampleExtraQuantity
+            ? { sampleExtraQuantity: round3(item.sampleExtraQuantity) }
+            : {}),
         })),
     };
   }
@@ -447,6 +473,15 @@ export function createSupplyWeekService(overrides: Partial<Dependencies> = {}) {
         }
         row.total = round3(row.total + item.quantity);
         row.byDate[day.date] = item.quantity;
+        if (item.sampleExtraQuantity) {
+          row.sampleByDate = {
+            ...row.sampleByDate,
+            [day.date]: item.sampleExtraQuantity,
+          };
+          row.sampleTotal = round3(
+            (row.sampleTotal ?? 0) + item.sampleExtraQuantity,
+          );
+        }
         suppliers.set(item.supplierId, supplier);
       }
     return [...suppliers.values()]
@@ -991,6 +1026,144 @@ export function createSupplyWeekService(overrides: Partial<Dependencies> = {}) {
     },
 
     /**
+     * NCC sửa nguồn cung, biển số, tài xế của chuyến một ngày (specs/weekly-delivery-day-edit) tới khi trường
+     * xác nhận xe đến. Chuyến đã "đang giao" mà đổi nguồn hoặc biển số thì ghi bản khai báo lại.
+     */
+    async updateDelivery(
+      principal: AuthPrincipal,
+      params: SupplyWeekDeliveryParamsRequestDTO,
+      body: SupplyWeekDeliveryUpdateRequestDTO,
+    ): Promise<SupplyWeekResponseDTO> {
+      assertSupplierActor(principal);
+      assertPermission(principal, "delivery.manage");
+      const db = await databaseOperation(deps.connect);
+      let proof: ProofRef | null = null;
+      const result = await authorizationTransaction(db, async (tx) => {
+        proof = null;
+        const actor = await loadPrincipal(principal.id, tx);
+        assertSupplierActor(actor);
+        if (actor.supplierId !== principal.supplierId)
+          throw new HttpError(
+            403,
+            "Quyền tài khoản vừa thay đổi. Tải lại trang.",
+          );
+        assertPermission(actor, "delivery.manage");
+        const supplierId = actor.supplierId;
+        const week = await deps.repository.find(tx, {
+          id: params.id,
+          supplierId,
+        });
+        if (!week)
+          throw new HttpError(404, "Không tìm thấy yêu cầu nhập hàng tuần");
+        await deps.repository.lockWeek(tx, week.id);
+        const delivery = await deps.repository.findWeekDelivery(
+          tx,
+          week.id,
+          params.deliveryId,
+        );
+        if (!delivery)
+          throw new HttpError(404, "Không tìm thấy chuyến giao của tuần");
+        if (delivery.arrivedAt !== null)
+          throw new HttpError(
+            409,
+            "Trường đã xác nhận xe đến, không sửa được chuyến.",
+          );
+        if (!supplierCanEdit(delivery))
+          throw new HttpError(409, "Chuyến này không còn sửa được.");
+
+        const itemByEntry = new Map(
+          delivery.deliveryItems.map((item) => [item.ingredientEntryId, item]),
+        );
+        const sourceChanges = (body.sources ?? []).flatMap((source) => {
+          const item = itemByEntry.get(source.ingredientEntryId);
+          if (!item)
+            throw new HttpError(400, "Có nguyên liệu không thuộc chuyến này.");
+          return item.sourceFacilityId === source.sourceFacilityId
+            ? []
+            : [{ item, facilityId: source.sourceFacilityId }];
+        });
+        if (sourceChanges.length) {
+          const facilityIds = [
+            ...new Set(sourceChanges.map((change) => change.facilityId)),
+          ];
+          await deps.deliveries.lockSourceFacilities(
+            tx,
+            supplierId,
+            facilityIds,
+          );
+          const facilities = new Map(
+            (
+              await deps.deliveries.findSourceFacilitiesByIds(tx, facilityIds)
+            ).map((facility) => [facility.id, facility]),
+          );
+          for (const id of facilityIds) {
+            const facility = facilities.get(id);
+            if (!facility || facility.supplierId !== supplierId)
+              throw new HttpError(
+                404,
+                "Không tìm thấy cơ sở cung cấp thuộc nhà cung cấp",
+              );
+            if (facility.status !== "ACTIVE")
+              throw new HttpError(409, "Cơ sở cung cấp đang ngừng hoạt động");
+          }
+          if (delivery.supplyRequestId)
+            await deps.guard.assertAccess(tx, principal, {
+              operation: "START_ORDER_PROCESSING",
+              orderId: delivery.supplyRequestId,
+              requiredPermission: "delivery.manage",
+              sourceFacilityIds: facilityIds,
+            });
+          for (const change of sourceChanges)
+            await deps.repository.updateItemSource(
+              tx,
+              change.item.id,
+              facilities.get(change.facilityId)!,
+            );
+        }
+
+        const inTransit = delivery.status === "IN_TRANSIT";
+        const currentPlate = inTransit
+          ? delivery.vehiclePlate
+          : (delivery.plannedVehiclePlate ?? week.vehiclePlate);
+        const plateChanged =
+          body.vehiclePlate !== undefined && body.vehiclePlate !== currentPlate;
+        const nameChanged =
+          body.driverName !== undefined &&
+          body.driverName !== (delivery.driverName ?? week.driverName);
+        const phoneChanged =
+          body.driverPhone !== undefined &&
+          body.driverPhone !== (delivery.driverPhone ?? week.driverPhone);
+        if (
+          !sourceChanges.length &&
+          !plateChanged &&
+          !nameChanged &&
+          !phoneChanged
+        )
+          throw new HttpError(400, "Không có thông tin nào thay đổi.");
+        if (plateChanged || nameChanged || phoneChanged)
+          await deps.repository.updateDeliveryTransport(tx, delivery.id, {
+            ...(plateChanged
+              ? inTransit
+                ? { vehiclePlate: body.vehiclePlate }
+                : { plannedVehiclePlate: body.vehiclePlate }
+              : {}),
+            ...(nameChanged ? { driverName: body.driverName } : {}),
+            ...(phoneChanged ? { driverPhone: body.driverPhone } : {}),
+          });
+        // Đã niêm phong khai báo lúc chuyển "đang giao": nguồn cung và biển số nằm trong bản khai báo.
+        if (inTransit && (sourceChanges.length || plateChanged))
+          proof = await deps.proofs.prepareDeliveryRedeclared(
+            tx,
+            delivery.id,
+            actor.id,
+          );
+        return readWeek(tx, { id: week.id });
+      });
+      deps.proofs.scheduleAnchor(proof);
+      return result;
+    },
+
+    /**
      * Tới ngày giao: chuyển phiếu giao của yêu cầu tuần sang "đang giao" với giờ đến = giờ giao của ngày
      * và biển số NCC đã nhập; ghi bằng chứng khai báo như bước xuất hàng.
      */
@@ -1003,7 +1176,8 @@ export function createSupplyWeekService(overrides: Partial<Dependencies> = {}) {
       let dispatched = 0;
       for (const row of rows) {
         const request = row.SupplyRequest;
-        const plate = request?.week?.vehiclePlate;
+        // Biển số NCC sửa riêng cho ngày này (specs/weekly-delivery-day-edit), thiếu thì theo tuần.
+        const plate = row.plannedVehiclePlate ?? request?.week?.vehiclePlate;
         const actorId = request?.week?.acceptedByUserId;
         if (!request?.requestedDeliveryDate || !plate || !actorId) continue;
         let proof: ProofRef | null = null;

@@ -403,7 +403,7 @@ export function createOrganizationService(
           if (weeklyLocked && input.batch1OrderMode === "WEEKLY_AUTO")
             throw new HttpError(
               409,
-              "Trường có bữa giữa Đợt 1 và Đợt 2 (bữa sáng) nên phải nhập hàng Đợt 1 theo ngày.",
+              "Không chọn được “Đặt theo tuần”: trường có bữa sáng nên Đợt 1 phải đặt theo ngày, theo số suất GVCN chốt mỗi ngày. Chỉ cần một khối có bữa sáng là cả trường áp dụng.",
             );
           const changes: Partial<typeof current> = {};
           if (

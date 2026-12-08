@@ -89,7 +89,20 @@ function mapDetail(
     for (const placement of day.menuDayDishes) {
       const mealType = mealCodeOf(placement);
       const dishes = dishesByMeal.get(mealType) ?? [];
+      const mealGroups = (day.portionGroups ?? []).filter(
+        (group) => group.schoolMeal.code === mealType,
+      );
+      const inGroup = (group: (typeof mealGroups)[number]) =>
+        group.dishes.some(({ dishId }) => dishId === placement.dishId);
+      const specialPortionGroups = mealGroups.some(
+        (group) => group.isDefault && inGroup(group),
+      )
+        ? []
+        : mealGroups
+            .filter((group) => !group.isDefault && inGroup(group))
+            .map((group) => group.name);
       dishes.push({
+        ...(specialPortionGroups.length ? { specialPortionGroups } : {}),
         name: placement.Dish.name,
         description: placement.Dish.description,
         supplier:

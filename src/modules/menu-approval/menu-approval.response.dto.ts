@@ -2,6 +2,8 @@ export interface MenuApprovalDishResponseDTO {
   name: string;
   description: string | null;
   supplier: string | null;
+  /** Món chỉ có ở nhóm suất riêng (không thuộc suất thường): tên các nhóm suất riêng. */
+  specialPortionGroups?: string[];
 }
 
 export interface MenuApprovalDayResponseDTO {

@@ -60,6 +60,19 @@ export const supplyWeekSelect = {
           deliveryNo: true,
           status: true,
           expectedArrivalAt: true,
+          arrivedAt: true,
+          vehiclePlate: true,
+          plannedVehiclePlate: true,
+          driverName: true,
+          driverPhone: true,
+          deliveryItems: {
+            orderBy: { id: "asc" },
+            select: {
+              ingredientEntryId: true,
+              sourceFacilityId: true,
+              sourceFacilityNameSnapshot: true,
+            },
+          },
         },
       },
     },
@@ -388,6 +401,66 @@ export const supplyWeekRepository = {
     });
   },
 
+  /** Chuyến của yêu cầu tuần mà NCC muốn sửa (specs/weekly-delivery-day-edit), khóa dòng chuyến. */
+  async findWeekDelivery(tx: Tx, weekId: string, deliveryId: string) {
+    await tx.$queryRaw`SELECT id FROM foodprint.deliveries WHERE id = ${deliveryId}::uuid FOR UPDATE`;
+    return tx.delivery.findFirst({
+      where: { id: deliveryId, SupplyRequest: { weekId } },
+      select: {
+        id: true,
+        status: true,
+        arrivedAt: true,
+        vehiclePlate: true,
+        plannedVehiclePlate: true,
+        driverName: true,
+        driverPhone: true,
+        supplyRequestId: true,
+        deliveryItems: {
+          select: {
+            id: true,
+            ingredientEntryId: true,
+            sourceFacilityId: true,
+            ingredientNameSnapshot: true,
+          },
+        },
+      },
+    });
+  },
+
+  /** Đổi cơ sở cung ứng của một dòng giao và lô đi kèm. */
+  async updateItemSource(
+    tx: Tx,
+    deliveryItemId: string,
+    facility: { id: string; name: string; facilityCode: string | null },
+  ) {
+    await tx.deliveryItem.update({
+      where: { id: deliveryItemId },
+      data: {
+        sourceFacilityId: facility.id,
+        sourceFacilityNameSnapshot: facility.name,
+        sourceFacilityCodeSnapshot: facility.facilityCode,
+      },
+      select: { id: true },
+    });
+    await tx.ingredientLot.updateMany({
+      where: { deliveryItemId },
+      data: { sourceFacilityId: facility.id },
+    });
+  },
+
+  updateDeliveryTransport(
+    tx: Tx,
+    id: string,
+    data: {
+      vehiclePlate?: string;
+      plannedVehiclePlate?: string;
+      driverName?: string;
+      driverPhone?: string;
+    },
+  ) {
+    return tx.delivery.update({ where: { id }, data, select: { id: true } });
+  },
+
   /** Phiếu giao của yêu cầu tuần đã tới ngày giao mà chưa chuyển "đang giao". */
   dueDeliveries(db: Db, today: Date) {
     return db.delivery.findMany({
@@ -405,6 +478,7 @@ export const supplyWeekRepository = {
       select: {
         id: true,
         supplierId: true,
+        plannedVehiclePlate: true,
         SupplyRequest: {
           select: {
             requestedDeliveryDate: true,

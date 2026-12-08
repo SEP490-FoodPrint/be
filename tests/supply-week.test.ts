@@ -14,6 +14,7 @@ import {
   validateSupplyWeekAcceptBody,
   validateSupplyWeekCreateBody,
   validateSupplyWeekDayUpdateBody,
+  validateSupplyWeekDeliveryUpdateBody,
 } from "../src/modules/supply-week/supply-week.validation";
 
 const D = Prisma.Decimal;
@@ -220,6 +221,12 @@ function fakeStore(
           ...d,
           deliveryNo: "FP-DE-00001",
           expectedArrivalAt: null,
+          arrivedAt: null,
+          vehiclePlate: null,
+          plannedVehiclePlate: null,
+          driverName: null,
+          driverPhone: null,
+          deliveryItems: [],
         })),
     })),
   });
@@ -767,6 +774,7 @@ void test("tới ngày giao: phiếu giao tự chuyển đang giao với giờ �
         proofs.push(id);
         return Promise.resolve(null);
       },
+      prepareDeliveryRedeclared: () => Promise.resolve(null),
       scheduleAnchor: () => undefined,
     },
   });
@@ -827,4 +835,237 @@ void test("tiếp nhận tuần: kiểm tra tên và số điện thoại tài x
       (error: { fields?: { message: string }[] }) =>
         (error.fields ?? []).some((field) => message.test(field.message)),
     );
+});
+
+// specs/weekly-delivery-day-edit: NCC sửa nguồn cung, biển số, tài xế cho một ngày.
+const FACILITY_B = "00000000-0000-4000-8000-0000000000f2";
+const DELIVERY_ID = "00000000-0000-4000-8000-0000000000d1";
+
+function editFixture(
+  delivery: {
+    status: string;
+    arrivedAt?: Date | null;
+    vehiclePlate?: string | null;
+  },
+  facilityStatus = "ACTIVE",
+) {
+  const store = fakeStore();
+  store.state.weeks.push({
+    id: WEEK_ID,
+    code: "FP-WR-00001",
+    vehiclePlate: "51C-111.11",
+    driverName: "Nguyễn Văn A",
+    driverPhone: "0912345678",
+  });
+  const calls = {
+    sources: [] as { itemId: string; facilityId: string }[],
+    transport: [] as Record<string, string | undefined>[],
+    redeclared: [] as string[],
+  };
+  const repo = store.repository as unknown as Record<string, unknown>;
+  repo.find = () => Promise.resolve(fakeRow(store));
+  repo.lockWeek = () => Promise.resolve();
+  repo.findWeekDelivery = () =>
+    Promise.resolve({
+      id: DELIVERY_ID,
+      status: delivery.status,
+      arrivedAt: delivery.arrivedAt ?? null,
+      vehiclePlate: delivery.vehiclePlate ?? null,
+      plannedVehiclePlate: null,
+      driverName: null,
+      driverPhone: null,
+      supplyRequestId: "r1",
+      deliveryItems: [
+        {
+          id: "item-1",
+          ingredientEntryId: ENTRY,
+          sourceFacilityId: FACILITY,
+          ingredientNameSnapshot: "Thịt gà",
+        },
+      ],
+    });
+  repo.updateItemSource = (
+    _tx: unknown,
+    itemId: string,
+    facility: { id: string },
+  ) => {
+    calls.sources.push({ itemId, facilityId: facility.id });
+    return Promise.resolve();
+  };
+  repo.updateDeliveryTransport = (
+    _tx: unknown,
+    _id: string,
+    data: Record<string, string | undefined>,
+  ) => {
+    calls.transport.push(data);
+    return Promise.resolve({ id: DELIVERY_ID });
+  };
+  const svc = service(store, {
+    deliveries: {
+      lockSourceFacilities: () => Promise.resolve(),
+      findSourceFacilitiesByIds: () =>
+        Promise.resolve([
+          {
+            id: FACILITY_B,
+            supplierId: SUPPLIER,
+            status: facilityStatus,
+            name: "Trại B",
+            facilityCode: "SF-2",
+          },
+        ] as never),
+    } as never,
+    proofs: {
+      prepareDeliveryDeclared: () => Promise.resolve(null),
+      prepareDeliveryRedeclared: (_tx, id) => {
+        calls.redeclared.push(id);
+        return Promise.resolve(null);
+      },
+      scheduleAnchor: () => undefined,
+    },
+  });
+  return { svc, calls };
+}
+
+function fakeRow(store: ReturnType<typeof fakeStore>) {
+  const week = store.state.weeks[0];
+  return {
+    id: WEEK_ID,
+    code: week.code,
+    schoolId: SCHOOL,
+    supplierId: SUPPLIER,
+    weekStartDate: new Date("2026-12-07T00:00:00.000Z"),
+    note: null,
+    vehiclePlate: week.vehiclePlate,
+    driverName: week.driverName ?? null,
+    driverPhone: week.driverPhone ?? null,
+    acceptedAt: null,
+    createdAt: NOW,
+    school: { id: SCHOOL, name: "TH A" },
+    supplier: { id: SUPPLIER, name: "NCC Tươi" },
+    acceptedByUser: null,
+    sources: [],
+    requests: [],
+  };
+}
+
+const params = { id: WEEK_ID, deliveryId: DELIVERY_ID };
+
+void test("sửa chuyến tuần chưa xuất: biển số lưu riêng cho ngày, đổi nguồn cập nhật dòng giao, không khai báo lại", async () => {
+  const { svc, calls } = editFixture({ status: "PREPARING" });
+  await svc.updateDelivery(supplierUser, params, {
+    vehiclePlate: "51C-222.22",
+    driverName: "Trần Văn B",
+    sources: [{ ingredientEntryId: ENTRY, sourceFacilityId: FACILITY_B }],
+  });
+  assert.deepEqual(calls.sources, [
+    { itemId: "item-1", facilityId: FACILITY_B },
+  ]);
+  assert.deepEqual(calls.transport, [
+    { plannedVehiclePlate: "51C-222.22", driverName: "Trần Văn B" },
+  ]);
+  assert.deepEqual(calls.redeclared, []);
+});
+
+void test("sửa chuyến tuần đang giao: đổi nguồn hoặc biển số thì khai báo lại; chỉ đổi tài xế thì không", async () => {
+  const transit = editFixture({
+    status: "IN_TRANSIT",
+    vehiclePlate: "51C-111.11",
+  });
+  await transit.svc.updateDelivery(supplierUser, params, {
+    vehiclePlate: "51C-333.33",
+  });
+  assert.deepEqual(transit.calls.transport, [{ vehiclePlate: "51C-333.33" }]);
+  assert.deepEqual(transit.calls.redeclared, [DELIVERY_ID]);
+
+  const driverOnly = editFixture({
+    status: "IN_TRANSIT",
+    vehiclePlate: "51C-111.11",
+  });
+  await driverOnly.svc.updateDelivery(supplierUser, params, {
+    driverPhone: "0987654321",
+  });
+  assert.deepEqual(driverOnly.calls.transport, [{ driverPhone: "0987654321" }]);
+  assert.deepEqual(driverOnly.calls.redeclared, []);
+});
+
+void test("sửa chuyến tuần: khóa khi trường đã xác nhận xe đến, không đổi gì, nguyên liệu lạ hoặc cơ sở ngừng", async () => {
+  const arrived = editFixture({
+    status: "ARRIVED",
+    arrivedAt: new Date("2026-12-07T23:00:00.000Z"),
+  });
+  await assert.rejects(
+    arrived.svc.updateDelivery(supplierUser, params, {
+      driverName: "Lê Văn C",
+    }),
+    { statusCode: 409, message: /xác nhận xe đến/ },
+  );
+  const same = editFixture({ status: "PREPARING" });
+  await assert.rejects(
+    same.svc.updateDelivery(supplierUser, params, {
+      vehiclePlate: "51C-111.11",
+      sources: [{ ingredientEntryId: ENTRY, sourceFacilityId: FACILITY }],
+    }),
+    { statusCode: 400, message: /Không có thông tin nào thay đổi/ },
+  );
+  await assert.rejects(
+    same.svc.updateDelivery(supplierUser, params, {
+      sources: [{ ingredientEntryId: FACILITY_B, sourceFacilityId: FACILITY }],
+    }),
+    { statusCode: 400, message: /không thuộc chuyến/ },
+  );
+  const stopped = editFixture({ status: "PREPARING" }, "INACTIVE");
+  await assert.rejects(
+    stopped.svc.updateDelivery(supplierUser, params, {
+      sources: [{ ingredientEntryId: ENTRY, sourceFacilityId: FACILITY_B }],
+    }),
+    { statusCode: 409, message: /ngừng hoạt động/ },
+  );
+  assert.deepEqual(stopped.calls.sources, []);
+});
+
+void test("sửa chuyến tuần: phải gửi ít nhất một thông tin, tài xế/SĐT kiểm tra như lúc tiếp nhận", () => {
+  assert.throws(() => validateSupplyWeekDeliveryUpdateBody({}), {
+    statusCode: 400,
+  });
+  assert.equal(
+    validateSupplyWeekDeliveryUpdateBody({ driverPhone: "+84 987 654 321" })
+      .driverPhone,
+    "0987654321",
+  );
+  assert.throws(() =>
+    validateSupplyWeekDeliveryUpdateBody({ driverPhone: "12345" }),
+  );
+});
+
+void test("tới ngày giao: dùng biển số NCC đã sửa riêng cho ngày thay biển số tuần", async () => {
+  const store = fakeStore();
+  const plates: string[] = [];
+  store.repository.dueDeliveries = (() =>
+    Promise.resolve([
+      {
+        id: "d-r1",
+        supplierId: SUPPLIER,
+        plannedVehiclePlate: "51C-999.99",
+        SupplyRequest: {
+          requestedDeliveryDate: new Date("2026-12-07T00:00:00.000Z"),
+          requestedDeliveryTime: timeValue("06:15"),
+          week: { vehiclePlate: "51C", acceptedByUserId: supplierUser.id },
+        },
+      },
+    ])) as never;
+  const svc = service(store, {
+    deliveries: {
+      dispatchDelivery: (_tx: unknown, command: { vehiclePlate: string }) => {
+        plates.push(command.vehiclePlate);
+        return Promise.resolve(1);
+      },
+    } as never,
+    proofs: {
+      prepareDeliveryDeclared: () => Promise.resolve(null),
+      prepareDeliveryRedeclared: () => Promise.resolve(null),
+      scheduleAnchor: () => undefined,
+    },
+  });
+  assert.equal(await svc.dispatchDue(), 1);
+  assert.deepEqual(plates, ["51C-999.99"]);
 });

@@ -20,6 +20,15 @@ export const approvalDetailInclude = {
   menuDays: {
     orderBy: { menuDate: "asc" as const },
     include: {
+      // Nhóm suất riêng (dị ứng) để BGH thấy món nào chỉ dành cho suất riêng
+      portionGroups: {
+        select: {
+          name: true,
+          isDefault: true,
+          schoolMeal: { select: { code: true } },
+          dishes: { select: { dishId: true } },
+        },
+      },
       menuDayDishes: {
         orderBy: { displayOrder: "asc" as const },
         include: {

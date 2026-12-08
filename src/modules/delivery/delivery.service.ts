@@ -120,6 +120,10 @@ export function createDeliveryService(
           status: row.status,
           preparationStage: row.preparationStage ?? null,
           vehiclePlate: row.vehiclePlate ?? null,
+          driverName:
+            row.driverName ?? row.SupplyRequest?.week?.driverName ?? null,
+          driverPhone:
+            row.driverPhone ?? row.SupplyRequest?.week?.driverPhone ?? null,
           expectedArrivalAt: row.expectedArrivalAt?.toISOString() ?? null,
           arrivedAt: row.arrivedAt?.toISOString() ?? null,
           receivedAt: row.receivedAt?.toISOString() ?? null,
@@ -399,6 +403,8 @@ function inspectionDTO(
     arrivedAt: row.arrivedAt?.toISOString() ?? null,
     receivedAt: row.receivedAt?.toISOString() ?? null,
     vehiclePlate: row.vehiclePlate,
+    driverName: row.driverName ?? source?.week?.driverName ?? null,
+    driverPhone: row.driverPhone ?? source?.week?.driverPhone ?? null,
     note: row.note,
     currentRole: principal.role,
     currentTier,

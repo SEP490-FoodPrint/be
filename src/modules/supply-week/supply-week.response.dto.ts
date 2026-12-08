@@ -7,6 +7,8 @@ export interface SupplyWeekDemandItemDTO {
   supplierName: string;
   quantity: number;
   carryOverQuantity: number;
+  /** Phần mẫu đặt thêm cho mẻ quá nhỏ để cắt mẫu, đã gồm trong quantity (specs/weekly-delivery-day-edit FR-C011). */
+  sampleExtraQuantity?: number;
 }
 
 export interface SupplyWeekDemandDayDTO {
@@ -29,6 +31,9 @@ export interface SupplyWeekSupplierTotalDTO {
     unit: string;
     total: number;
     byDate: Record<string, number>;
+    /** Phần mẫu đặt thêm theo ngày và cả tuần (đã gồm trong byDate/total); thiếu = 0. */
+    sampleByDate?: Record<string, number>;
+    sampleTotal?: number;
   }[];
 }
 
@@ -62,6 +67,18 @@ export interface SupplyWeekDayDTO {
     deliveryNo: string;
     status: string;
     expectedArrivalAt: string | null;
+    /** Biển số, tài xế đang áp dụng cho chuyến: sửa riêng của ngày, thiếu thì theo tuần. */
+    vehiclePlate: string | null;
+    driverName: string | null;
+    driverPhone: string | null;
+    arrivedAt: string | null;
+    /** NCC còn sửa được nguồn cung/xe của chuyến (chưa hủy, trường chưa xác nhận xe đến). */
+    supplierEditable: boolean;
+    sources: {
+      ingredientEntryId: string;
+      sourceFacilityId: string | null;
+      sourceFacilityName: string | null;
+    }[];
   } | null;
   items: {
     ingredientEntryId: string;

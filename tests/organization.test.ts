@@ -747,7 +747,7 @@ void test("batch1-auto-send: trường có bữa sáng bị khóa theo tuần; b
       validateBatch1OrderMode({ batch1OrderMode: "WEEKLY_AUTO" }),
       board,
     ),
-    { statusCode: 409, message: /phải nhập hàng Đợt 1 theo ngày/ },
+    { statusCode: 409, message: /Đợt 1 phải đặt theo ngày/ },
   );
   assert.equal((await service.getBatch1OrderMode(board)).weeklyLocked, true);
   assert.throws(() => validateBatch1OrderMode({}), OrganizationValidationError);

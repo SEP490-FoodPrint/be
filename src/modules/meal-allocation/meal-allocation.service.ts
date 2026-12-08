@@ -522,13 +522,15 @@ function projectAllocationView(
         const commonCount = demand.portionGroups.find(
           (group) => group.portionGroupId === common?.id,
         )?.portionCount;
+        // Có nhóm suất: phân bổ phần nhóm chung của lớp; suất riêng (dị ứng) phục vụ bằng lô nấu riêng.
+        // Khóa khi lớp chưa có số nhóm chung hoặc tổng các nhóm không bằng suất đã chốt.
         if (
           groups.length
-            ? commonCount !== demand.totalPortions ||
-              demand.portionGroups.some(
-                (group) =>
-                  group.portionGroupId !== common?.id && group.portionCount > 0,
-              )
+            ? commonCount === undefined ||
+              demand.portionGroups.reduce(
+                (sum, group) => sum + group.portionCount,
+                0,
+              ) !== demand.totalPortions
             : demand.portionGroups.length > 0
         )
           issue ??= "Chưa xác định được số suất nhóm chung riêng cho từng lô.";
@@ -563,7 +565,12 @@ function projectAllocationView(
         string,
         { planned: number; cooked: number; sampled: number }
       >();
+      // Có nhóm suất: chỉ món của nhóm chung quyết định suất nhóm chung (món riêng dị ứng không tính).
+      const commonDishIds = common?.dishes?.length
+        ? new Set(common.dishes.map(({ dishId }) => dishId))
+        : null;
       for (const dish of mealDishes) {
+        if (commonDishIds && !commonDishIds.has(dish.dishId)) continue;
         portionsByDish.set(dish.dishId, { planned: 0, cooked: 0, sampled: 0 });
       }
       for (const batch of mealBatches) {
@@ -647,7 +654,8 @@ function projectAllocationView(
       const actual = [...portionsByDish.values()];
       const minimum = (key: "planned" | "cooked" | "sampled") =>
         actual.length ? Math.min(...actual.map((row) => row[key])) : 0;
-      if (!finalized) demandPending = true;
+      // Mọi lớp đã chốt 0 suất và không có lô (vd. cả khối không ăn bữa này): không còn gì để phân bổ.
+      if (!finalized && rawBatches.length) demandPending = true;
       return [
         {
           mealType,

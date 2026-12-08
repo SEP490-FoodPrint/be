@@ -196,8 +196,12 @@ export function createRetainedSampleService(
             }
             return { ...mapSample(existing), created: false };
           }
+          // Form nhập giờ lấy mẫu theo phút (datetime-local): so với phút hoàn thành mẻ,
+          // tránh từ chối khi lưu mẫu ngay trong phút vừa nấu xong (14:30 < 14:30:25).
+          const MINUTE = 60_000;
           if (
-            +input.sampledAt < +batch.completedAt ||
+            +input.sampledAt <
+              Math.floor(+batch.completedAt / MINUTE) * MINUTE ||
             +input.sampledAt > Date.now()
           )
             throw new HttpError(

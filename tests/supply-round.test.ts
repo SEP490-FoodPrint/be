@@ -17,6 +17,7 @@ import { computeFreshDemand } from "../src/modules/supply-order/fresh-demand.ser
 import {
   dishWaiting,
   isRoundActionable,
+  isRoundPast,
   nextPreparationStage,
   requestWaitingStage,
   supplyRoundService,
@@ -1321,6 +1322,13 @@ void test("BUG-2: kho chỉ xử lý đợt có ngày giao là hôm nay theo gi�
   assert.equal(isRoundActionable(day, new Date("2026-12-30T16:59:00Z")), true);
   assert.equal(isRoundActionable(day, new Date("2026-12-29T16:59:00Z")), false);
   assert.equal(isRoundActionable(day, new Date("2026-12-30T17:00:00Z")), false);
+});
+
+void test("Xem đợt của ngày đã qua không tự lập lại kế hoạch Đợt 1", () => {
+  const day = new Date("2026-12-30T00:00:00Z");
+  assert.equal(isRoundPast(day, new Date("2026-12-29T16:59:00Z")), false);
+  assert.equal(isRoundPast(day, new Date("2026-12-30T16:59:00Z")), false);
+  assert.equal(isRoundPast(day, new Date("2026-12-30T17:00:00Z")), true);
 });
 
 void test("TC19-20 | lô gia vị dùng ID bữa từ định mức", async () => {

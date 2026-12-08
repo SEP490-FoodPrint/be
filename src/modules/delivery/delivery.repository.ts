@@ -32,6 +32,8 @@ export const deliveryListSelect = {
   arrivedAt: true,
   receivedAt: true,
   vehiclePlate: true,
+  driverName: true,
+  driverPhone: true,
   note: true,
   createdAt: true,
   updatedAt: true,
@@ -51,6 +53,8 @@ export const deliveryListSelect = {
       status: true,
       orderType: true,
       batchNo: true,
+      /** Tài xế của yêu cầu tuần; chuyến chưa sửa riêng thì dùng (specs/weekly-delivery-day-edit). */
+      week: { select: { driverName: true, driverPhone: true } },
     },
   },
   deliveryApprovals: {
@@ -142,6 +146,8 @@ const summarySelect = {
   arrivedAt: true,
   receivedAt: true,
   vehiclePlate: true,
+  driverName: true,
+  driverPhone: true,
   note: true,
   Supplier: { select: { name: true } },
   SupplyRequest: {
@@ -156,6 +162,8 @@ const summarySelect = {
       /** Hạn giao (giờ Việt Nam) của đơn Đợt 1 theo tuần; null với đơn theo ngày. */
       requestedDeliveryTime: true,
       weekId: true,
+      /** Tài xế của yêu cầu tuần; chuyến chưa sửa riêng thì dùng (specs/weekly-delivery-day-edit). */
+      week: { select: { driverName: true, driverPhone: true } },
       _count: {
         select: {
           deliveries: {

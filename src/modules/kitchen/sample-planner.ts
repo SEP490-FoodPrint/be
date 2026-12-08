@@ -141,13 +141,16 @@ export function sampleRatio(
     }
   }
   const stored = ratio.toDecimalPlaces(9, Decimal.ROUND_UP);
+  const roundedUp = ratio.gt(baseRatio);
   return {
     baseRatio,
     ratio: stored,
+    // M* = đúng lượng BGH cấu hình khi không phải nâng tỉ lệ; khi nâng thì r × S tính từ r chưa làm tròn
+    // (r lưu 9 chữ số làm tròn lên, nhân ngược lại sẽ ra 100,001 thay vì 100).
     sampleQuantity: ceilToThree(
-      isCountStandard ? amount : stored.mul(standard),
+      isCountStandard || !roundedUp ? amount : ratio.mul(standard),
     ),
-    roundedUp: ratio.gt(baseRatio),
+    roundedUp,
   };
 }
 

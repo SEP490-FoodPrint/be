@@ -176,6 +176,8 @@ export function createSchoolMealService(
     tx: Prisma.TransactionClient,
     schoolId: string,
     id: string,
+    /** Bữa đang dùng vẫn cho sửa khi thay đổi chỉ bổ sung giờ còn thiếu. */
+    onlyFillsMissingTimes?: (meal: SchoolMealRow) => boolean,
   ) {
     const meal = await repository.find(
       tx,
@@ -184,7 +186,10 @@ export function createSchoolMealService(
       earliestUnfinishedWeekStart(),
     );
     if (!meal) throw new HttpError(404, "Không tìm thấy bữa ăn.");
-    if (meal.menuDayDishs.length || meal.weeklyMenuOptionalMeals.length)
+    if (
+      (meal.menuDayDishs.length || meal.weeklyMenuOptionalMeals.length) &&
+      !onlyFillsMissingTimes?.(meal)
+    )
       throw new HttpError(
         409,
         "Bữa đang được thực đơn sử dụng, không sửa/xóa được.",
@@ -308,7 +313,30 @@ export function createSchoolMealService(
       principal: AuthPrincipal,
     ): Promise<SchoolMealResponseDTO> {
       return writeForSchool(principal, async (tx, schoolId) => {
-        const meal = await findEditableMeal(tx, schoolId, id);
+        // Bữa đang được thực đơn dùng mà thiếu giờ (dữ liệu cũ): chỉ cho điền giờ còn trống,
+        // không đổi tên, trạng thái hay giờ đã có — nếu không bếp không xác nhận nấu được.
+        const sameTime = (
+          current: Date | null,
+          next: string | null | undefined,
+        ) =>
+          next === undefined ||
+          (current !== null &&
+            next !== null &&
+            parseMealTime(next)?.getTime() === current.getTime());
+        const meal = await findEditableMeal(
+          tx,
+          schoolId,
+          id,
+          (current) =>
+            (current.servingStart === null || current.servingEnd === null) &&
+            (input.name === undefined || input.name === current.name) &&
+            (input.isActive === undefined ||
+              input.isActive === current.isActive) &&
+            (current.servingStart === null ||
+              sameTime(current.servingStart, input.servingStart)) &&
+            (current.servingEnd === null ||
+              sameTime(current.servingEnd, input.servingEnd)),
+        );
         if (input.isActive === false && isLegacyMealCode(meal.code))
           throw new HttpError(409, "Không thể ẩn bữa ăn mặc định.");
 
