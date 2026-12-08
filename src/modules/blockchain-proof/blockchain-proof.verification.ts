@@ -146,7 +146,15 @@ export interface ClassifyInput {
   transactionCheck?: TransactionCheck;
   /** Set when reading the chain failed: the pass proves nothing either way. */
   chainUnreachable?: boolean;
+  /**
+   * A later version of a kiểm nhận or mẻ nấu with no approved correction behind it
+   * (specs/blockchain-correction-workflow FR-010): only an approved request may add one.
+   */
+  unapprovedCorrection?: boolean;
 }
+
+export const UNAPPROVED_CORRECTION_REASON =
+  "Phiên bản điều chỉnh không có hồ sơ duyệt của Ban Giám hiệu";
 
 /**
  * The order below is the whole point of the core. Reading the chain is the only
@@ -184,6 +192,8 @@ export function classifyData(input: ClassifyInput): DataVerification {
   const transaction = base.transactionCheck;
   if (TRANSACTION_REASONS[transaction])
     return of("INVALID_PROOF", TRANSACTION_REASONS[transaction]);
+  if (input.unapprovedCorrection)
+    return of("INVALID_PROOF", UNAPPROVED_CORRECTION_REASON);
 
   if (!SAME(input.recomputedHash, input.onChainHash))
     return {

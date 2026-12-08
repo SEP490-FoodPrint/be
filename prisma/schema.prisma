@@ -292,6 +292,7 @@ model CookingBatch {
   RetainedFoodSample     RetainedFoodSample[]  @relation("retained_food_samples_cooking_batch_id__cooking_batches")
   mealAllocationBatches  MealAllocationBatch[] @relation("meal_allocation_batches_cooking_batch_id__cooking_batches")
   blockchainProofs       BlockchainProof[]     @relation("blockchain_proofs_cooking_batch_id__cooking_batches")
+  recordCorrections      RecordCorrection[]
 
   @@unique([batchCode])
   @@unique([id, menuDayId, schoolMealId])
@@ -397,6 +398,7 @@ model Delivery {
   deliveryItems             DeliveryItem[]              @relation("delivery_items_delivery_id__deliveries")
   ingredientQualityFeedback IngredientQualityFeedback[] @relation("ingredient_quality_feedback_delivery_id__deliveries")
   blockchainProofs          BlockchainProof[]           @relation("blockchain_proofs_delivery_id__deliveries")
+  recordCorrections         RecordCorrection[]
 
   @@unique([supplierId, deliveryNo], map: "uq_deliveries_supplier_no")
   @@unique([supplyRequestId], map: "uq_deliveries_request_active", where: raw("((creation_mode = 'REQUEST'::delivery_creation_mode) AND (status <> ALL (ARRAY['REJECTED'::delivery_status, 'CANCELLED'::delivery_status])))"))
@@ -1692,7 +1694,8 @@ model School {
   cookingBatches              CookingBatch[]                  @relation("cooking_batches_school_id__schools")
   cookingBatchGroups          CookingBatchGroup[]             @relation("cooking_batch_groups_school_id__schools")
 
-  blockchainProofs BlockchainProof[] @relation("blockchain_proofs_school_id__schools")
+  blockchainProofs  BlockchainProof[]  @relation("blockchain_proofs_school_id__schools")
+  recordCorrections RecordCorrection[]
 
   @@unique([code])
   @@index([locationId], map: "idx_schools_location_id")
@@ -1998,6 +2001,8 @@ model User {
   approvedSupplyRoundDishPlans         SupplyRoundDishPlan[]          @relation("supply_round_dish_plans_approved_by__users")
   approvedCookingBatchRoundParts       CookingBatchRoundPart[]        @relation("cooking_batch_round_parts_approved_by__users")
   topUpConfirmedDeliveries             Delivery[]                     @relation("deliveries_top_up_confirmed_by_user_id__users")
+  requestedRecordCorrections           RecordCorrection[]             @relation("record_corrections_requested_by")
+  decidedRecordCorrections             RecordCorrection[]             @relation("record_corrections_decided_by")
 
   @@unique([username], map: "uq_users_non_staff_username", where: raw("((role_code)::text <> 'INGREDIENT_SUPPLIER_STAFF'::text)"))
   @@unique([supplierId, username], map: "uq_users_supplier_username", where: raw("supplier_id IS NOT NULL"))
@@ -3053,6 +3058,8 @@ model BlockchainProof {
   RetainedFoodSample    RetainedFoodSample?          @relation("blockchain_proofs_retained_food_sample_id__retained_food_samples", fields: [retainedFoodSampleId], references: [id], onDelete: Restrict, onUpdate: NoAction)
   School                School?                      @relation("blockchain_proofs_school_id__schools", fields: [schoolId], references: [id], onDelete: Restrict, onUpdate: NoAction)
   createdByUser         User                         @relation("blockchain_proofs_created_by_user_id__users", fields: [createdByUserId], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  correctionBases       RecordCorrection[]           @relation("record_corrections_base_proof")
+  correctionRecord      RecordCorrection?            @relation("record_corrections_new_proof")
 
   @@unique([recordId], map: "uq_blockchain_proofs_record_id")
   @@unique([registrationRequestId, version], map: "uq_blockchain_proofs_registration_version")
@@ -3476,5 +3483,45 @@ model DishSchoolMeal {
   @@id([dishId, schoolMealId])
   @@index([schoolMealId], map: "idx_dish_school_meals_school_meal")
   @@map("dish_school_meals")
+  @@schema("foodprint")
+}
+
+/// Yêu cầu điều chỉnh dữ liệu đã niêm phong blockchain, có Ban Giám hiệu duyệt (specs/blockchain-correction-workflow).
+/// Duyệt ghi giá trị mới vào bảng nghiệp vụ và tạo bằng chứng phiên bản mới; bằng chứng cũ giữ nguyên.
+model RecordCorrection {
+  id                String           @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  schoolId          String           @map("school_id") @db.Uuid
+  /// DELIVERY_INSPECTION | COOKING_BATCH (CHECK trong migration).
+  kind              String           @db.VarChar(30)
+  deliveryId        String?          @map("delivery_id") @db.Uuid
+  cookingBatchId    String?          @map("cooking_batch_id") @db.Uuid
+  /// Bằng chứng mới nhất của bản ghi lúc gửi yêu cầu; null khi bản ghi chưa có bằng chứng (blockchain tắt).
+  baseProofId       String?          @map("base_proof_id") @db.Uuid
+  /// Bằng chứng phiên bản mới tạo khi duyệt.
+  newProofId        String?          @unique(map: "uq_record_corrections_new_proof") @map("new_proof_id") @db.Uuid
+  /// Danh sách { target, field, from, to }: giá trị lúc gửi và giá trị đề nghị.
+  changes           Json             @db.JsonB
+  reason            String           @db.VarChar(255)
+  /// PENDING | APPROVED | REJECTED | WITHDRAWN (CHECK trong migration).
+  status            String           @default("PENDING") @db.VarChar(20)
+  requestedByUserId String           @map("requested_by_user_id") @db.Uuid
+  requestedAt       DateTime         @default(now()) @map("requested_at") @db.Timestamptz(6)
+  decidedByUserId   String?          @map("decided_by_user_id") @db.Uuid
+  decidedAt         DateTime?        @map("decided_at") @db.Timestamptz(6)
+  decisionNote      String?          @map("decision_note") @db.VarChar(255)
+  school            School           @relation(fields: [schoolId], references: [id], onDelete: Restrict, onUpdate: NoAction, map: "fk_record_corrections_school")
+  delivery          Delivery?        @relation(fields: [deliveryId], references: [id], onDelete: Restrict, onUpdate: NoAction, map: "fk_record_corrections_delivery")
+  cookingBatch      CookingBatch?    @relation(fields: [cookingBatchId], references: [id], onDelete: Restrict, onUpdate: NoAction, map: "fk_record_corrections_cooking_batch")
+  baseProof         BlockchainProof? @relation("record_corrections_base_proof", fields: [baseProofId], references: [id], onDelete: Restrict, onUpdate: NoAction, map: "fk_record_corrections_base_proof")
+  newProof          BlockchainProof? @relation("record_corrections_new_proof", fields: [newProofId], references: [id], onDelete: Restrict, onUpdate: NoAction, map: "fk_record_corrections_new_proof")
+  requestedBy       User             @relation("record_corrections_requested_by", fields: [requestedByUserId], references: [id], onDelete: Restrict, onUpdate: NoAction, map: "fk_record_corrections_requested_by")
+  decidedBy         User?            @relation("record_corrections_decided_by", fields: [decidedByUserId], references: [id], onDelete: Restrict, onUpdate: NoAction, map: "fk_record_corrections_decided_by")
+
+  @@unique([deliveryId], map: "uq_record_corrections_pending_delivery", where: raw("((status)::text = 'PENDING'::text)"))
+  @@unique([cookingBatchId], map: "uq_record_corrections_pending_cooking_batch", where: raw("((status)::text = 'PENDING'::text)"))
+  @@index([schoolId, status, requestedAt(sort: Desc)], map: "idx_record_corrections_school")
+  @@index([deliveryId], map: "idx_record_corrections_delivery")
+  @@index([cookingBatchId], map: "idx_record_corrections_cooking_batch")
+  @@map("record_corrections")
   @@schema("foodprint")
 }

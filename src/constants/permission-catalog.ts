@@ -514,6 +514,14 @@ export const INITIAL_PERMISSIONS = [
       "Tra cứu mã giao dịch và mã nghiệp vụ, duyệt quan hệ nguồn - đích và xem phạm vi ảnh hưởng khi điều tra sự cố.",
   },
   {
+    code: "record_correction.approve",
+    name: "Duyệt điều chỉnh dữ liệu đã niêm phong",
+    module: "record_correction",
+    action: "approve",
+    description:
+      "Duyệt hoặc từ chối yêu cầu điều chỉnh kiểm nhận và mẻ nấu đã niêm phong; duyệt tạo bằng chứng blockchain phiên bản mới.",
+  },
+  {
     code: "ingredient_quality_feedback.submit",
     name: "Gửi phản hồi chất lượng nguyên liệu",
     module: "ingredient_quality_feedback",
@@ -841,6 +849,7 @@ export const INITIAL_ROLE_PERMISSIONS = [
   ["SCHOOL_MANAGEMENT_BOARD", "traceability.view"],
   ["SCHOOL_MANAGEMENT_BOARD", "traceability.verify"],
   ["SCHOOL_MANAGEMENT_BOARD", "traceability.investigate"],
+  ["SCHOOL_MANAGEMENT_BOARD", "record_correction.approve"],
   ["SCHOOL_MANAGEMENT_BOARD", "class.view"],
   ["SCHOOL_MANAGEMENT_BOARD", "class_assignment.manage"],
   ["SCHOOL_MANAGEMENT_BOARD", "class.manage"],
