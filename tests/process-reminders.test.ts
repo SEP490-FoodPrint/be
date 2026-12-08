@@ -957,7 +957,7 @@ void test("specs/batch1-order-mode FR-009: trường tự động theo tuần ch
   assert.match(daily.outbox[0].subject, /Tạo yêu cầu nhập hàng đợt 1/);
 });
 
-void test("specs/batch1-meal-attendance: nhắc GVCN điểm danh trước hạn (mốc tạo yêu cầu Đợt 1 của ngày ăn − 30 phút)", () => {
+void test("specs/batch1-meal-attendance: nhắc GVCN điểm danh trước hạn (mốc tạo yêu cầu Đợt 1 của ngày ăn)", () => {
   const breakfast = {
     id: "meal-breakfast",
     name: "Bữa sáng",
@@ -991,11 +991,11 @@ void test("specs/batch1-meal-attendance: nhắc GVCN điểm danh trước hạn
   const rules = [
     { process: "BATCH1_MEAL_ATTENDANCE" as const, minutesBefore: 30 },
   ];
-  // Đợt 1 Thứ Ba tạo 05:00 Thứ Ba -> hạn 04:30 Thứ Ba; nhắc trước 30 phút -> 04:00 Thứ Ba.
+  // Đợt 1 Thứ Ba tạo 05:00 Thứ Ba -> hạn 05:00 Thứ Ba; nhắc trước 30 phút -> 04:30 Thứ Ba.
   const due = dueProcessReminders(
     withBreakfast,
     rules,
-    vn("2026-12-08", "04:00"),
+    vn("2026-12-08", "04:30"),
   );
   assert.equal(due.length, 1);
   assert.equal(due[0].schoolMealId, "meal-breakfast");
@@ -1006,16 +1006,16 @@ void test("specs/batch1-meal-attendance: nhắc GVCN điểm danh trước hạn
   const email = buildProcessReminderEmail(due[0], "Cô Lan");
   assert.match(
     email.subject,
-    /Nhắc điểm danh các bữa Thứ Ba 08\/12\/2026: hạn 04:30 Thứ Ba/,
+    /Nhắc điểm danh các bữa Thứ Ba 08\/12\/2026: hạn 05:00 Thứ Ba/,
   );
-  // Ăn Thứ Hai 14/12: nhắc 04:00 chính Thứ Hai, Chủ nhật không nhắc.
+  // Ăn Thứ Hai 14/12: nhắc 04:30 chính Thứ Hai, Chủ nhật không nhắc.
   assert.equal(
-    dueProcessReminders(withBreakfast, rules, vn("2026-12-14", "04:00")).length,
+    dueProcessReminders(withBreakfast, rules, vn("2026-12-14", "04:30")).length,
     1,
   );
   // Không có thực đơn bữa sáng Thứ Tư 09/12 -> Thứ Tư không nhắc.
   assert.equal(
-    dueProcessReminders(withBreakfast, rules, vn("2026-12-09", "04:00")).length,
+    dueProcessReminders(withBreakfast, rules, vn("2026-12-09", "04:30")).length,
     0,
   );
 });

@@ -415,7 +415,12 @@ function draftService(
   notFinalized: { name: string }[],
   batch1OrderMode: "WEEKLY_AUTO" | "DAILY_MANUAL" = "WEEKLY_AUTO",
   autoSentOrders = 0,
-  options: { batch1Milestone?: Date; now?: Date; breakfast?: boolean } = {},
+  options: {
+    /** Giờ của từng mốc (process → HH:mm UTC 1970), dùng cho giờ giao Đợt 1/Đợt 2. */
+    windows?: Record<string, Date>;
+    now?: Date;
+    breakfast?: boolean;
+  } = {},
 ) {
   const schoolActor = { ...testStaff, permissions: ["supply_request.create"] };
   // Lớp chưa chốt: thiếu bản chốt của bữa có thực đơn (thực đơn toàn trường bữa trưa).
@@ -443,10 +448,10 @@ function draftService(
               ]
             : [],
         ),
-      findFirst: () =>
+      findFirst: ({ where }: { where: { process: string } }) =>
         Promise.resolve(
-          options.batch1Milestone
-            ? { timeOfDay: options.batch1Milestone }
+          options.windows?.[where.process]
+            ? { timeOfDay: options.windows[where.process] }
             : null,
         ),
     },
@@ -489,8 +494,14 @@ function draftService(
     },
   } as unknown as Prisma.TransactionClient;
   let created: Record<string, unknown> | undefined;
+  const finalizedDays: string[] = [];
   const service = createOrderIntakeService({
     ...(options.now ? { now: () => options.now! } : {}),
+    // specs/batch1-order-finalize-breakfast: ghi lại ngày giao được chốt bữa sáng khi tạo Đợt 1.
+    finalizeBatch1Meals: (_tx, _schoolId, date) => {
+      finalizedDays.push(date.toISOString().slice(0, 10));
+      return Promise.resolve(0);
+    },
     write: (_p, _s, operation) =>
       operation(tx, schoolActor, schoolActor.schoolId!),
     guard: { assertAccess: () => Promise.resolve(schoolActor) },
@@ -538,7 +549,7 @@ function draftService(
       },
     },
   });
-  return { service, created: () => created };
+  return { service, created: () => created, finalizedDays };
 }
 
 void test("T2: mismatched ingredient handling type is rejected", async () => {
@@ -571,66 +582,87 @@ void test("auto-send: manual fresh order is blocked once the system already sent
   assert.equal(created(), undefined);
 });
 
-void test("specs/next-day-attendance FR-010: trường có bữa sáng tạo Đợt 1 sau khi điểm danh ngày giao đã đóng, trước mốc BGH vẫn được", async () => {
+void test("specs/batch1-order-finalize-breakfast: tạo Đợt 1 không đợi điểm danh đóng, chốt bữa sáng ngày giao; giờ giao Đợt 1 là hạn chót", async () => {
   const principal = { ...testStaff, permissions: ["supply_request.create"] };
-  const milestone = new Date("1970-01-01T05:00:00.000Z");
+  const windows = {
+    SUPPLY_REQUEST_BATCH_1: new Date("1970-01-01T05:00:00.000Z"),
+    DELIVERY_RECEIPT_BATCH_1: new Date("1970-01-01T06:00:00.000Z"),
+  };
   const attempt = async (now: string, breakfast = true) => {
-    const { service, created } = draftService(
+    const { service, created, finalizedDays } = draftService(
       "DIRECT_USE",
       [],
       "DAILY_MANUAL",
       0,
-      { batch1Milestone: milestone, now: new Date(now), breakfast },
+      { windows, now: new Date(now), breakfast },
     );
     try {
       await service.createOrderDraft(
         principal,
         orderPayload({ ...baseOrder, orderType: "DIRECT_USE", batchNo: 1 }),
       );
-      return { message: "", created: created() };
+      return { message: "", created: created(), finalizedDays };
     } catch (error) {
-      return { message: (error as Error).message, created: created() };
+      return {
+        message: (error as Error).message,
+        created: created(),
+        finalizedDays,
+      };
     }
   };
-  // Giao 21/11, mốc BGH 05:00 -> điểm danh đóng 04:30 21/11 (20/11 21:30Z).
+  // Giao 21/11. Chiều hôm trước (điểm danh chưa đóng) vẫn tạo được và chốt bữa sáng ngày giao.
   const afternoon = await attempt("2026-11-20T07:00:00.000Z");
-  assert.match(
-    afternoon.message,
-    /Điểm danh ngày giao 21\/11\/2026 chưa đóng \(đóng lúc 04:30 21\/11\/2026\)/,
-  );
-  assert.equal(afternoon.created, undefined);
-  assert.match(
-    (await attempt("2026-11-20T21:30:00.000Z")).message,
-    /chưa đóng/,
-  );
-  // 04:31: điểm danh đã đóng, chưa tới mốc 05:00 của BGH vẫn tạo được (qua bước chặn giờ).
-  assert.doesNotMatch(
-    (await attempt("2026-11-20T21:31:00.000Z")).message,
-    /chưa đóng/,
-  );
-  // Trường không có bữa sáng: không chặn theo điểm danh.
-  assert.doesNotMatch(
-    (await attempt("2026-11-20T07:00:00.000Z", false)).message,
-    /chưa đóng/,
-  );
-  // Mốc 05:00 của BGH là hạn chót: đúng 05:00 vẫn tạo được, 05:01 thì không (cả trường không có bữa sáng).
-  assert.doesNotMatch(
-    (await attempt("2026-11-20T22:00:00.000Z")).message,
-    /chưa đóng|Đã qua mốc/,
-  );
-  const late = await attempt("2026-11-20T22:01:00.000Z");
+  assert.equal(afternoon.message, "");
+  assert.ok(afternoon.created);
+  assert.deepEqual(afternoon.finalizedDays, ["2026-11-21"]);
+  // Mốc "Tạo yêu cầu" 05:00 chỉ để thông báo: 05:30 vẫn tạo được.
+  assert.equal((await attempt("2026-11-20T22:30:00.000Z")).message, "");
+  // Giờ giao Đợt 1 06:00 là hạn chót: đúng 06:00 vẫn tạo được, 06:01 thì không và không chốt gì.
+  assert.equal((await attempt("2026-11-20T23:00:00.000Z")).message, "");
+  const late = await attempt("2026-11-20T23:01:00.000Z");
   assert.match(
     late.message,
-    /Đã qua mốc "Tạo yêu cầu nhập hàng đợt 1" của ngày giao 21\/11\/2026 \(05:00 21\/11\/2026\)/,
+    /Đã qua giờ giao Đợt 1 \("Nhận đơn hàng đợt 1"\) của ngày giao 21\/11\/2026 \(06:00 21\/11\/2026\)/,
   );
   assert.equal(late.created, undefined);
+  assert.deepEqual(late.finalizedDays, []);
   assert.match(
-    (await attempt("2026-11-20T22:01:00.000Z", false)).message,
-    /Đã qua mốc/,
+    (await attempt("2026-11-20T23:01:00.000Z", false)).message,
+    /Đã qua giờ giao Đợt 1/,
   );
 });
 
-void test("specs/next-day-attendance FR-011: đơn nháp Đợt 1 theo ngày không gửi NCC sau mốc BGH; đơn tuần không bị chặn", async () => {
+void test("specs/batch1-order-finalize-breakfast FR-006: tạo Đợt 2 bị chặn sau giờ giao Đợt 2", async () => {
+  const principal = { ...testStaff, permissions: ["supply_request.create"] };
+  const windows = {
+    SUPPLY_REQUEST_BATCH_2: new Date("1970-01-01T08:00:00.000Z"),
+    DELIVERY_RECEIPT_BATCH_2: new Date("1970-01-01T09:00:00.000Z"),
+  };
+  const attempt = async (now: string) => {
+    const { service } = draftService("DIRECT_USE", [], "DAILY_MANUAL", 0, {
+      windows,
+      now: new Date(now),
+    });
+    try {
+      await service.createOrderDraft(
+        principal,
+        orderPayload({ ...baseOrder, orderType: "DIRECT_USE", batchNo: 2 }),
+      );
+      return "";
+    } catch (error) {
+      return (error as Error).message;
+    }
+  };
+  // 08:30 ngày giao: đã qua mốc "Tạo yêu cầu Đợt 2" nhưng chưa tới giờ giao 09:00, không bị chặn theo giờ.
+  assert.doesNotMatch(await attempt("2026-11-21T01:30:00.000Z"), /giờ giao/);
+  assert.doesNotMatch(await attempt("2026-11-21T02:00:00.000Z"), /giờ giao/);
+  assert.match(
+    await attempt("2026-11-21T02:01:00.000Z"),
+    /Đã qua giờ giao Đợt 2 \("Nhận đơn hàng đợt 2"\) của ngày giao 21\/11\/2026 \(09:00 21\/11\/2026\)/,
+  );
+});
+
+void test("specs/next-day-attendance FR-011: đơn nháp Đợt 1 theo ngày không gửi NCC sau giờ giao Đợt 1; đơn tuần không bị chặn", async () => {
   const schoolActor = { ...testStaff, permissions: ["supply_request.create"] };
   const tx = {
     schoolProcessWindow: {
@@ -666,7 +698,7 @@ void test("specs/next-day-attendance FR-011: đơn nháp Đợt 1 theo ngày kh�
     });
   await assert.rejects(
     () => serviceFor(null).sendOrder(schoolActor, { id }, { contractId: id }),
-    { statusCode: 409, message: /Đã qua mốc/ },
+    { statusCode: 409, message: /Đã qua giờ giao Đợt 1/ },
   );
   // Đơn tuần đi qua bước hợp đồng (ở đây không có hợp đồng), không bị chặn theo mốc ngày.
   await assert.rejects(
