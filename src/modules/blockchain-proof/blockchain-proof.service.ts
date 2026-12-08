@@ -1027,9 +1027,13 @@ export function createBlockchainProofService(
     }
     // An approved correction moved the business row on (specs/blockchain-correction-workflow):
     // an older version can only be checked as anchored, against its own snapshot.
+    // The supplier declaration has no versions of its own, but it hashes the same lot
+    // and quantity columns an approved kiểm nhận correction rewrites. Those columns stay
+    // guarded by the inspection's newest version, so the declaration is checked as declared.
     if (
-      (row.kind === "deliveries" || row.kind === "cooking-batches") &&
-      row.superseded
+      ((row.kind === "deliveries" || row.kind === "cooking-batches") &&
+        row.superseded) ||
+      (row.kind === "delivery-declarations" && row.deliveryCorrected)
     ) {
       if (meta) meta.basis = "SNAPSHOT";
       return snapshot;

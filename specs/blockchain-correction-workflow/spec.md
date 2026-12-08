@@ -159,6 +159,7 @@ BGH và người có quyền xem bản ghi mở "Lịch sử điều chỉnh" đ
 - **Điều chỉnh nhiều lần.** Mỗi lần duyệt tạo `n+1`; chuỗi là danh sách liên kết, mỗi bản có tối đa một bản kế tiếp.
 - **Bằng chứng nguồn của chặng sau chưa neo.** Bộ neo đã có cơ chế chờ nguồn (`markWaiting`); phiên bản mới dùng đúng cơ chế đó.
 - **Phiếu bị từ chối khi kiểm nhận** (`REJECTED`): không có hàng nhập kho, không điều chỉnh được.
+- **Khai báo giao hàng của NCC dùng chung cột với kiểm nhận** (số lượng thực nhận, số lượng/NSX/HSD của lô). Sau khi phiếu có điều chỉnh được duyệt, khai báo v1 được kiểm theo snapshot của chính nó (`basis: "SNAPSHOT"`); các cột đó vẫn được bằng chứng kiểm nhận mới nhất bảo vệ trước việc sửa trái phép.
 - **Lô đã huỷ** (`DISPOSED`): không sửa số lượng nhận; vẫn sửa được NSX/HSD.
 - **Phát suất đã neo trước khi mẻ nấu được điều chỉnh**: bằng chứng phát suất giữ giá trị cũ của mẻ, là hạn chế đã biết của đợt 1. Liên kết vẫn hiện "nguồn đã có phiên bản điều chỉnh".
 - **Hết thời hạn** (Clarification 2): trả 409, kèm thời hạn đã hết từ ngày nào.

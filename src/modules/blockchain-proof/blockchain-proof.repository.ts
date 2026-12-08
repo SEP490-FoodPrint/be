@@ -120,6 +120,17 @@ const proofSelect = {
   // approval behind this version when it is a correction.
   nextProofs: { select: { id: true }, take: 1 },
   correctionRecord: { select: { status: true } },
+  // The supplier declaration shares the lot and quantity columns with the inspection;
+  // an approved inspection correction rewrites them (see `declarationCorrected`).
+  Delivery: {
+    select: {
+      recordCorrections: {
+        where: { status: "APPROVED" },
+        select: { id: true },
+        take: 1,
+      },
+    },
+  },
 } as const;
 
 type ProofRow = Prisma.BlockchainProofGetPayload<{
@@ -138,6 +149,7 @@ export type VersionRow = Omit<
   | "subjectDate"
   | "nextProofs"
   | "correctionRecord"
+  | "Delivery"
 > & {
   kind: ProofKind;
   /** Business record id; for meal distributions `<schoolId>:<YYYY-MM-DD>`. */
@@ -148,6 +160,8 @@ export type VersionRow = Omit<
   subject?: { schoolId: string; date: string };
   /** A later version of the same record exists (specs/blockchain-correction-workflow). */
   superseded?: boolean;
+  /** Delivery records only: an approved correction rewrote the shared lot columns. */
+  deliveryCorrected?: boolean;
   /** Status of the correction request this version was created by; null when none. */
   correctionStatus?: string | null;
 };
@@ -195,6 +209,7 @@ function toVersion(row: ProofRow): VersionRow {
     subjectDate,
     nextProofs,
     correctionRecord,
+    Delivery,
     ...rest
   } = row;
   const subject =
@@ -213,6 +228,7 @@ function toVersion(row: ProofRow): VersionRow {
     ...(subject ? { subject } : {}),
     superseded: nextProofs.length > 0,
     correctionStatus: correctionRecord?.status ?? null,
+    deliveryCorrected: (Delivery?.recordCorrections.length ?? 0) > 0,
   };
 }
 

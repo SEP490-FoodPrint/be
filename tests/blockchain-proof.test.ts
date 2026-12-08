@@ -3155,3 +3155,54 @@ void test("slip and batch codes are a separate question from internal ids", asyn
     assert.equal(link.sourceRecordId, null);
   }
 });
+
+// specs/blockchain-correction-workflow
+void test("correction versions: older versions and the declaration check their own snapshot; an unapproved version is invalid", async () => {
+  const h = proofHarness();
+  const ref = (await h.service.prepareDeliveryInspected(tx, A, B))!;
+  await h.service.anchorVersion(ref);
+  const params = { kind: "deliveries" as const, versionId: ref.id };
+  const stored = h.versions.find((row) => row.id === ref.id)!;
+
+  // An approved correction moved the business row on: the old version still matches.
+  h.deliveryRow.vehiclePlate = "30A-00000";
+  stored.superseded = true;
+  const old = await h.service.verify(params, verifier);
+  assert.equal(old.verificationStatus, "VERIFIED");
+  assert.equal(old.verification?.basis, "SNAPSHOT");
+
+  // Without a later version the same edit is a mismatch, as before.
+  stored.superseded = false;
+  const edited = await h.service.verify(params, verifier);
+  assert.equal(edited.verificationStatus, "MISMATCH");
+  h.deliveryRow.vehiclePlate = delivery().vehiclePlate;
+
+  // A version above 1 needs an approved correction behind it.
+  stored.version = 2;
+  stored.correctionStatus = null;
+  const orphan = await h.service.verify(params, verifier);
+  assert.equal(orphan.verification?.dataResult, "INVALID_PROOF");
+  stored.correctionStatus = "APPROVED";
+  const approved = await h.service.verify(params, verifier);
+  assert.equal(approved.verificationStatus, "VERIFIED");
+
+  // The declaration shares the corrected columns; once the delivery has an approved
+  // correction it is checked as declared.
+  const declared = (await h.service.prepareDeliveryDeclared(tx, A, B))!;
+  await h.service.anchorVersion(declared);
+  const declaration = h.versions.find((row) => row.id === declared.id)!;
+  const declParams = {
+    kind: "delivery-declarations" as const,
+    versionId: declared.id,
+  };
+  h.deliveryRow.vehiclePlate = "30A-00000";
+  assert.equal(
+    (await h.service.verify(declParams, verifier)).verificationStatus,
+    "MISMATCH",
+  );
+  declaration.deliveryCorrected = true;
+  const asDeclared = await h.service.verify(declParams, verifier);
+  assert.equal(asDeclared.verificationStatus, "VERIFIED");
+  assert.equal(asDeclared.verification?.basis, "SNAPSHOT");
+  h.deliveryRow.vehiclePlate = delivery().vehiclePlate;
+});
