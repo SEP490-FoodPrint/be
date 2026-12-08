@@ -31,7 +31,7 @@ const cases = [
   ["N", "No gradeRecipes field", { gradeRecipes: undefined }, 201],
   ["A", "Grade outside school", {}, 422],
   ["A", "Active duplicate name", {}, 409],
-  ["A", "Inactive duplicate name", {}, 409],
+  ["N", "Inactive duplicate name is allowed", {}, 201],
   ["A", "Duplicate grade", { gradeRecipes: [profile, profile] }, 400],
   ["A", "Duplicate ingredient", { lines: [line, line] }, 400],
   [

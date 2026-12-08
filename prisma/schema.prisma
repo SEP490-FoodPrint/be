@@ -586,10 +586,12 @@ model MenuMealSeasoningLot {
   @@schema("foodprint")
 }
 
+/// CHECK chk_dishes_previous_not_self (previous_dish_id IS NULL OR previous_dish_id <> id) is defined in SQL migration.
 model Dish {
   gradeRecipes          DishGradeRecipe[]
   id                    String                @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
   schoolId              String                @map("school_id") @db.Uuid
+  previousDishId        String?               @map("previous_dish_id") @db.Uuid
   name                  String                @db.VarChar(255)
   category              DishCategory?
   categoryId            String?               @map("category_id") @db.Uuid
@@ -602,6 +604,8 @@ model Dish {
   createdAt             DateTime              @default(now()) @map("created_at") @db.Timestamptz(6)
   updatedAt             DateTime              @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
   School                School                @relation("dishes_school_id__schools", fields: [schoolId], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  previousDish          Dish?                 @relation("dishes_previous_dish", fields: [previousDishId], references: [id], onDelete: Restrict, onUpdate: NoAction, map: "dishes_previous_dish_id_fkey")
+  nextDish              Dish?                 @relation("dishes_previous_dish")
   menuDayDishes         MenuDayDish[]         @relation("menu_day_dishes_dish_id__dishes")
   dishIngredientEntries DishIngredientEntry[] @relation("dish_ingredient_entries_dish_id__dishes")
   cookingBatches        CookingBatch[]        @relation("cooking_batches_dish_id__dishes")
@@ -611,7 +615,8 @@ model Dish {
   schoolMeals           DishSchoolMeal[]
 
   @@unique([id, schoolId])
-  @@unique([schoolId, name])
+  @@unique([schoolId, name], map: "uq_dishes_school_active_name", where: raw("(status = 'ACTIVE'::entity_status)"))
+  @@unique([previousDishId], map: "uq_dishes_previous_dish_id", where: raw("previous_dish_id IS NOT NULL"))
   @@index([categoryId, schoolId], map: "dishes_category_id_school_id_idx")
   @@map("dishes")
   @@schema("foodprint")

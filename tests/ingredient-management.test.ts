@@ -162,6 +162,10 @@ function fixture() {
     supplyRequest: { findMany: () => Promise.resolve([]) },
     delivery: { findMany: () => Promise.resolve([]) },
     menuDay: { findFirst: () => Promise.resolve(null) },
+    // TASK-28: truy vấn liên kết với trường khi ẩn nguyên liệu.
+    supplierContractItem: { findMany: () => Promise.resolve([]) },
+    dishIngredientEntry: { findMany: () => Promise.resolve([]) },
+    menuMealSeasoning: { findMany: () => Promise.resolve([]) },
     $queryRaw: () => Promise.resolve([]),
   } as unknown as Prisma.TransactionClient;
   const seen: unknown[] = [];

@@ -1,5 +1,7 @@
 import type { DishCategory, EntityStatus } from "../../generated/prisma/enums";
 
+export type DishEditMode = "IN_PLACE" | "NEW_VERSION" | "LOCKED";
+
 interface DishSchoolMealDTO {
   code: string;
   name: string;
@@ -34,6 +36,9 @@ export interface DishRecipeDTO {
    * `lockedUntil` là ngày ăn cuối cùng (YYYY-MM-DD); sửa được từ ngày hôm sau.
    */
   editLock: { locked: boolean; lockedUntil: string | null };
+  editMode: DishEditMode;
+  previousDishId: string | null;
+  hasVersions: boolean;
   /** Mốc chuẩn của món. */
   standardQuantity: string;
   standardUnit: string;
@@ -64,4 +69,21 @@ export interface DishRecipeDTO {
     requiredQuantity: string;
     unit: string;
   }[];
+}
+
+export interface DishSaveResponseDTO extends DishRecipeDTO {
+  replacedDishId: string | null;
+  updatedMenuIds: string[];
+}
+
+export interface DishVersionDTO {
+  id: string;
+  name: string;
+  status: EntityStatus;
+  createdAt: string;
+  isCurrent: boolean;
+}
+
+export interface DishVersionListDTO {
+  items: DishVersionDTO[];
 }

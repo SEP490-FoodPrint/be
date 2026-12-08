@@ -1279,6 +1279,10 @@ void test("dish category and meal classification persist through create/read/upd
     dishIngredientEntry: { deleteMany: () => Promise.resolve({ count: 1 }) },
     // Món chưa nằm trong thực đơn đã gửi duyệt/đã duyệt nên không bị khóa sửa (BUG-2 mục 1).
     menuDayDish: { findMany: () => Promise.resolve([]) },
+    cookingBatch: { findMany: () => Promise.resolve([]) },
+    cookingBatchDish: { findMany: () => Promise.resolve([]) },
+    supplyRoundDishPlan: { findMany: () => Promise.resolve([]) },
+    supplyRoundLeftover: { findMany: () => Promise.resolve([]) },
     dish: {
       create: save,
       update: save,
@@ -2565,9 +2569,8 @@ void test("a new or renamed dish cannot reuse another dish name", () => {
     () => assertDishNameFree({ id: "a", status: "ACTIVE" }, "b"),
     conflict(DUPLICATE_DISH_NAME),
   );
-  assert.throws(
-    () => assertDishNameFree({ id: "a", status: "INACTIVE" }),
-    conflict("Tên món trùng với món đã ngừng dùng. Đặt tên khác."),
+  assert.doesNotThrow(() =>
+    assertDishNameFree({ id: "a", status: "INACTIVE" }),
   );
 });
 
