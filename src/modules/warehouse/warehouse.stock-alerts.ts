@@ -130,8 +130,13 @@ export function computeStockAlerts(
           (a.kind === b.kind ? 0 : a.kind === "LOT" ? -1 : 1) ||
           (a.availableFrom ?? "").localeCompare(b.availableFrom ?? ""),
       );
+    // Tồn dùng được: lô đã hết hạn trước hôm nay không tính (cùng quy tắc cấp phát bên dưới).
     const onHand = supplies
-      .filter((supply) => supply.kind === "LOT")
+      .filter(
+        (supply) =>
+          supply.kind === "LOT" &&
+          !(supply.expiryDate && supply.expiryDate < today),
+      )
       .reduce((sum, supply) => sum.add(supply.left), new Decimal(0));
     const pending = supplies
       .filter((supply) => supply.kind === "PENDING")

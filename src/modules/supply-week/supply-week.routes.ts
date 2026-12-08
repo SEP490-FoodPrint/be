@@ -21,6 +21,11 @@ export function createSupplyWeekRouter(
   router.get("/:id", authHandler, controller.detail);
   router.patch("/:id/days/:date", authHandler, controller.updateDay);
   router.post("/:id/accept", authHandler, controller.accept);
+  router.patch(
+    "/:id/deliveries/:deliveryId",
+    authHandler,
+    controller.updateDelivery,
+  );
   return router;
 }
 

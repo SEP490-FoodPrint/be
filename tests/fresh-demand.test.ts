@@ -661,3 +661,96 @@ void test("Đợt 2 không đặt bữa giữa Đợt 1 và Đợt 2 và không 
   // Nấm chỉ còn phần bữa trưa: 48 × 20 g + 39 × 30 g = 2.13 kg.
   assert.equal(qty(r, "mushroom"), 2.13);
 });
+
+// specs/weekly-delivery-day-edit FR-C011: mẻ quá nhỏ để cắt mẫu thì Đợt 1 đặt thêm đủ phần mẫu.
+void test("Đợt 1 đặt thêm phần mẫu cho món có mẻ không đủ để cắt mẫu", () => {
+  const dishSamples = new Map([
+    [
+      "ga",
+      [
+        { ingredientEntryId: "chicken", gross: 250, unit: "g" },
+        { ingredientEntryId: "mushroom", gross: 50, unit: "g" },
+      ],
+    ],
+    ["canh", [{ ingredientEntryId: "mushroom", gross: 50, unit: "g" }]],
+  ]);
+  const small = base({
+    planned: new Map([
+      [G1, 4],
+      [G2, 2],
+    ]),
+    dishSamples,
+  });
+  const r = computeFreshDemand(small);
+  const item = (id: string) => r.items.find((i) => i.ingredientEntryId === id)!;
+  // Gà: 2×50 + 1×70 = 170 g ≤ 250 g mẫu -> đặt thêm 0,25 kg. Nấm của gà 70 g > 50 g: cắt được.
+  // Nấm của canh: 2×10 + 15 = 35 g ≤ 50 g -> đặt thêm 0,05 kg.
+  assert.equal(item("chicken").sampleExtraQuantity, 0.25);
+  assert.equal(item("chicken").orderQuantity, 0.25);
+  assert.equal(item("mushroom").sampleExtraQuantity, 0.05);
+  assert.equal(item("mushroom").orderQuantity, 0.05);
+  assert.equal(item("chicken").quantity, 0.17);
+
+  // Mẻ đủ lớn: không đặt thêm.
+  const big = computeFreshDemand(base({ dishSamples }));
+  assert.equal(
+    big.items.some((i) => (i.sampleExtraQuantity ?? 0) > 0),
+    false,
+  );
+  // Đợt 2 không đặt thêm mẫu.
+  const second = computeFreshDemand(
+    base({
+      batchNo: 2,
+      savedBatch1: new Map([
+        [G1, 2],
+        [G2, 1],
+      ]),
+      actual: new Map([
+        [G1, 4],
+        [G2, 2],
+      ]),
+      dishSamples,
+    }),
+  );
+  assert.equal(
+    second.items.some((i) => (i.sampleExtraQuantity ?? 0) > 0),
+    false,
+  );
+});
+
+void test("Đợt 1 đặt thêm mẫu theo đơn vị đếm làm tròn lên nguyên quả", () => {
+  const r = computeFreshDemand(
+    base({
+      planned: new Map([
+        [G1, 4],
+        [G2, 0],
+      ]),
+      menus: [
+        {
+          id: "m",
+          title: "Toàn trường",
+          isSchoolWide: true,
+          gradeIds: [],
+          dishes: [dishes[0]],
+        },
+      ],
+      recipes: new Map([
+        [
+          `ga:${G1}`,
+          [line("egg", "Trứng cút", 1, { unit: "quả", orderUnit: "quả" })],
+        ],
+        [
+          `ga:${G2}`,
+          [line("egg", "Trứng cút", 1, { unit: "quả", orderUnit: "quả" })],
+        ],
+      ]),
+      dishSamples: new Map([
+        ["ga", [{ ingredientEntryId: "egg", gross: 4.2, unit: "quả" }]],
+      ]),
+    }),
+  );
+  const egg = r.items.find((i) => i.ingredientEntryId === "egg")!;
+  // 2 suất = 2 quả ≤ 4,2 quả mẫu -> thêm 5 quả.
+  assert.equal(egg.sampleExtraQuantity, 5);
+  assert.equal(egg.orderQuantity, 7);
+});

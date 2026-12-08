@@ -818,13 +818,18 @@ export const roundSampleRepository = {
       if (incoming && row.DeliveryItem.Delivery.status === "RECEIVED")
         return [];
       // Lô đang giao: lượng gốc chưa gồm phần NCC lấy thêm để lưu mẫu (TASK-24 D4). Lô đã nhận: tồn hiện tại,
-      // vì mẻ bữa Đợt 1 có thể đã nấu (tiêu hao lô) trước khi lập mẻ Đợt 2.
-      const quantity = incoming
-        ? Prisma.Decimal.max(
-            0,
-            row.receivedQuantity.sub(row.sampleTopUpQuantity),
-          )
-        : row.availableQuantity;
+      // vì mẻ bữa Đợt 1 có thể đã nấu (tiêu hao lô) trước khi lập mẻ Đợt 2. Lô đã nhận nhưng chưa tiêu hao
+      // vẫn trừ phần lấy thêm (thuộc mẫu bữa sáng), để chia lô cùng số với lúc lập mẻ bữa sáng.
+      const untouched = row.availableQuantity.gte(row.receivedQuantity);
+      const quantity =
+        incoming || untouched
+          ? Prisma.Decimal.max(
+              0,
+              (incoming ? row.receivedQuantity : row.availableQuantity).sub(
+                row.sampleTopUpQuantity ?? 0,
+              ),
+            )
+          : row.availableQuantity;
       return [
         {
           id: row.id,

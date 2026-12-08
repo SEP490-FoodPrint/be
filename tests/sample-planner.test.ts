@@ -617,3 +617,26 @@ void test("Đợt 2 không cần: phải thừa suất ở mọi khối VÀ đ�
   assert.equal(gradeShort.gradeShortage, true);
   assert.equal(batch2Decision([], []).notNeeded, false);
 });
+
+// Lượng mẫu theo cấu hình BGH không bị lệch do làm tròn tỉ lệ (trước đây 100 / 81 g ra 100,001 g).
+void test("sampleRatio giữ đúng lượng mẫu cấu hình khi mốc chuẩn không chia hết", () => {
+  for (const standard of [81, 83, 96, 33, 7]) {
+    const r = sampleRatio(
+      standard,
+      100,
+      [{ requiredQuantity: 10, unit: "g" }],
+      "MASS",
+    );
+    assert.equal(r.sampleQuantity.toString(), "100");
+    assert.ok(r.ratio.mul(standard).gte(100));
+  }
+  // Dòng đơn vị đếm nâng tỉ lệ: M* = r × S, tính từ r chưa làm tròn.
+  const raised = sampleRatio(
+    30,
+    100,
+    [{ requiredQuantity: 1, unit: "quả" }],
+    "MASS",
+  );
+  assert.equal(raised.roundedUp, true);
+  assert.equal(raised.sampleQuantity.toString(), "120");
+});

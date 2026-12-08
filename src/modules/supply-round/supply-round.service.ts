@@ -131,6 +131,11 @@ export function isRoundActionable(deliveryDate: Date, now: Date = new Date()) {
   return deliveryDate.getTime() === vietnamToday(now).getTime();
 }
 
+/** Ngày giao đã qua: chỉ xem lại, không tự lập kế hoạch nữa (specs/weekly-delivery-day-edit FR-E001). */
+export function isRoundPast(deliveryDate: Date, now: Date = new Date()) {
+  return deliveryDate.getTime() < vietnamToday(now).getTime();
+}
+
 const NOT_ACTIONABLE_MESSAGE = "Chỉ xử lý kế hoạch của đợt giao hôm nay.";
 
 export type WaitingStage = "DECLARE" | "DELIVER" | "RECEIVE" | "PLANNING";
@@ -449,6 +454,19 @@ async function afterRound1Planned(tx: Tx, round: Round, phase: RoundPhase) {
   }
   if (!(await repository.requests(tx, second)).length)
     await refreshCompensations(tx, round);
+}
+
+/**
+ * Lập lại / duyệt Đợt 2 xong thì chốt lô của ngày như khi nhận hàng (finalizeReceivedDay qua afterDayProgress).
+ * Trước đây chỉ chạy khi nhận hàng: ngày đã nhận đủ hàng mà Đợt 2 lập lại thành công thì lô kẹt ở "Đã duyệt Đợt 1".
+ */
+async function finalizeAfterRound2(key: RoundKey | null, actorId: string) {
+  if (!key || key.batchNo !== 2) return;
+  await supplyRoundService.afterDayProgress({
+    schoolId: key.schoolId,
+    deliveryDate: key.deliveryDate,
+    actorId,
+  });
 }
 
 async function reconcile(
@@ -1459,11 +1477,13 @@ export const supplyRoundService = {
       deliveryDate: query.date,
       batchNo: query.batchNo,
     };
-    await supplyRoundService.ensureRound1Planned(
-      key.schoolId,
-      key.deliveryDate,
-      principal.id,
-    );
+    // Ngày đã qua không lập lại kế hoạch được (isRoundActionable), nên xem chỉ đọc.
+    if (!isRoundPast(key.deliveryDate))
+      await supplyRoundService.ensureRound1Planned(
+        key.schoolId,
+        key.deliveryDate,
+        principal.id,
+      );
     const db = await getPrisma();
     return db.$transaction((tx) => view(tx, key));
   },
@@ -1513,6 +1533,9 @@ export const supplyRoundService = {
         const events = newRoundEvents();
         await reconcile(key, principal.id, "ROUND2_SEPARATE", events);
         await notifyRoundEvents(key, events);
+        // Đợt 2 đã nhận đủ: chốt lô của ngày (lô có thể kẹt nếu lần nhận hàng cuối chưa lập được mẻ).
+        if (allReceived(state.requests))
+          await finalizeAfterRound2(key, principal.id);
       } else if (
         state.mode === "COMBINE_LOTS" &&
         allReceived(state.requests) &&
@@ -1596,6 +1619,7 @@ export const supplyRoundService = {
       },
     );
     if (mailKey) await notifyRoundEvents(mailKey, events);
+    await finalizeAfterRound2(mailKey, principal.id);
     return result;
   },
   async approve(
@@ -1662,6 +1686,7 @@ export const supplyRoundService = {
       },
     );
     if (mailKey) await notifyRoundEvents(mailKey, events);
+    await finalizeAfterRound2(mailKey, principal.id);
     return result;
   },
 };

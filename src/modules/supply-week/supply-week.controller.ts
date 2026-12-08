@@ -10,6 +10,8 @@ import {
   validateSupplyWeekCreateBody,
   validateSupplyWeekDayParams,
   validateSupplyWeekDayUpdateBody,
+  validateSupplyWeekDeliveryParams,
+  validateSupplyWeekDeliveryUpdateBody,
   validateSupplyWeekEmptyQuery,
   validateSupplyWeekListQuery,
   validateSupplyWeekParams,
@@ -73,6 +75,16 @@ export function createSupplyWeekController(
         res,
         await service.accept(requirePrincipal(req), params, body),
         "Đã tiếp nhận yêu cầu nhập hàng tuần",
+      );
+    }),
+    updateDelivery: asyncHandler(async (req, res) => {
+      const params = validateSupplyWeekDeliveryParams(req.params);
+      validateSupplyWeekEmptyQuery(req.query);
+      const body = validateSupplyWeekDeliveryUpdateBody(req.body);
+      sendSuccess(
+        res,
+        await service.updateDelivery(requirePrincipal(req), params, body),
+        "Đã cập nhật chuyến giao",
       );
     }),
   };

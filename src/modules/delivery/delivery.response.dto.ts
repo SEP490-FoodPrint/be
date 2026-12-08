@@ -24,6 +24,9 @@ export interface DeliveryInspectionDTO {
   arrivedAt: string | null;
   receivedAt: string | null;
   vehiclePlate: string | null;
+  /** Tài xế của chuyến (sửa riêng cho ngày, thiếu thì theo yêu cầu tuần); null với chuyến theo ngày. */
+  driverName: string | null;
+  driverPhone: string | null;
   note: string | null;
   /** Detail only: lock state of the supplier's declaration (specs/sealed-record-lock). */
   declarationSeal?: SealViewDTO;
@@ -134,6 +137,9 @@ export interface DeliveryListItemDTO {
   /** Đợt 2 nấu riêng: giai đoạn chuẩn bị của chuyến (UC 23); null với chuyến khác. */
   preparationStage: DeliveryPreparationStage | null;
   vehiclePlate: string | null;
+  /** Tài xế của chuyến (sửa riêng cho ngày, thiếu thì theo yêu cầu tuần); null với chuyến theo ngày. */
+  driverName: string | null;
+  driverPhone: string | null;
   expectedArrivalAt: string | null;
   arrivedAt: string | null;
   receivedAt: string | null;

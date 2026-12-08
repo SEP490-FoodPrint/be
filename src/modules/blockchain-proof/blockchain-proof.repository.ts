@@ -982,6 +982,14 @@ export function createBlockchainProofRepository() {
         .count({ where: { entityType: "DELIVERY_INSPECTION", deliveryId } })
         .then((count) => count > 0);
     },
+    /** Bản khai báo mới nhất của chuyến (specs/weekly-delivery-day-edit: khai báo lại nối tiếp bản này). */
+    latestDeclarationVersion(db: Db, deliveryId: string) {
+      return db.blockchainProof.findFirst({
+        where: { entityType: "DELIVERY_DECLARATION", deliveryId },
+        select: { id: true, version: true },
+        orderBy: { version: "desc" },
+      });
+    },
     hasDeclarationVersion(db: Db, deliveryId: string) {
       return db.blockchainProof
         .count({ where: { entityType: "DELIVERY_DECLARATION", deliveryId } })

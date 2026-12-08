@@ -487,6 +487,13 @@ function proofHarness(
         versions.find((v) => v.kind === kind && v.dataHash === dataHash) ??
           null,
       ),
+    latestDeclarationVersion: (_db: unknown, id: string) => {
+      const rows = versions.filter(
+        (v) => v.kind === "delivery-declarations" && v.recordId === id,
+      );
+      const row = rows.at(-1);
+      return Promise.resolve(row ? { id: row.id, version: rows.length } : null);
+    },
     hasDeclarationVersion: (_db: unknown, id: string) =>
       Promise.resolve(
         versions.some(
@@ -1578,6 +1585,29 @@ void test("a stored sample is sealed: different data is rejected, a second dispo
     { statusCode: 409, message: "Mẫu đã tiêu hủy." },
   );
   assert.deepEqual(disposed.calls, []);
+});
+
+// specs/weekly-delivery-day-edit FR-005: NCC đổi nguồn/biển số sau khi đã khai báo thì khai báo lại.
+void test("redeclaration chains a new declaration version to the previous one", async () => {
+  const h = proofHarness();
+  assert.equal(await h.service.prepareDeliveryRedeclared(tx, A, C), null);
+  const first = await h.service.prepareDeliveryDeclared(tx, A, C);
+  const second = await h.service.prepareDeliveryRedeclared(tx, A, C);
+  assert.equal(second?.kind, "delivery-declarations");
+  const [v1, v2] = h.versions;
+  assert.equal(v1.id, first?.id);
+  assert.equal(v2.id, second?.id);
+  assert.equal((v2 as unknown as { version: number }).version, 2);
+  assert.equal(
+    (v2 as unknown as { previousVersionId: string }).previousVersionId,
+    v1.id,
+  );
+  assert.equal((v2.snapshot as { type: string }).type, "DELIVERY_DECLARED");
+  const disabled = proofHarness({ enabled: false });
+  assert.equal(
+    await disabled.service.prepareDeliveryRedeclared(tx, A, C),
+    null,
+  );
 });
 
 void test("dispatch declaration is anchored once and linked from the inspection", async () => {

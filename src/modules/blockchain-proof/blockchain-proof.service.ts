@@ -1301,6 +1301,34 @@ export function createBlockchainProofService(
       return { kind: "delivery-declarations", id };
     },
     /**
+     * NCC đổi nguồn cung hoặc biển số của chuyến đã khai báo (specs/weekly-delivery-day-edit): ghi bản khai
+     * báo kế tiếp, trỏ về bản trước. Chuyến chưa có bản khai báo (chưa bật niêm phong lúc xuất) thì bỏ qua.
+     */
+    async prepareDeliveryRedeclared(
+      tx: Tx,
+      deliveryId: string,
+      actorId: string,
+    ): Promise<ProofRef | null> {
+      if (!enabled()) return null;
+      const latest = await repo.latestDeclarationVersion(tx, deliveryId);
+      if (!latest) return null;
+      const delivery = await repo.readDelivery(tx, deliveryId);
+      if (!delivery) return null;
+      const id = await repo.createVersion(
+        tx,
+        { kind: "delivery-declarations", deliveryId },
+        newVersion(
+          "DECLARED",
+          declaredPayload(delivery, actorId, iso(now())),
+          actorId,
+          latest.version + 1,
+          latest.id,
+          "NCC sửa nguồn cung hoặc biển số trước khi trường xác nhận xe đến",
+        ),
+      );
+      return { kind: "delivery-declarations", id };
+    },
+    /**
      * Each version covers all confirmed allocations for the school-day and links
      * to its predecessor. A new version requires at least one unsealed allocation.
      */

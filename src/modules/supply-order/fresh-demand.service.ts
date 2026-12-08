@@ -22,6 +22,15 @@ import { getPrisma } from "../../utils/database";
 import { HttpError } from "../../utils/http-error";
 import { scaleDishLines } from "../../utils/dish-portion";
 import { batch2Decision } from "../kitchen/sample-planner";
+import {
+  loadDishSamples,
+  type DishSampleLine,
+} from "../kitchen/dish-sample-lines";
+import {
+  dishPortionsOf,
+  loadMealGroupSplit,
+  type MealGroupSplit,
+} from "../kitchen/dish-portion-split";
 // Vòng import với supply-round: chỉ dùng lúc gọi hàm, không dùng khi nạp module.
 import { supplyRoundService } from "../supply-round/supply-round.service";
 import { roundSampleRepository } from "../supply-round/supply-round.repository";
@@ -86,7 +95,12 @@ export type DemandItem = {
    * nấu chung: phần mẫu của mẻ (mỗi món mỗi bữa một mẫu). Chỉ để kho xem, NCC thấy tổng.
    */
   sampleCompensationQuantity?: number;
-  /** Lượng đặt: Đợt 1 = floor(quantity); Đợt 2 = quantity + carryOverQuantity + sampleCompensationQuantity. */
+  /**
+   * Đợt 1: phần mẫu đặt thêm cho món có mẻ quá nhỏ để cắt mẫu (vd. món riêng dị ứng vài suất),
+   * đã gồm trong orderQuantity; khi lập mẻ, mẫu lấy từ phần này (specs/weekly-delivery-day-edit FR-011).
+   */
+  sampleExtraQuantity?: number;
+  /** Lượng đặt: Đợt 1 = floor(quantity) + sampleExtraQuantity; Đợt 2 = quantity + carryOverQuantity + sampleCompensationQuantity. */
   orderQuantity: number;
   /** True nếu đơn vị đặt thuộc nhóm đếm được (cái, quả, gói...). */
   isCountUnit?: boolean;
@@ -142,6 +156,10 @@ export type CalcInput = {
   fullBatch1Meals?: ReadonlySet<string>;
   /** Đợt 1: suất đặt đủ của bữa giữa Đợt 1 và Đợt 2 theo bữa → khối; thiếu thì lấy suất kế hoạch. */
   fullMealPortions?: Map<string, Map<string, number>> | null;
+  /** Nhóm suất riêng theo thực đơn × khối × bữa (khóa groupSplitKey); thiếu = mọi món đủ suất. */
+  groupSplits?: ReadonlyMap<string, MealGroupSplit>;
+  /** Đợt 1: lượng sống của phần mẫu theo món (đơn vị công thức), chỉ dòng đồ tươi; thiếu = không đặt thêm mẫu. */
+  dishSamples?: ReadonlyMap<string, readonly DishSampleLine[]>;
   menus: {
     id: string;
     title: string | null;
@@ -170,6 +188,44 @@ export type CalcInput = {
 };
 
 const recipeKey = (dishId: string, gradeId: string) => `${dishId}:${gradeId}`;
+
+export type { DishSampleLine };
+
+/**
+ * Phần mẫu đặt thêm theo nguyên liệu (đơn vị đặt): mẻ của món × bữa chỉ cắt được mẫu khi lượng của
+ * nguyên liệu trong mẻ lớn hơn phần mẫu; không thì đặt thêm đủ phần mẫu.
+ */
+export function smallBatchSampleExtras(
+  dishTotals: ReadonlyMap<
+    string,
+    {
+      dishId: string;
+      ingredientEntryId: string;
+      orderUnit: string;
+      quantity: number;
+    }
+  >,
+  dishSamples: ReadonlyMap<string, readonly DishSampleLine[]> | undefined,
+): Map<string, number> {
+  const extras = new Map<string, number>();
+  if (!dishSamples) return extras;
+  for (const total of dishTotals.values()) {
+    if (!(total.quantity > 0)) continue;
+    const line = dishSamples
+      .get(total.dishId)
+      ?.find((row) => row.ingredientEntryId === total.ingredientEntryId);
+    if (!line || !(line.gross > 0)) continue;
+    const factor = unitFactor(line.unit, total.orderUnit);
+    if (factor === null) continue;
+    const sample = line.gross * factor;
+    if (total.quantity > sample + 1e-9) continue;
+    extras.set(
+      total.ingredientEntryId,
+      add(extras.get(total.ingredientEntryId) ?? 0, sample),
+    );
+  }
+  return extras;
+}
 const norm = (u: string) => u.trim().toLowerCase();
 const UNIT_FACTORS: Record<string, [string, number]> = {
   g: ["kg", 1 / 1000],
@@ -241,6 +297,12 @@ export function unitFactor(from: string, to: string): number | null {
 /** Cộng số thập phân tránh sai số dấu phẩy động (giữ 6 chữ số, không làm tròn nghiệp vụ). */
 const add = (a: number, b: number) => Number((a + b).toFixed(6));
 const mul = (a: number, b: number) => Number((a * b).toFixed(6));
+
+export const groupSplitKey = (
+  menuId: string,
+  gradeId: string,
+  mealType: string,
+) => `${menuId}|${gradeId}:${mealType}`;
 
 export function computeFreshDemand(
   input: CalcInput,
@@ -335,6 +397,16 @@ export function computeFreshDemand(
   const items = new Map<string, DemandItem>();
   /** Đợt 1: phần lượng của bữa đặt đủ theo nguyên liệu (không làm tròn xuống). */
   const fullQuantity = new Map<string, number>();
+  /** Đợt 1: lượng theo món × bữa × nguyên liệu, để xét mẻ có cắt được mẫu không. */
+  const dishTotals = new Map<
+    string,
+    {
+      dishId: string;
+      ingredientEntryId: string;
+      orderUnit: string;
+      quantity: number;
+    }
+  >();
   const missingRecipes = new Set<string>();
   for (const g of grades) {
     for (const mealType of mealCodes) {
@@ -368,14 +440,50 @@ export function computeFreshDemand(
               line.requiredQuantity,
               line.wasteRate ?? 0,
             ).toNumber() * factor;
-          const portions =
+          const mealTotal =
             input.batchNo === 2
               ? (mealPortions.get(`${g.gradeId}:${mealType}`) ?? 0)
               : isFull(mealType)
                 ? (input.fullMealPortions?.get(mealType)?.get(g.gradeId) ??
                   g.plannedPortions)
                 : g.batchPortions;
+          // Bữa có suất riêng: mỗi món chỉ tính suất của nhóm có món đó (món riêng dị ứng không nhân cả khối).
+          const split = input.groupSplits?.get(
+            groupSplitKey(menu.id, g.gradeId, mealType),
+          );
+          const portions = !split
+            ? mealTotal
+            : input.batchNo === 2
+              ? mealTotal <= 0
+                ? 0
+                : Math.max(
+                    0,
+                    dishPortionsOf(
+                      split,
+                      dish.dishId,
+                      actualFor(g.gradeId, mealType),
+                      split.actual ?? split.planned,
+                    ) -
+                      dishPortionsOf(
+                        split,
+                        dish.dishId,
+                        g.batch1Portions,
+                        split.planned,
+                      ),
+                  )
+              : dishPortionsOf(split, dish.dishId, mealTotal, split.planned);
           const quantity = mul(perPortion, portions);
+          if (input.batchNo === 1) {
+            const key = `${dish.dishId}|${mealType}|${line.ingredientEntryId}`;
+            const total = dishTotals.get(key) ?? {
+              dishId: dish.dishId,
+              ingredientEntryId: line.ingredientEntryId,
+              orderUnit: line.orderUnit,
+              quantity: 0,
+            };
+            total.quantity = add(total.quantity, quantity);
+            dishTotals.set(key, total);
+          }
           if (input.batchNo === 1 && isFull(mealType))
             fullQuantity.set(
               line.ingredientEntryId,
@@ -415,6 +523,10 @@ export function computeFreshDemand(
     errors.push(`Thiếu công thức theo khối: ${[...missingRecipes].join("; ")}`);
   if (errors.length) throw new HttpError(422, errors.join(". "));
 
+  const sampleExtras =
+    input.batchNo === 1
+      ? smallBatchSampleExtras(dishTotals, input.dishSamples)
+      : new Map<string, number>();
   for (const item of items.values()) {
     if (input.batchNo === 1) {
       // Đợt 1 làm tròn xuống số nguyên của đơn vị đặt; phần lẻ để dành cho Đợt 2.
@@ -427,6 +539,15 @@ export function computeFreshDemand(
         : full;
       item.orderQuantity = add(whole, fullOrder);
       item.carryOverQuantity = Math.max(0, Number((half - whole).toFixed(3)));
+      const extra = sampleExtras.get(item.ingredientEntryId) ?? 0;
+      if (extra > 0) {
+        // Đơn vị đếm làm tròn lên nguyên đơn vị; đơn vị cân đo làm tròn lên 3 chữ số.
+        const rounded = isCountUnit(item.unit)
+          ? Math.ceil(extra - 1e-9)
+          : Math.ceil(extra * 1000 - 1e-6) / 1000;
+        item.sampleExtraQuantity = rounded;
+        item.orderQuantity = add(item.orderQuantity, rounded);
+      }
     } else {
       item.orderQuantity = item.quantity;
     }
@@ -658,6 +779,7 @@ export async function loadFreshDemand(
         menuDays: {
           where: { menuDate: day },
           select: {
+            id: true,
             menuDayDishes: {
               select: {
                 dishId: true,
@@ -844,10 +966,36 @@ export async function loadFreshDemand(
     batchNo === 1
       ? await loadFullMealPortions(tx, day, fullBatch1Meals, classes)
       : null;
+  const groupSplits = new Map<string, MealGroupSplit>();
+  for (const menu of menus)
+    for (const menuDay of menu.menuDays) {
+      const mealTypes = new Set(
+        menuDay.menuDayDishes.map((row) => mealCodeOf(row)),
+      );
+      const gradeIds = menu.isSchoolWide
+        ? [...planned.keys()]
+        : menu.grades.map((g) => g.gradeId).filter((id) => planned.has(id));
+      for (const mealType of mealTypes)
+        for (const gradeId of gradeIds) {
+          const split = await loadMealGroupSplit(
+            tx,
+            schoolId,
+            menuDay.id,
+            mealType,
+            [gradeId],
+          );
+          if (split)
+            groupSplits.set(groupSplitKey(menu.id, gradeId, mealType), split);
+        }
+    }
+  const dishSamples =
+    batchNo === 1 ? await loadDishSamples(tx, schoolId, dishIds) : undefined;
   const result = computeFreshDemand({
     batchNo,
     fullBatch1Meals,
     fullMealPortions,
+    groupSplits,
+    dishSamples,
     grades: gradeRows,
     planned,
     savedBatch1: saved.length
@@ -1056,6 +1204,60 @@ async function evaluateBatch2DecisionFromLoaded(
       row.ingredientEntryId,
       add(
         orderedByEntry.get(row.ingredientEntryId) ?? 0,
+        -mul(Number(row.sampleQuantity), factor),
+      ),
+    );
+  }
+  // FR-011: mẫu của mẻ nhỏ lấy từ hàng Đợt 1 ngoài phần của mẻ (dòng lô chỉ có phần mẫu) đã dùng
+  // phần đặt thêm/phần dư, không còn cho Đợt 2.
+  const outsideSamples = tx.cookingBatchLot?.findMany
+    ? await tx.cookingBatchLot.findMany({
+        where: {
+          quantityUsed: 0,
+          sampleQuantity: { gt: 0 },
+          CookingBatch: { status: { not: "CANCELLED" } },
+          IngredientLot: {
+            DeliveryItem: {
+              Delivery: {
+                SupplyRequest: {
+                  schoolId,
+                  requestedDeliveryDate: day,
+                  orderType: "DIRECT_USE",
+                  batchNo: 1,
+                },
+              },
+            },
+          },
+        },
+        select: {
+          sampleQuantity: true,
+          unit: true,
+          IngredientLot: {
+            select: {
+              DeliveryItem: {
+                select: {
+                  ingredientEntryId: true,
+                  SupplyRequestItem: { select: { ingredientEntryId: true } },
+                },
+              },
+            },
+          },
+        },
+      })
+    : [];
+  for (const row of outsideSamples) {
+    const entryId =
+      row.IngredientLot.DeliveryItem.ingredientEntryId ??
+      row.IngredientLot.DeliveryItem.SupplyRequestItem?.ingredientEntryId;
+    if (!entryId || batch1Only.has(entryId)) continue;
+    const target = needed.get(entryId)?.unit;
+    if (!target) continue;
+    const factor = unitFactor(row.unit, target);
+    if (factor === null) continue;
+    orderedByEntry.set(
+      entryId,
+      add(
+        orderedByEntry.get(entryId) ?? 0,
         -mul(Number(row.sampleQuantity), factor),
       ),
     );

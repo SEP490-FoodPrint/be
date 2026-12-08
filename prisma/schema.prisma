@@ -376,6 +376,12 @@ model Delivery {
   receivedByUserId          String?                     @map("received_by_user_id") @db.Uuid
   receivedAt                DateTime?                   @map("received_at") @db.Timestamptz(6)
   vehiclePlate              String?                     @map("vehicle_plate") @db.VarChar(40)
+  /// Chuyến Đợt 1 theo tuần chưa xuất: biển số NCC sửa riêng cho ngày này; job đầu ngày dùng thay biển số của tuần.
+  plannedVehiclePlate       String?                     @map("planned_vehicle_plate") @db.VarChar(40)
+  /// Tài xế NCC sửa riêng cho chuyến (specs/weekly-delivery-day-edit); thiếu thì lấy theo yêu cầu tuần.
+  driverName                String?                     @map("driver_name") @db.VarChar(100)
+  /// Số điện thoại tài xế của chuyến, dạng 0xxxxxxxxx.
+  driverPhone               String?                     @map("driver_phone") @db.VarChar(20)
   note                      String?                     @db.Text
   /// Supply-round preparation stage between lot declaration and dispatch; NULL keeps the legacy dispatch flow.
   preparationStage          DeliveryPreparationStage?   @map("preparation_stage")

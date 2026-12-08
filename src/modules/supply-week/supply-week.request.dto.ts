@@ -4,6 +4,8 @@ import type {
   supplyWeekCreateBodySchema,
   supplyWeekDayParamsSchema,
   supplyWeekDayUpdateBodySchema,
+  supplyWeekDeliveryParamsSchema,
+  supplyWeekDeliveryUpdateBodySchema,
   supplyWeekListQuerySchema,
   supplyWeekParamsSchema,
   supplyWeekQuerySchema,
@@ -25,4 +27,10 @@ export type SupplyWeekDayUpdateRequestDTO = z.infer<
 >;
 export type SupplyWeekAcceptRequestDTO = z.infer<
   typeof supplyWeekAcceptBodySchema
+>;
+export type SupplyWeekDeliveryParamsRequestDTO = z.infer<
+  typeof supplyWeekDeliveryParamsSchema
+>;
+export type SupplyWeekDeliveryUpdateRequestDTO = z.infer<
+  typeof supplyWeekDeliveryUpdateBodySchema
 >;
