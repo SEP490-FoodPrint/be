@@ -116,6 +116,21 @@ const proofSelect = {
   verifiedAt: true,
   createdByUserId: true,
   createdAt: true,
+  // specs/blockchain-correction-workflow: whether a later version exists, and the
+  // approval behind this version when it is a correction.
+  nextProofs: { select: { id: true }, take: 1 },
+  correctionRecord: { select: { status: true } },
+  // The supplier declaration shares the lot and quantity columns with the inspection;
+  // an approved inspection correction rewrites them (see `declarationCorrected`).
+  Delivery: {
+    select: {
+      recordCorrections: {
+        where: { status: "APPROVED" },
+        select: { id: true },
+        take: 1,
+      },
+    },
+  },
 } as const;
 
 type ProofRow = Prisma.BlockchainProofGetPayload<{
@@ -132,6 +147,9 @@ export type VersionRow = Omit<
   | "retainedFoodSampleId"
   | "schoolId"
   | "subjectDate"
+  | "nextProofs"
+  | "correctionRecord"
+  | "Delivery"
 > & {
   kind: ProofKind;
   /** Business record id; for meal distributions `<schoolId>:<YYYY-MM-DD>`. */
@@ -140,6 +158,12 @@ export type VersionRow = Omit<
   previousVersionId: string | null;
   /** Meal distributions only: the school-day the proof covers. */
   subject?: { schoolId: string; date: string };
+  /** A later version of the same record exists (specs/blockchain-correction-workflow). */
+  superseded?: boolean;
+  /** Delivery records only: an approved correction rewrote the shared lot columns. */
+  deliveryCorrected?: boolean;
+  /** Status of the correction request this version was created by; null when none. */
+  correctionStatus?: string | null;
 };
 
 async function findMealName(db: Db, schoolId: string, code: string) {
@@ -183,6 +207,9 @@ function toVersion(row: ProofRow): VersionRow {
     retainedFoodSampleId,
     schoolId,
     subjectDate,
+    nextProofs,
+    correctionRecord,
+    Delivery,
     ...rest
   } = row;
   const subject =
@@ -199,6 +226,9 @@ function toVersion(row: ProofRow): VersionRow {
       retainedFoodSampleId ??
       (subject ? `${subject.schoolId}:${subject.date}` : ""),
     ...(subject ? { subject } : {}),
+    superseded: nextProofs.length > 0,
+    correctionStatus: correctionRecord?.status ?? null,
+    deliveryCorrected: (Delivery?.recordCorrections.length ?? 0) > 0,
   };
 }
 
@@ -971,6 +1001,21 @@ export function createBlockchainProofRepository() {
           subjectDate: new Date(`${date}T00:00:00.000Z`),
         },
         select: { id: true, version: true, dataHash: true, snapshot: true },
+        orderBy: { version: "desc" },
+      });
+    },
+    /** Newest proof of a kiểm nhận or mẻ nấu, which a correction builds on. */
+    latestCorrectableVersion(
+      db: Db,
+      kind: "deliveries" | "cooking-batches",
+      recordId: string,
+    ) {
+      return db.blockchainProof.findFirst({
+        where:
+          kind === "deliveries"
+            ? { entityType: "DELIVERY_INSPECTION", deliveryId: recordId }
+            : { entityType: "COOKING_BATCH", cookingBatchId: recordId },
+        select: { id: true, version: true, transactionStatus: true },
         orderBy: { version: "desc" },
       });
     },

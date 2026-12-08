@@ -1025,6 +1025,19 @@ export function createBlockchainProofService(
         submittedPayload(registration, text(snapshot, "previousHash")) ?? {}
       );
     }
+    // An approved correction moved the business row on (specs/blockchain-correction-workflow):
+    // an older version can only be checked as anchored, against its own snapshot.
+    // The supplier declaration has no versions of its own, but it hashes the same lot
+    // and quantity columns an approved kiểm nhận correction rewrites. Those columns stay
+    // guarded by the inspection's newest version, so the declaration is checked as declared.
+    if (
+      ((row.kind === "deliveries" || row.kind === "cooking-batches") &&
+        row.superseded) ||
+      (row.kind === "delivery-declarations" && row.deliveryCorrected)
+    ) {
+      if (meta) meta.basis = "SNAPSHOT";
+      return snapshot;
+    }
     if (row.kind === "deliveries") {
       const delivery = await repo.readDelivery(db, row.recordId);
       return delivery
@@ -1355,6 +1368,75 @@ export function createBlockchainProofService(
         ),
       );
       return { kind: "cooking-batches", id };
+    },
+    /**
+     * The next version of a kiểm nhận or mẻ nấu after an approved correction
+     * (specs/blockchain-correction-workflow). Runs in the approval's transaction, after
+     * the new values were written, so the payload hashes the corrected data. The older
+     * versions and their on-chain hashes stay as they are. Null when blockchain is off
+     * or the record was never sealed into a proof.
+     */
+    async prepareCorrection(
+      tx: Tx,
+      kind: "deliveries" | "cooking-batches",
+      recordId: string,
+      actorId: string,
+      reason: string,
+    ): Promise<ProofRef | null> {
+      if (!enabled()) return null;
+      const latest = await repo.latestCorrectableVersion(tx, kind, recordId);
+      if (!latest) return null;
+      const next = (
+        eventType: NewVersion["eventType"],
+        payload: ProofPayload,
+      ) =>
+        newVersion(
+          eventType,
+          payload,
+          actorId,
+          latest.version + 1,
+          latest.id,
+          reason.slice(0, 255),
+        );
+      if (kind === "deliveries") {
+        const delivery = await repo.readDelivery(tx, recordId);
+        if (!delivery) return null;
+        const declaration = await repo.declarationHash(tx, recordId);
+        const id = await repo.createVersion(
+          tx,
+          { kind, deliveryId: recordId },
+          next(
+            "INSPECTED",
+            deliveryPayload(delivery, declaration?.hash ?? null, {
+              declarationProofId: declaration?.proofId ?? null,
+            }),
+          ),
+        );
+        return { kind, id };
+      }
+      const batch = await repo.readCookingBatch(tx, recordId);
+      if (!batch) return null;
+      const hashes = await repo.latestDeliveryHashes(
+        tx,
+        batch.cookingBatchLots.map(
+          (lot) => lot.IngredientLot.DeliveryItem.deliveryId,
+        ),
+      );
+      const deliveryOf = (lot: (typeof batch.cookingBatchLots)[number]) =>
+        hashes.get(lot.IngredientLot.DeliveryItem.deliveryId);
+      const id = await repo.createVersion(
+        tx,
+        { kind, cookingBatchId: recordId },
+        next(
+          "COMPLETED",
+          batchPayload(
+            batch,
+            (lot) => deliveryOf(lot)?.hash ?? null,
+            (lot) => deliveryOf(lot)?.proofId ?? null,
+          ),
+        ),
+      );
+      return { kind, id };
     },
     async prepareSampleStored(
       tx: Tx,
@@ -2388,6 +2470,10 @@ export function createBlockchainProofService(
         current === null ? [] : changedFields(asPayload(row.snapshot), current),
       transactionCheck,
       chainUnreachable,
+      unapprovedCorrection:
+        (row.kind === "deliveries" || row.kind === "cooking-batches") &&
+        row.version > 1 &&
+        row.correctionStatus !== "APPROVED",
     });
   }
   /**
