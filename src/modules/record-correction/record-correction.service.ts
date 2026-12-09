@@ -5,6 +5,7 @@ import {
   withSchoolTransaction,
 } from "../../utils/authorization";
 import { HttpError } from "../../utils/http-error";
+import { summaryOf } from "./record-correction.summary";
 import { convertQuantity } from "../../utils/quantity-conversion";
 import {
   blockchainProofService,
@@ -19,6 +20,7 @@ import type {
   RecordCorrectionHistoryResponseDTO,
   RecordCorrectionKind,
   RecordCorrectionResponseDTO,
+  RecordCorrectionSummaryResponseDTO,
   RecordCorrectionStatus,
 } from "./record-correction.response.dto";
 import {
@@ -712,19 +714,42 @@ export function createRecordCorrectionService(
       const page = query.page ?? 1;
       const limit = query.limit ?? 20;
       const db = await repository.connect();
-      const rows = await repository.list(
-        db,
-        {
-          schoolId,
-          ...(query.status ? { status: query.status } : {}),
-          ...(approver ? {} : { requestedByUserId: principal.id }),
-        },
-        { skip: (page - 1) * limit, take: limit + 1 },
+      const where = repository.listWhere(
+        query,
+        schoolId,
+        approver ? null : principal.id,
       );
+      const [rows, total] = await Promise.all([
+        repository.list(db, where, { skip: (page - 1) * limit, take: limit }),
+        repository.count(db, where),
+      ]);
       return {
-        items: rows.slice(0, limit).map((row) => toDTO(row, principal)),
-        pagination: { page, limit, hasNext: rows.length > limit },
+        items: rows.map((row) => toDTO(row, principal)),
+        pagination: {
+          page,
+          limit,
+          total,
+          totalPages: Math.max(1, Math.ceil(total / limit)),
+          hasNext: page * limit < total,
+        },
       };
+    },
+
+    /** Bộ đếm theo trạng thái và loại; người gửi chỉ đếm yêu cầu của mình. */
+    async summary(
+      principal: AuthPrincipal,
+    ): Promise<RecordCorrectionSummaryResponseDTO> {
+      const schoolId = schoolOf(principal);
+      const approver = principal.permissions.includes(APPROVE_PERMISSION);
+      if (!approver)
+        assertPermission(principal, ...Object.values(REQUEST_PERMISSION));
+      const db = await repository.connect();
+      return summaryOf(
+        await repository.summarize(db, {
+          schoolId,
+          ...(approver ? {} : { requestedByUserId: principal.id }),
+        }),
+      );
     },
 
     async get(id: string, principal: AuthPrincipal) {

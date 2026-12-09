@@ -20,6 +20,7 @@ const principal: AuthPrincipal = {
     "meal_complaint.view",
     "supplier_relationship.manage",
     "food_safety_incident.view",
+    "record_correction.approve",
   ],
 };
 
@@ -67,6 +68,16 @@ function fixture() {
       groupBy: read("suppliers", [{ status: "ACTIVE", _count: { _all: 2 } }]),
     },
     foodSafetyIncident: { findMany: read("incidents", [{ id: "incident" }]) },
+    recordCorrection: {
+      groupBy: read("corrections", [
+        {
+          kind: "COOKING_BATCH",
+          status: "PENDING",
+          _count: { _all: 2 },
+          _min: { requestedAt: new Date("2026-12-01T00:00:00.000Z") },
+        },
+      ]),
+    },
     $transaction: (operations: Promise<unknown>[]) => Promise.all(operations),
   } as unknown as Awaited<ReturnType<typeof getPrisma>>;
   return { queries, connect: () => Promise.resolve(db) };
@@ -75,10 +86,15 @@ function fixture() {
 void test("overview scopes every data source to the authenticated school and serializes counts", async () => {
   const { queries, connect } = fixture();
   const result = await getSchoolOverview(principal, connect);
-  assert.equal(queries.length, 5);
+  assert.equal(queries.length, 6);
   for (const query of queries) {
     if (query.table === "school")
       assert.deepEqual(query.where, { id: "own-school" });
+    else if (query.table === "corrections")
+      assert.deepEqual(query.where, {
+        schoolId: "own-school",
+        status: "PENDING",
+      });
     else if (query.table === "complaints")
       assert.deepEqual(query.where, { schoolId: "own-school" });
     else assert.deepEqual(query.where, { schoolId: "own-school" });
@@ -87,6 +103,11 @@ void test("overview scopes every data source to the authenticated school and ser
     { status: "NEW", type: "OTHER", count: 3 },
   ]);
   assert.deepEqual(result.suppliers, [{ status: "ACTIVE", count: 2 }]);
+  assert.deepEqual(result.corrections, {
+    byStatus: { PENDING: 2, APPROVED: 0, REJECTED: 0, WITHDRAWN: 0 },
+    pendingByKind: { DELIVERY_INSPECTION: 0, COOKING_BATCH: 2 },
+    oldestPendingAt: "2026-12-01T00:00:00.000Z",
+  });
 });
 
 void test("dashboard permission alone cannot disclose another business module", async () => {
@@ -99,6 +120,7 @@ void test("dashboard permission alone cannot disclose another business module", 
   assert.equal(result.complaints, null);
   assert.equal(result.suppliers, null);
   assert.equal(result.incidents, null);
+  assert.equal(result.corrections, null);
   for (const query of queries.filter((query) => query.table !== "school")) {
     assert.deepEqual((query.where as { id: unknown }).id, { in: [] });
   }

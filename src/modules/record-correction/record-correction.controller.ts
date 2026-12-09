@@ -21,6 +21,9 @@ export function createRecordCorrectionController(
       const query = validateCorrectionListQuery(req.query);
       sendSuccess(res, await service.list(query, requirePrincipal(req)));
     }),
+    summary: asyncHandler(async (req, res) => {
+      sendSuccess(res, await service.summary(requirePrincipal(req)));
+    }),
     get: asyncHandler(async (req, res) => {
       const { id } = validateCorrectionParams(req.params);
       sendSuccess(res, await service.get(id, requirePrincipal(req)));

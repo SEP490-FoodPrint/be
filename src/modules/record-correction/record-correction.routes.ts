@@ -35,6 +35,7 @@ export function createRecordCorrectionRouter(
     anyRole,
     controller.history,
   );
+  router.get("/summary", authHandler, anyRole, controller.summary);
   router.get("/:id", authHandler, anyRole, controller.get);
   router.post("/:id/approve", authHandler, approver, controller.approve);
   router.post("/:id/reject", authHandler, approver, controller.reject);
