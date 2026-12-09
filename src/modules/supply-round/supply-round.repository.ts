@@ -249,7 +249,6 @@ export const supplyRoundRepository = {
       select: {
         id: true,
         status: true,
-        autoSent: true,
         supplierId: true,
         Supplier: { select: { name: true } },
         supplyRequestItems: {

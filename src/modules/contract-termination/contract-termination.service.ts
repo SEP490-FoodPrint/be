@@ -22,6 +22,12 @@ import {
 import { renderLetterEmail } from "../../utils/branded-email";
 import { getPrisma } from "../../utils/database";
 import { HttpError } from "../../utils/http-error";
+import {
+  mealPauseRepository,
+  type PauseRow,
+} from "../meal-pause/meal-pause.repository";
+import { createMealPauseService } from "../meal-pause/meal-pause.service";
+import { pauseStartError, weekdayDate } from "../meal-pause/meal-pause.rules";
 import { addDays, vietnamDate } from "../school-time-window/batch1-meal";
 import { lockSupplier } from "../supplier-onboarding/supplier-onboarding.repository";
 import {
@@ -494,7 +500,13 @@ export function createContractTerminationService(
         afterEffective: order.requestedDeliveryDate! > row.effectiveOn,
       })),
     };
-    if (party.side !== "SCHOOL" || status === "WITHDRAWN") return base;
+    const pauseRow =
+      party.side === "SCHOOL"
+        ? await mealPauseRepository.byTermination(db, row.id)
+        : null;
+    const pause = pauseRow ? pauseView(pauseRow) : null;
+    if (party.side !== "SCHOOL" || status === "WITHDRAWN")
+      return { ...base, pause };
 
     const [affected, candidates, replacements] = await Promise.all([
       repo.affectedEntries(db, row),
@@ -541,6 +553,7 @@ export function createContractTerminationService(
     });
     return {
       ...base,
+      pause,
       affected: affectedView,
       dishesToRemove: removedDishes.map((dish) => ({
         name: dish.name,
@@ -557,6 +570,11 @@ export function createContractTerminationService(
       candidates: candidates.map(entryView),
       suggestions: await suggestions(db, row, affected, today),
     };
+  }
+
+  function pauseView(row: PauseRow) {
+    const service = createMealPauseService({ connect: deps.connect });
+    return { ...service.view(row, "SCHOOL"), preview: service.preview(row) };
   }
 
   async function suggestions(
@@ -598,7 +616,12 @@ export function createContractTerminationService(
 
   async function request(
     principal: AuthPrincipal,
-    input: { contractId: string; reason: string; urgent?: boolean },
+    input: {
+      contractId: string;
+      reason: string;
+      urgent?: boolean;
+      pause?: { fromDate: Date } | null;
+    },
   ) {
     const party = writeParty(principal);
     const urgent = input.urgent === true;
@@ -643,6 +666,10 @@ export function createContractTerminationService(
         ),
         urgent,
       );
+      const pauseError = urgent
+        ? pauseStartError(input.pause?.fromDate ?? null, today)
+        : null;
+      if (pauseError) throw new HttpError(422, pauseError);
       const created = await repo.create(tx, {
         contractId: current.id,
         schoolId: current.schoolId,
@@ -655,6 +682,13 @@ export function createContractTerminationService(
         effectiveOn,
         previousEndsOn: current.endsOn,
       });
+      if (urgent && input.pause)
+        await mealPauseRepository.create(tx, {
+          schoolId: current.schoolId,
+          terminationId: created.id,
+          fromDate: input.pause.fromDate,
+          createdByUserId: actor.id,
+        });
       await repo.setContractEndsOn(tx, current.id, effectiveOn);
       await repo.event(tx, {
         relationshipId: current.relationshipId,
@@ -698,6 +732,13 @@ export function createContractTerminationService(
           409,
           "Hợp đồng đã kết thúc, không rút yêu cầu được nữa.",
         );
+      const sentPause = await mealPauseRepository.byTermination(tx, id);
+      if (sentPause?.status === "ACTIVE" && sentPause.noticeSentAt)
+        throw new HttpError(
+          409,
+          "Đã gửi thông báo tạm dừng bán trú cho nhà cung cấp và phụ huynh nên không rút yêu cầu chấm dứt khẩn được.",
+        );
+      await mealPauseRepository.cancel(tx, id);
       const now = deps.now();
       await repo.update(tx, id, {
         status: "WITHDRAWN",
@@ -1090,6 +1131,27 @@ export function createContractTerminationService(
         }),
       );
 
+      // 4. Tạm dừng bán trú (chấm dứt khẩn): hủy đơn, mẻ nấu, phân bổ của các ngày nghỉ.
+      const pause = await mealPauseRepository.byTermination(tx, id);
+      if (pause && pause.status === "ACTIVE" && !pause.appliedAt) {
+        const effects = await mealPauseRepository.cancelMealDays(
+          tx,
+          current.schoolId,
+          pause.fromDate,
+          pause.toDate,
+        );
+        await mealPauseRepository.markApplied(tx, pause.id, now, effects);
+        outcome.cancelledOrders.push(
+          ...effects.cancelledOrders.filter(
+            (requestNo) => !outcome.cancelledOrders.includes(requestNo),
+          ),
+        );
+        outcome.keptOrders.push(
+          ...effects.keptOrders.filter(
+            (requestNo) => !outcome.keptOrders.includes(requestNo),
+          ),
+        );
+      }
       await tx.supplierContract.update({
         where: { id: current.contractId },
         data: {
@@ -1248,6 +1310,88 @@ export function createContractTerminationService(
       );
   }
 
+  /** Số ngày trước ngày bán trú trở lại bắt đầu cảnh báo/nhắc việc còn thiếu. */
+  const RESUME_WARN_DAYS = 2;
+
+  /** Việc còn thiếu trước ngày bán trú trở lại của một đợt tạm dừng (rỗng = đã đủ). */
+  async function resumeWarnings(db: Db, pause: PauseRow) {
+    const row = await repo.find(db, pause.terminationId);
+    if (!row) return null;
+    if (!pause.resumeOn) return null;
+    const resume = pause.resumeOn;
+    const [affected, saved, candidates, facts] = await Promise.all([
+      repo.affectedEntries(db, row),
+      repo.replacements(db, row.id),
+      repo.candidateEntries(db, row.schoolId, row.supplierId, row.effectiveOn),
+      mealPauseRepository.resumeFacts(db, pause.schoolId, resume),
+    ]);
+    const mapped = new Set(saved.map((item) => item.fromEntryId));
+    const missing = affected.filter(
+      (entry) => !mapped.has(entry.id) && !autoTarget(entry, candidates),
+    );
+    const day = weekdayDate(resume);
+    const lines = [
+      ...(missing.length
+        ? [
+            `Còn ${missing.length} nguyên liệu của ${row.contract.supplier.name} chưa có nguyên liệu thay thế: ${missing
+              .slice(0, 5)
+              .map((entry) => `"${entry.Ingredient.name}"`)
+              .join(
+                ", ",
+              )}${missing.length > 5 ? "…" : ""}. Cần liên kết nhà cung cấp mới và chọn nguyên liệu thay thế.`,
+          ]
+        : []),
+      ...(facts.approvedMenus === 0
+        ? [`Thực đơn ${day} chưa được Ban Giám hiệu duyệt.`]
+        : []),
+      ...(facts.orders === 0 ? [`Chưa có đơn nguyên liệu cho ${day}.`] : []),
+    ];
+    return { resume, day, lines, supplier: row.contract.supplier.name };
+  }
+
+  const inResumeWindow = (resume: Date, today: Date) =>
+    today >= addDays(resume, -RESUME_WARN_DAYS) && today <= resume;
+
+  /** Nhắc mỗi sáng khi sắp bán trú trở lại mà còn thiếu việc. */
+  async function remindResume(db: PrismaClient, today: Date) {
+    const dayKey = formatIso(today);
+    let sent = 0;
+    for (const pause of await mealPauseRepository.windowPauses(db, today)) {
+      try {
+        const warning = await resumeWarnings(db, pause);
+        if (
+          !warning ||
+          !warning.lines.length ||
+          !inResumeWindow(warning.resume, today)
+        )
+          continue;
+        await email(
+          db,
+          [
+            ...(await repo.schoolRecipients(db, pause.schoolId)),
+            ...(await repo.nutritionRecipients(db, pause.schoolId)),
+          ],
+          `${pause.id}:resume:${dayKey}`,
+          {
+            subject: `[FoodPrint] Sắp bán trú trở lại (${warning.day}) nhưng còn việc chưa xong`,
+            intro: [
+              `Nhà trường sẽ ăn bán trú trở lại bình thường vào ${warning.day}. Hiện còn những việc dưới đây chưa xong, vui lòng hoàn tất trước ngày này để bữa ăn không bị gián đoạn.`,
+            ],
+            fields: [
+              { label: "Trường", value: pause.school.name },
+              { label: "Bán trú trở lại", value: warning.day },
+            ],
+            bullets: warning.lines,
+          },
+        );
+        sent++;
+      } catch {
+        deps.logError(`Chưa xếp được email nhắc bán trú trở lại ${pause.id}.`);
+      }
+    }
+    return sent;
+  }
+
   /**
    * Cảnh báo cho BGH/nhân viên dinh dưỡng (FR-019): yêu cầu đang chờ (còn bao nhiêu nguyên liệu chưa có nguyên liệu
    * thay thế) và kết quả sau khi chấm dứt (30 ngày). Tắt (X) theo từng người; tắt lúc đang chờ thì khi chấm dứt
@@ -1263,6 +1407,31 @@ export function createContractTerminationService(
       addDays(vietnamDate(deps.now()), -NOTICE_DAYS),
     );
     const result = [];
+    const today = vietnamDate(deps.now());
+    for (const pause of await mealPauseRepository.activeOfSchool(
+      db,
+      schoolId,
+      today,
+    )) {
+      const warning = await resumeWarnings(db, pause);
+      if (
+        !warning ||
+        !warning.lines.length ||
+        !inResumeWindow(warning.resume, today)
+      )
+        continue;
+      result.push({
+        id: pause.terminationId,
+        urgent: true,
+        supplierName: warning.supplier,
+        contractNumber: null,
+        effectiveOn: formatIso(pause.fromDate),
+        stage: "RESUME" as const,
+        title: `Sắp bán trú trở lại (${warning.day}) nhưng còn việc chưa xong`,
+        message: `Trường sẽ ăn bán trú trở lại bình thường vào ${warning.day}. Cần hoàn tất các việc dưới đây trước ngày này.`,
+        items: warning.lines,
+      });
+    }
     for (const row of rows) {
       const dismissedAt = row.noticeDismissals[0]?.dismissedAt ?? null;
       const supplier = row.contract.supplier.name;
@@ -1341,7 +1510,7 @@ export function createContractTerminationService(
     const db = await deps.connect();
     const today = vietnamDate(now);
     const day = formatIso(today);
-    let sent = 0;
+    let sent = await remindResume(db, today);
     const rows = await repo.reminderCandidates(
       db,
       addDays(today, -REPLACEMENT_REMINDER_AFTER_DAYS),
@@ -1429,6 +1598,10 @@ export function createContractTerminationService(
     dismissNotice,
     async runDue() {
       const done = await completeDue();
+      await createMealPauseService({
+        connect: deps.connect,
+        now: deps.now,
+      }).applyOpenPauses();
       await remind();
       return done;
     },

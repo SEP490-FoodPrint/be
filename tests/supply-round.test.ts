@@ -16,7 +16,6 @@ import {
 import { computeFreshDemand } from "../src/modules/supply-order/fresh-demand.service";
 import {
   dishWaiting,
-  isAutoSentDish,
   isRoundActionable,
   isRoundPast,
   nextPreparationStage,
@@ -1388,49 +1387,4 @@ void test("TC19-20 | lô gia vị dùng ID bữa từ định mức", async () =
     writes.map((row) => row.schoolMealId),
     [schoolMealId, schoolMealId],
   );
-});
-
-void test("isAutoSentDish: món chỉ dùng hàng của đơn hệ thống tự gửi thì kho không phải duyệt tay (specs/foodprint-updates mục 5)", () => {
-  const occurrence = {
-    Dish: { dishIngredientEntries: [{ ingredientEntryId: "entry-beef" }] },
-  } as unknown as Parameters<typeof isAutoSentDish>[0];
-  const request = (
-    ingredientEntryId: string,
-    autoSent: boolean,
-    handlingType = "DIRECT_USE",
-  ) =>
-    ({
-      autoSent,
-      supplyRequestItems: [
-        { ingredientEntryId, IngredientEntry: { handlingType } },
-      ],
-    }) as unknown as Parameters<typeof isAutoSentDish>[1][number];
-
-  // Mọi đơn dùng hàng của món đều tự gửi: tự duyệt
-  assert.equal(isAutoSentDish(occurrence, [request("entry-beef", true)]), true);
-  // Đơn tạo tay hoặc lẫn đơn tay: vẫn chờ kho duyệt
-  assert.equal(
-    isAutoSentDish(occurrence, [request("entry-beef", false)]),
-    false,
-  );
-  assert.equal(
-    isAutoSentDish(occurrence, [
-      request("entry-beef", true),
-      request("entry-beef", false),
-    ]),
-    false,
-  );
-  // Đơn tự gửi không liên quan tới món (nguyên liệu khác) không được tính; không có đơn nào thì không tự duyệt
-  assert.equal(
-    isAutoSentDish(occurrence, [
-      request("entry-other", true),
-      request("entry-beef", false),
-    ]),
-    false,
-  );
-  assert.equal(
-    isAutoSentDish(occurrence, [request("entry-other", true)]),
-    false,
-  );
-  assert.equal(isAutoSentDish(occurrence, []), false);
 });
