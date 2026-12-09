@@ -522,6 +522,14 @@ export const INITIAL_PERMISSIONS = [
       "Duyệt hoặc từ chối yêu cầu điều chỉnh kiểm nhận và mẻ nấu đã niêm phong; duyệt tạo bằng chứng blockchain phiên bản mới.",
   },
   {
+    code: "audit_log.view",
+    name: "Xem nhật ký thao tác",
+    module: "audit_log",
+    action: "view",
+    description:
+      "Xem ai đã làm gì, lúc nào và giá trị trước/sau trong trường; không sửa hay xoá được nhật ký.",
+  },
+  {
     code: "ingredient_quality_feedback.submit",
     name: "Gửi phản hồi chất lượng nguyên liệu",
     module: "ingredient_quality_feedback",
@@ -830,6 +838,7 @@ export const INITIAL_ROLE_PERMISSIONS = [
   ["SCHOOL_ADMINISTRATION", "school.manage"],
   ["SCHOOL_ADMINISTRATION", "school_user.manage"],
   ["SCHOOL_ADMINISTRATION", "school_time_windows.view"],
+  ["SCHOOL_ADMINISTRATION", "audit_log.view"],
   ["SCHOOL_MANAGEMENT_BOARD", "dashboard.view"],
   ["SCHOOL_MANAGEMENT_BOARD", "menu.view"],
   ["SCHOOL_MANAGEMENT_BOARD", "menu.review"],

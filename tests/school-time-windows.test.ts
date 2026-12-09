@@ -42,6 +42,23 @@ import {
   missingSecondBatchMealMessage,
 } from "../src/utils/meal-timeline";
 import { RequestValidationError } from "../src/utils/request-validation";
+import type { AuditEntry } from "../src/modules/audit-log/audit-log.service";
+
+/** Nhật ký thao tác giả: ghi lại các dòng thay vì ghi vào DB. */
+const auditLog = {
+  entries: [] as AuditEntry[],
+  writer: {
+    record: (
+      _tx: unknown,
+      _actor: unknown,
+      _schoolId: string,
+      entry: AuditEntry,
+    ) => {
+      auditLog.entries.push(entry);
+      return Promise.resolve();
+    },
+  },
+};
 
 const schoolId = "10000000-0000-4000-8000-000000000001";
 
@@ -546,8 +563,10 @@ void test("time-window reads return the six school-configured windows for the se
     },
   } as unknown as SchoolTimeWindowRepository;
   const { db, transactions } = fakeDatabase({});
-  const service = createSchoolTimeWindowService(repository, () =>
-    Promise.resolve(db),
+  const service = createSchoolTimeWindowService(
+    repository,
+    () => Promise.resolve(db),
+    auditLog.writer,
   );
   const result = await service.getMine(teacher);
   assert.deepEqual(seen, [schoolId, schoolId]);
@@ -598,8 +617,10 @@ void test("TC19-26: time-window replace writes windows and shelf life in one tra
     }),
     listWindows: record("listWindows", []),
   } as unknown as SchoolTimeWindowRepository;
-  const service = createSchoolTimeWindowService(repository, () =>
-    Promise.resolve(db),
+  const service = createSchoolTimeWindowService(
+    repository,
+    () => Promise.resolve(db),
+    auditLog.writer,
   );
   const input = validateSchoolTimeWindows({
     windows: withWindow(4, { time: null }),
@@ -613,14 +634,26 @@ void test("TC19-26: time-window replace writes windows and shelf life in one tra
   assert.deepEqual(meals, [lunch, afternoon]);
   assert.deepEqual(
     calls.map((call) => call.name),
-    ["replaceWindows", "updateSchoolSettings", "listWindows"],
+    // Đọc mốc cũ trước để ghi nhật ký giá trị trước/sau (BC-07).
+    ["listWindows", "replaceWindows", "updateSchoolSettings", "listWindows"],
+  );
+  assert.deepEqual(
+    auditLog.entries
+      .at(-1)
+      ?.changes?.find((change) => change.field === "dryStockMinShelfDays"),
+    {
+      field: "dryStockMinShelfDays",
+      label: "Hạn dùng tối thiểu của hàng khô",
+      before: null,
+      after: "30 ngày",
+    },
   );
   for (const call of calls) {
     assert.equal(call.args[0], tx);
     assert.equal(call.args[1], schoolId);
   }
-  assert.equal(calls[0].args[2], board.id);
-  assert.deepEqual(calls[0].args[3], [
+  assert.equal(calls[1].args[2], board.id);
+  assert.deepEqual(calls[1].args[3], [
     {
       process: "MENU_SUBMISSION",
       dayOfWeek: 5,
@@ -647,7 +680,7 @@ void test("TC19-26: time-window replace writes windows and shelf life in one tra
       timeOfDay: time("10:30"),
     },
   ]);
-  assert.deepEqual(calls[1].args[2], {
+  assert.deepEqual(calls[2].args[2], {
     dryStockMinShelfDays: 30,
   });
   assert.equal(result.windows.length, 6);
@@ -666,8 +699,10 @@ void test("TC19-26: time-window replace writes windows and shelf life in one tra
     [board.id]: { ...board, permissions: ["school_time_windows.view"] },
   });
   await assert.rejects(
-    createSchoolTimeWindowService(repository, () =>
-      Promise.resolve(revoked.db),
+    createSchoolTimeWindowService(
+      repository,
+      () => Promise.resolve(revoked.db),
+      auditLog.writer,
     ).replaceMine(input, board),
     isHttp(403),
   );
@@ -720,8 +755,10 @@ void test("D4/D13/D15: replacing windows rechecks the whole timeline before writ
       deleted,
       hidden,
     ]);
-    const service = createSchoolTimeWindowService(repository, () =>
-      Promise.resolve(db),
+    const service = createSchoolTimeWindowService(
+      repository,
+      () => Promise.resolve(db),
+      auditLog.writer,
     );
     return (windows = validWindows(), dryStockMinShelfDays = 30) =>
       service.replaceMine(
@@ -853,8 +890,10 @@ void test("process reminders list seven processes with defaults and replace MEAL
     },
   } as unknown as SchoolTimeWindowRepository;
   const { db } = fakeDatabase({});
-  const service = createSchoolTimeWindowService(repository, () =>
-    Promise.resolve(db),
+  const service = createSchoolTimeWindowService(
+    repository,
+    () => Promise.resolve(db),
+    auditLog.writer,
   );
   const result = await service.listReminders(admin);
   assert.deepEqual(
@@ -978,8 +1017,10 @@ void test("D3: PUT requires any active meal at or after the new DR2 cutoff", asy
     },
     listWindows: () => Promise.resolve([]),
   } as unknown as SchoolTimeWindowRepository;
-  const service = createSchoolTimeWindowService(repository, () =>
-    Promise.resolve(db),
+  const service = createSchoolTimeWindowService(
+    repository,
+    () => Promise.resolve(db),
+    auditLog.writer,
   );
   const app = express();
   app.use(express.json());

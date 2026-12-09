@@ -8,6 +8,14 @@ import { readListPage } from "../../utils/list-query";
 import { withReadTransaction } from "../../utils/read-transaction";
 import { listScopes } from "../../utils/resource-access";
 import {
+  diffFields,
+  type AuditFieldSpec,
+} from "../audit-log/audit-log.catalog";
+import {
+  auditLogWriter,
+  type AuditLogWriter,
+} from "../audit-log/audit-log.service";
+import {
   createUserRepository,
   type ListReader,
   type UserRepository,
@@ -38,8 +46,35 @@ export function createUserService(
   repository?: UserRepository,
   run = withReadTransaction,
   connect: () => Promise<PrismaClient> = getPrisma,
+  audit: AuditLogWriter = auditLogWriter,
 ) {
   const data = repository ?? createUserRepository(read);
+  /** Trường của tài khoản được ghi vào nhật ký (BC-07); mật khẩu không bao giờ có ở đây. */
+  const accountFields: AuditFieldSpec[] = [
+    { key: "fullName", label: "Họ tên" },
+    { key: "email", label: "Email" },
+    { key: "phone", label: "Số điện thoại" },
+    { key: "roleName", label: "Vai trò" },
+    { key: "status", label: "Trạng thái" },
+  ];
+  const accountOf = (user: {
+    fullName: string;
+    email: string | null;
+    phone: string | null;
+    status: string;
+    Role: { name: string };
+  }) => ({
+    fullName: user.fullName,
+    email: user.email,
+    phone: user.phone,
+    roleName: user.Role.name,
+    status:
+      user.status === "ACTIVE"
+        ? "Đang hoạt động"
+        : user.status === "INACTIVE"
+          ? "Đã khoá"
+          : user.status,
+  });
   return {
     async getAll(
       query: UserListRequestDTO,
@@ -168,7 +203,7 @@ export function createUserService(
         db,
         principal,
         SCHOOL_STAFF_MANAGE_PERMISSION,
-        async (tx, _actor, schoolId) => {
+        async (tx, actor, schoolId) => {
           if (input.params.schoolId !== schoolId) {
             throw new HttpError(
               403,
@@ -219,6 +254,14 @@ export function createUserService(
             schoolId,
             status: "ACTIVE",
           });
+          await audit.record(tx, actor, schoolId, {
+            action: "CREATE",
+            entityType: "SCHOOL_USER",
+            entityId: user.id,
+            entityCode: username,
+            summary: `Tạo tài khoản ${user.fullName} (${user.Role.name})`,
+            changes: diffFields(null, accountOf(user), accountFields),
+          });
           return {
             id: user.id,
             schoolId: user.schoolId,
@@ -243,7 +286,7 @@ export function createUserService(
         db,
         principal,
         SCHOOL_STAFF_MANAGE_PERMISSION,
-        async (tx, _actor, schoolId) => {
+        async (tx, actor, schoolId) => {
           if (input.params.schoolId !== schoolId) {
             throw new HttpError(
               403,
@@ -298,6 +341,20 @@ export function createUserService(
               : {}),
             ...(roleData ? roleData : {}),
           });
+          const changes = diffFields(
+            accountOf(targetUser),
+            accountOf(updated),
+            accountFields,
+          );
+          if (changes.length)
+            await audit.record(tx, actor, schoolId, {
+              action: "UPDATE",
+              entityType: "SCHOOL_USER",
+              entityId: updated.id,
+              entityCode: updated.username,
+              summary: `Sửa tài khoản ${updated.fullName}`,
+              changes,
+            });
           return {
             id: updated.id,
             schoolId: updated.schoolId,
@@ -322,7 +379,7 @@ export function createUserService(
         db,
         principal,
         SCHOOL_STAFF_MANAGE_PERMISSION,
-        async (tx, _actor, schoolId) => {
+        async (tx, actor, schoolId) => {
           if (input.params.schoolId !== schoolId) {
             throw new HttpError(
               403,
@@ -349,6 +406,19 @@ export function createUserService(
           const updated = await data.updateSchoolUser(tx, input.params.userId, {
             status: input.body.status,
           });
+          if (targetUser.status !== updated.status)
+            await audit.record(tx, actor, schoolId, {
+              action: "STATUS_CHANGE",
+              entityType: "SCHOOL_USER",
+              entityId: updated.id,
+              entityCode: updated.username,
+              summary: `${updated.status === "ACTIVE" ? "Mở khoá" : "Khoá"} tài khoản ${updated.fullName}`,
+              changes: diffFields(
+                accountOf(targetUser),
+                accountOf(updated),
+                accountFields,
+              ),
+            });
           return {
             id: updated.id,
             schoolId: updated.schoolId,

@@ -6,6 +6,11 @@ import {
 } from "../../utils/authorization";
 import { HttpError } from "../../utils/http-error";
 import { summaryOf } from "./record-correction.summary";
+import {
+  auditLogWriter,
+  type AuditEntry,
+  type AuditLogWriter,
+} from "../audit-log/audit-log.service";
 import { convertQuantity } from "../../utils/quantity-conversion";
 import {
   blockchainProofService,
@@ -76,6 +81,7 @@ export type RecordCorrectionServiceOptions = {
   repository?: RecordCorrectionRepository;
   proofs?: ProofService;
   now?: () => Date;
+  audit?: AuditLogWriter;
 };
 
 type Tx = Prisma.TransactionClient;
@@ -362,6 +368,36 @@ function toDTO(
   };
 }
 
+/** Dòng nhật ký (BC-07) cho một thao tác trên yêu cầu điều chỉnh. */
+function auditOf(
+  row: CorrectionRow,
+  action: AuditEntry["action"],
+  verb: string,
+  reason: string | null,
+): AuditEntry {
+  const kind = row.kind as RecordCorrectionKind;
+  const record = recordLabelOf(row);
+  const withUnit = (value: string | null, unit: string | null) =>
+    value === null ? null : unit ? `${value} ${unit}` : value;
+  return {
+    action,
+    entityType: "RECORD_CORRECTION",
+    entityId: row.id,
+    entityCode: row.delivery?.deliveryNo ?? row.cookingBatch?.batchCode ?? null,
+    summary: `${verb} điều chỉnh ${KIND_LABELS[kind].toLowerCase()}${record ? ` ${record}` : ""}`,
+    changes: storedChanges(row.changes).map((change) => ({
+      field: `${change.target.lotId}:${change.target.dishId ?? ""}:${change.field}`,
+      label: [change.label, change.dishName, change.fieldLabel]
+        .filter(Boolean)
+        .join(" · "),
+      before: withUnit(change.from, change.unit),
+      after: withUnit(change.to, change.unit),
+    })),
+    reason,
+    correlationId: row.id,
+  };
+}
+
 function schoolOf(principal: AuthPrincipal) {
   if (principal.orgType !== "SCHOOL" || !principal.schoolId)
     throw new HttpError(403, "Thao tác yêu cầu phạm vi trường đã xác thực");
@@ -374,6 +410,7 @@ export function createRecordCorrectionService(
   const repository = options.repository ?? createRecordCorrectionRepository();
   const proofs = options.proofs ?? blockchainProofService;
   const now = options.now ?? (() => new Date());
+  const audit = options.audit ?? auditLogWriter;
 
   /** Locks and reads the record a correction is about, in the school of the actor. */
   async function loadRecord(
@@ -587,6 +624,12 @@ export function createRecordCorrectionService(
             reason: input.reason,
             requestedByUserId: actor.id,
           });
+          await audit.record(
+            tx,
+            actor,
+            schoolId,
+            auditOf(row, "SUBMIT", "Gửi yêu cầu", row.reason),
+          );
           return toDTO(row, actor);
         },
       );
@@ -638,6 +681,12 @@ export function createRecordCorrectionService(
           );
           if (ref) await repository.setNewProof(tx, id, ref.id);
           const updated = await repository.find(tx, id, schoolId);
+          await audit.record(
+            tx,
+            actor,
+            schoolId,
+            auditOf(updated!, "APPROVE", "Duyệt", updated!.reason),
+          );
           return toDTO(updated!, actor);
         },
       );
@@ -671,7 +720,14 @@ export function createRecordCorrectionService(
             decidedAt: now(),
           });
           if (decided !== 1) throw new HttpError(409, "Yêu cầu đã được xử lý.");
-          return toDTO((await repository.find(tx, id, schoolId))!, actor);
+          const rejected = (await repository.find(tx, id, schoolId))!;
+          await audit.record(
+            tx,
+            actor,
+            schoolId,
+            auditOf(rejected, "REJECT", "Từ chối", note),
+          );
+          return toDTO(rejected, actor);
         },
       );
     },
@@ -697,7 +753,14 @@ export function createRecordCorrectionService(
             decidedAt: now(),
           });
           if (decided !== 1) throw new HttpError(409, "Yêu cầu đã được xử lý.");
-          return toDTO((await repository.find(tx, id, scope))!, actor);
+          const withdrawn = (await repository.find(tx, id, scope))!;
+          await audit.record(
+            tx,
+            actor,
+            scope,
+            auditOf(withdrawn, "WITHDRAW", "Rút yêu cầu", null),
+          );
+          return toDTO(withdrawn, actor);
         },
       );
     },
