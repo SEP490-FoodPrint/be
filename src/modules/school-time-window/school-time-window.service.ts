@@ -10,6 +10,11 @@ import {
 } from "../../utils/authorization";
 import { getPrisma } from "../../utils/database";
 import { HttpError } from "../../utils/http-error";
+import type { AuditChange } from "../audit-log/audit-log.catalog";
+import {
+  auditLogWriter,
+  type AuditLogWriter,
+} from "../audit-log/audit-log.service";
 import {
   batchTimes,
   earlyCookPointMessage,
@@ -147,9 +152,56 @@ function mapReminders(
   };
 }
 
+const WEEKDAYS = [
+  "",
+  "Thứ Hai",
+  "Thứ Ba",
+  "Thứ Tư",
+  "Thứ Năm",
+  "Thứ Sáu",
+  "Thứ Bảy",
+  "Chủ nhật",
+];
+
+/** Mốc nào đã đổi, để ghi nhật ký (BC-07). */
+function windowChanges(
+  before: SchoolTimeWindowsResponseDTO | null,
+  after: SchoolTimeWindowsResponseDTO,
+): AuditChange[] {
+  const text = (window?: SchoolTimeWindowsResponseDTO["windows"][number]) =>
+    window?.time
+      ? `${window.dayOfWeek ? `${WEEKDAYS[window.dayOfWeek]} ` : ""}${window.time}`
+      : null;
+  const changes: AuditChange[] = after.windows.flatMap((window) => {
+    const old = text(before?.windows.find((w) => w.process === window.process));
+    const now = text(window);
+    return old === now
+      ? []
+      : [
+          {
+            field: window.process,
+            label: window.label,
+            before: old,
+            after: now,
+          },
+        ];
+  });
+  const days = (value: number | null | undefined) =>
+    value === null || value === undefined ? null : `${value} ngày`;
+  if (days(before?.dryStockMinShelfDays) !== days(after.dryStockMinShelfDays))
+    changes.push({
+      field: "dryStockMinShelfDays",
+      label: "Hạn dùng tối thiểu của hàng khô",
+      before: days(before?.dryStockMinShelfDays),
+      after: days(after.dryStockMinShelfDays),
+    });
+  return changes;
+}
+
 export function createSchoolTimeWindowService(
   repository: SchoolTimeWindowRepository = schoolTimeWindowRepository,
   connect: () => Promise<PrismaClient> = getPrisma,
+  audit: AuditLogWriter = auditLogWriter,
 ) {
   return {
     async getMine(
@@ -174,6 +226,16 @@ export function createSchoolTimeWindowService(
         SCHOOL_TIME_WINDOWS_MANAGE_PERMISSION,
         async (tx, actor, schoolId) => {
           requireBoard(actor);
+          const previousSchool = await repository.findSchoolSettings(
+            tx,
+            schoolId,
+          );
+          const before = previousSchool
+            ? mapWindows(
+                previousSchool,
+                await repository.listWindows(tx, schoolId),
+              )
+            : null;
           const meals = await repository.listActiveMeals(tx, schoolId);
           const violations = timelineViolations(
             meals,
@@ -204,7 +266,20 @@ export function createSchoolTimeWindowService(
             dryStockMinShelfDays: input.dryStockMinShelfDays,
           });
           await enforceDailyForBatch1Meal(tx, schoolId);
-          return mapWindows(school, await repository.listWindows(tx, schoolId));
+          const after = mapWindows(
+            school,
+            await repository.listWindows(tx, schoolId),
+          );
+          const changes = windowChanges(before, after);
+          if (changes.length)
+            await audit.record(tx, actor, schoolId, {
+              action: "CONFIGURATION_CHANGE",
+              entityType: "SCHOOL_CONFIGURATION",
+              entityId: schoolId,
+              summary: "Đổi mốc thời gian quy trình của trường",
+              changes,
+            });
+          return after;
         },
       );
     },

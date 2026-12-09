@@ -16,6 +16,7 @@ import {
 import type { AuthPrincipal } from "../src/types/auth";
 import { HttpError } from "../src/utils/http-error";
 import { RequestValidationError } from "../src/utils/request-validation";
+import type { AuditEntry } from "../src/modules/audit-log/audit-log.service";
 
 const schoolId = "00000000-0000-4000-8000-0000000000a1";
 const deliveryId = "00000000-0000-4000-8000-0000000000d1";
@@ -116,6 +117,7 @@ function world(at = "2026-12-05T00:00:00.000Z") {
     rows: new Map<string, Record<string, unknown>>(),
     movements: [] as { quantity: string; lotId: string }[],
     prepared: [] as string[],
+    audit: [] as AuditEntry[],
     listCalls: [] as {
       where: unknown;
       window: { skip: number; take: number };
@@ -322,6 +324,14 @@ function world(at = "2026-12-05T00:00:00.000Z") {
       scheduleAnchor: () => undefined,
     },
     now: () => new Date(at),
+    audit: {
+      record: (_tx, actor, schoolId, entry) => {
+        assert.ok(actor, "nhật ký phải có người thao tác");
+        assert.equal(schoolId, actor.schoolId);
+        state.audit.push(entry);
+        return Promise.resolve();
+      },
+    },
   });
   return { state, service };
 }
@@ -375,6 +385,19 @@ void test("kiểm nhận: duyệt ghi giá trị mới, điều chỉnh tồn kh
   assert.deepEqual(state.movements, [{ quantity: "-2", lotId }]);
   assert.deepEqual(state.prepared, [`deliveries:${deliveryId}`]);
   assert.equal(approved.newProof?.id, "00000000-0000-4000-8000-0000000000aa");
+  // BC-07: gửi và duyệt mỗi bước một dòng nhật ký, gom theo mã yêu cầu, có giá trị trước/sau.
+  assert.deepEqual(
+    state.audit.map((entry) => [entry.action, entry.correlationId]),
+    [
+      ["SUBMIT", created.id],
+      ["APPROVE", created.id],
+    ],
+  );
+  assert.equal(state.audit[1].entityType, "RECORD_CORRECTION");
+  assert.deepEqual(
+    state.audit[1].changes?.map((change) => [change.before, change.after]),
+    [["10 kg", "8 kg"]],
+  );
 });
 
 void test("không ai tự duyệt yêu cầu của chính mình", async () => {
