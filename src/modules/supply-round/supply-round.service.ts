@@ -197,15 +197,6 @@ export function dishWaiting(
   };
 }
 
-/** Mọi đơn dùng hàng của món đều do hệ thống tự gửi (nhập tự động) thì món không cần kho duyệt tay. */
-export function isAutoSentDish(
-  occurrence: RoundOccurrence,
-  requests: RoundRequest[],
-) {
-  const used = requests.filter((request) => usesRequest(occurrence, request));
-  return used.length > 0 && used.every((request) => request.autoSent);
-}
-
 function waitingRequests(
   occurrence: RoundOccurrence,
   requests: RoundRequest[],
@@ -411,20 +402,9 @@ async function planOne(
         approvedAt: new Date(),
         approvedByUserId: actorId,
       });
-    } else if (
-      (await repository.topUpLines(tx, round, dishId)).length &&
-      !isAutoSentDish(matching[0], requests)
-    ) {
-      // Món cần NCC giao thêm để lưu mẫu mới chờ kho duyệt (đơn tự động thì hệ thống tự duyệt, nhánh dưới).
-      await repository.updatePlan(tx, round.id, dishId, {
-        status: "PENDING_WAREHOUSE",
-        planVersion,
-        failureMessage: null,
-      });
-      events?.pendingDishes.push({ roundId: round.id, dishId, planVersion });
     } else {
-      // Không cần bổ sung lưu mẫu, hoặc đơn do hệ thống tự gửi (nhập tự động): hệ thống tự duyệt, BQL NL không
-      // phải bấm duyệt món (BUG-2 mục 3.Q; specs/foodprint-updates mục 5).
+      // Mọi món tự duyệt, kể cả món cần NCC lấy thêm nguyên liệu để lưu mẫu: BQL nguyên liệu không còn phải duyệt
+      // từng món (BUG-2 mục 3.Q; specs/foodprint-updates mục 5). Lượng lấy thêm hiện trong số lượng đặt.
       await approveDishPlan(
         tx,
         round.id,
@@ -453,6 +433,17 @@ async function planOne(
     });
   }
   await repository.releaseDish(tx);
+  // Món còn "chờ kho duyệt" từ trước khi bỏ bước duyệt: tự duyệt để nhà cung cấp không bị kẹt ở bước xác nhận.
+  for (const plan of (await repository.plans(tx, round.id)).filter(
+    ({ status }) => status === "PENDING_WAREHOUSE",
+  ))
+    await approveDishPlan(
+      tx,
+      round.id,
+      plan.dishId,
+      actorId,
+      round.batchNo === 1 ? "ROUND1_APPROVED" : "ROUND2_APPROVED",
+    );
   await refreshStages(tx, round, requests, occurrences, events);
 }
 

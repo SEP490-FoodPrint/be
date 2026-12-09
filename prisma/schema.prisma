@@ -1642,6 +1642,7 @@ model SchoolSupplierRelationship {
 
 /// CHECK constraints are defined in the source SQL and are not represented in Prisma.
 model School {
+  mealPauses                  SchoolMealPause[]
   ingredientReplacements      SupplierIngredientReplacement[]
   schoolMeals                 SchoolMeal[]
   mealAllocationDrafts        MealAllocationDraft[]
@@ -1920,6 +1921,9 @@ model User {
   acknowledgedContractTerminations             SupplierContractTermination[]        @relation("supplier_contract_terminations_acknowledged_by")
   withdrawnContractTerminations                SupplierContractTermination[]        @relation("supplier_contract_terminations_withdrawn_by")
   terminationNoticeDismissals                  SupplierTerminationNoticeDismissal[] @relation("supplier_termination_notice_dismissals_user")
+  createdMealPauses                            SchoolMealPause[]                    @relation("school_meal_pauses_created_by")
+  noticedMealPauses                            SchoolMealPause[]                    @relation("school_meal_pauses_notice_by")
+  resumeNoticedMealPauses                      SchoolMealPause[]                    @relation("school_meal_pauses_resume_notice_by")
   createdIngredientReplacements                SupplierIngredientReplacement[]      @relation("supplier_ingredient_replacements_created_by")
   acceptedSupplyRequestWeeks                   SupplyRequestWeek[]                  @relation("supply_request_weeks_accepted_by")
   roleId                                       String                               @map("role_id") @db.Uuid
@@ -2229,6 +2233,7 @@ model SupplierContractTermination {
   replacements         SupplierIngredientReplacement[]
   noticeDismissals     SupplierTerminationNoticeDismissal[]
   allergyArchives      ClassAllergyArchive[]
+  mealPause            SchoolMealPause?
 
   @@unique([contractId], map: "uq_supplier_contract_terminations_pending", where: raw("((status)::text = 'PENDING'::text)"))
   @@index([schoolId, status], map: "idx_supplier_contract_terminations_school")
@@ -2270,6 +2275,38 @@ model SupplierTerminationNoticeDismissal {
 
   @@id([terminationId, userId])
   @@map("supplier_termination_notice_dismissals")
+  @@schema("foodprint")
+}
+
+/// specs/meal-pause-on-urgent-termination: BGH chấm dứt khẩn thì trường tạm dừng bán trú từ ngày đến ngày;
+/// thông báo gửi một lần cho NCC khác và phụ huynh. CHECK: to_date >= from_date, status hợp lệ.
+model SchoolMealPause {
+  id                       String                      @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  schoolId                 String                      @map("school_id") @db.Uuid
+  terminationId            String                      @unique(map: "uq_school_meal_pauses_termination") @map("termination_id") @db.Uuid
+  fromDate                 DateTime                    @map("from_date") @db.Date
+  /// Null = chưa biết ngày quay lại; đặt thành ngày trước ngày trở lại khi BGH gửi thông báo bán trú trở lại.
+  toDate                   DateTime?                   @map("to_date") @db.Date
+  resumeOn                 DateTime?                   @map("resume_on") @db.Date
+  resumeNoticeSentAt       DateTime?                   @map("resume_notice_sent_at") @db.Timestamptz(6)
+  resumeNoticeSentByUserId String?                     @map("resume_notice_sent_by_user_id") @db.Uuid
+  /// ACTIVE | CANCELLED (yêu cầu chấm dứt bị rút).
+  status                   String                      @default("ACTIVE") @db.VarChar(12)
+  createdByUserId          String                      @map("created_by_user_id") @db.Uuid
+  createdAt                DateTime                    @default(now()) @map("created_at") @db.Timestamptz(6)
+  noticeSentAt             DateTime?                   @map("notice_sent_at") @db.Timestamptz(6)
+  noticeSentByUserId       String?                     @map("notice_sent_by_user_id") @db.Uuid
+  /// Lúc hủy đơn hàng, mẻ nấu, phân bổ của các ngày nghỉ (khi chấm dứt hoàn tất).
+  appliedAt                DateTime?                   @map("applied_at") @db.Timestamptz(6)
+  effects                  Json?                       @db.JsonB
+  school                   School                      @relation(fields: [schoolId], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  termination              SupplierContractTermination @relation(fields: [terminationId], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  createdBy                User                        @relation("school_meal_pauses_created_by", fields: [createdByUserId], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  noticeBy                 User?                       @relation("school_meal_pauses_notice_by", fields: [noticeSentByUserId], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  resumeNoticeBy           User?                       @relation("school_meal_pauses_resume_notice_by", fields: [resumeNoticeSentByUserId], references: [id], onDelete: Restrict, onUpdate: NoAction, map: "school_meal_pauses_resume_notice_user_fkey")
+
+  @@index([schoolId, status, toDate], map: "idx_school_meal_pauses_school")
+  @@map("school_meal_pauses")
   @@schema("foodprint")
 }
 

@@ -64,6 +64,8 @@ import { listScopes } from "../../utils/resource-access";
 
 import { readListPage } from "../../utils/list-query";
 
+import { mealPauseRepository } from "../meal-pause/meal-pause.repository";
+import { MENU_PAUSE_REASON } from "../meal-pause/meal-pause.rules";
 import {
   assertPortionGroupSafety,
   convertQuantity,
@@ -3187,13 +3189,35 @@ function createMenuOperations(
         : null;
 
       const existingDays = weeklyMenu?.menuDays ?? [];
-      const holidays = academicYear
+      const calendarHolidays = academicYear
         ? expandMenuHolidays(
             academicYear.holidays,
             weekInfo.weekStartDate,
             weekInfo.weekEndDate,
           )
         : [];
+      // Ngày trường tạm dừng bán trú (BGH chấm dứt khẩn hợp đồng) hiện như ngày nghỉ.
+      const pauses = await mealPauseRepository.activeInRange(
+        db,
+        schoolId,
+        new Date(weekInfo.weekStartDate + "T00:00:00.000Z"),
+        new Date(weekInfo.weekEndDate + "T00:00:00.000Z"),
+      );
+      const holidays = [
+        ...calendarHolidays,
+        ...weekInfo.schoolDays
+          .filter(
+            (sd) =>
+              !calendarHolidays.some((h) => h.date === sd.date) &&
+              pauses.some(
+                (pause) =>
+                  pause.fromDate.toISOString().slice(0, 10) <= sd.date &&
+                  (!pause.toDate ||
+                    sd.date <= pause.toDate.toISOString().slice(0, 10)),
+              ),
+          )
+          .map((sd) => ({ date: sd.date, reason: MENU_PAUSE_REASON })),
+      ];
 
       const days = weekInfo.schoolDays.map((sd) => {
         const found = existingDays.find(

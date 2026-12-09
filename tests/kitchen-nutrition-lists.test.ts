@@ -92,6 +92,7 @@ function academicCalendarDatabase(configured = true) {
         },
       },
       weeklyMenu: { findMany: () => Promise.resolve([]) },
+      schoolMealPause: { findMany: () => Promise.resolve([]) },
       // Hạn chót tuần: chưa có biên bản BGH yêu cầu sửa.
       menuReviewRecord: { count: () => Promise.resolve(0) },
     },

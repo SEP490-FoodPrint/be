@@ -1,3 +1,4 @@
+import { mealPauseRepository } from "../src/modules/meal-pause/meal-pause.repository";
 import { measurementUnitMock } from "./helpers/measurement-unit-mock";
 import assert from "node:assert/strict";
 import { test, type TestContext } from "node:test";
@@ -451,6 +452,9 @@ function fixture(
     t.mock.method(repository, name, () => Promise.resolve(value));
   // Hạn chót tuần: fixture chưa có biên bản BGH yêu cầu sửa.
   stub("revisionRequestCount", 0);
+  t.mock.method(mealPauseRepository, "activeInRange", () =>
+    Promise.resolve([]),
+  );
   stub(
     "academicYears",
     calendar
