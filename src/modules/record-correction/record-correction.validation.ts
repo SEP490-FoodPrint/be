@@ -91,6 +91,17 @@ export const correctionListQuerySchema = z.strictObject({
       error: "Trạng thái không hợp lệ",
     })
     .optional(),
+  kind: z
+    .enum(["DELIVERY_INSPECTION", "COOKING_BATCH"], {
+      error: "Loại bản ghi điều chỉnh không hợp lệ",
+    })
+    .optional(),
+  q: z
+    .string()
+    .trim()
+    .min(1, { error: "Từ khóa tìm kiếm không được để trống" })
+    .max(100, { error: "Từ khóa tìm kiếm tối đa 100 ký tự" })
+    .optional(),
   page: z
     .string()
     .regex(/^[1-9]\d{0,5}$/, { error: "Trang không hợp lệ" })

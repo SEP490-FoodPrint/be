@@ -3,9 +3,16 @@ import { test } from "node:test";
 import { Prisma, type PrismaClient } from "../src/generated/prisma/client";
 import { ROLES } from "../src/constants/roles";
 import { classifyData } from "../src/modules/blockchain-proof/blockchain-proof.verification";
-import type { RecordCorrectionRepository } from "../src/modules/record-correction/record-correction.repository";
+import {
+  createRecordCorrectionRepository,
+  type RecordCorrectionRepository,
+} from "../src/modules/record-correction/record-correction.repository";
 import { createRecordCorrectionService } from "../src/modules/record-correction/record-correction.service";
-import { validateCorrectionCreate } from "../src/modules/record-correction/record-correction.validation";
+import { summaryOf } from "../src/modules/record-correction/record-correction.summary";
+import {
+  validateCorrectionCreate,
+  validateCorrectionListQuery,
+} from "../src/modules/record-correction/record-correction.validation";
 import type { AuthPrincipal } from "../src/types/auth";
 import { HttpError } from "../src/utils/http-error";
 import { RequestValidationError } from "../src/utils/request-validation";
@@ -109,6 +116,10 @@ function world(at = "2026-12-05T00:00:00.000Z") {
     rows: new Map<string, Record<string, unknown>>(),
     movements: [] as { quantity: string; lotId: string }[],
     prepared: [] as string[],
+    listCalls: [] as {
+      where: unknown;
+      window: { skip: number; take: number };
+    }[],
   };
   const row = (id: string) => {
     const r = state.rows.get(id)!;
@@ -141,6 +152,29 @@ function world(at = "2026-12-05T00:00:00.000Z") {
   };
   const repository = {
     connect: () => Promise.resolve(database([kitchen, board])),
+    listWhere: createRecordCorrectionRepository().listWhere,
+    list: (
+      _db: unknown,
+      where: unknown,
+      window: { skip: number; take: number },
+    ) => {
+      state.listCalls.push({ where, window });
+      return Promise.resolve(
+        [...state.rows.keys()]
+          .slice(window.skip, window.skip + window.take)
+          .map(row),
+      );
+    },
+    count: () => Promise.resolve(state.rows.size),
+    summarize: () =>
+      Promise.resolve([
+        {
+          kind: "DELIVERY_INSPECTION",
+          status: "PENDING",
+          _count: { _all: state.rows.size },
+          _min: { requestedAt: sealedAt },
+        },
+      ]),
     lockDelivery: () => Promise.resolve(),
     lockCookingBatch: () => Promise.resolve(),
     readDelivery: () =>
@@ -503,4 +537,121 @@ void test("phiên bản điều chỉnh không có hồ sơ duyệt là bằng c
     unapprovedCorrection: true,
   });
   assert.equal(result.dataResult, "INVALID_PROOF");
+});
+
+void test("danh sách: trả tổng số và số trang, người gửi chỉ thấy yêu cầu của mình", async () => {
+  const { service, state } = world();
+  await service.create(inspection([{ lotId, receivedQuantity: "9" }]), board);
+  const page = await service.list(
+    validateCorrectionListQuery({ limit: "1" }),
+    board,
+  );
+  assert.equal(page.pagination.total, 1);
+  assert.equal(page.pagination.totalPages, 1);
+  assert.equal(page.pagination.hasNext, false);
+  assert.equal(page.items.length, 1);
+  const own = await service.list(validateCorrectionListQuery({}), kitchen);
+  assert.equal(own.items.length, 1);
+  const where = state.listCalls.at(-1)!.where as Record<string, unknown>;
+  assert.equal(where.requestedByUserId, kitchen.id);
+});
+
+void test("bộ lọc danh sách: loại, trạng thái và từ khóa tìm theo số phiếu, mã mẻ, NCC, người gửi, lý do", () => {
+  const listWhere = createRecordCorrectionRepository().listWhere;
+  const plain = listWhere({}, schoolId, null);
+  assert.deepEqual(plain, { schoolId });
+  const filtered = listWhere(
+    { status: "PENDING", kind: "COOKING_BATCH", q: "gạo" },
+    schoolId,
+    "u1",
+  ) as {
+    OR: unknown[];
+    kind: string;
+    status: string;
+    requestedByUserId: string;
+  };
+  assert.equal(filtered.kind, "COOKING_BATCH");
+  assert.equal(filtered.status, "PENDING");
+  assert.equal(filtered.requestedByUserId, "u1");
+  assert.equal(filtered.OR.length, 6);
+});
+
+void test("kiểm tra truy vấn danh sách: loại, từ khóa và trang hợp lệ", () => {
+  assert.deepEqual(
+    validateCorrectionListQuery({
+      kind: "COOKING_BATCH",
+      q: "  PG-01 ",
+      page: "2",
+    }),
+    {
+      kind: "COOKING_BATCH",
+      q: "PG-01",
+      page: 2,
+    },
+  );
+  assert.throws(
+    () => validateCorrectionListQuery({ kind: "DISTRIBUTION" }),
+    RequestValidationError,
+  );
+  assert.throws(
+    () => validateCorrectionListQuery({ q: "   " }),
+    RequestValidationError,
+  );
+  assert.throws(
+    () => validateCorrectionListQuery({ q: "x".repeat(101) }),
+    RequestValidationError,
+  );
+  assert.throws(
+    () => validateCorrectionListQuery({ other: "1" }),
+    RequestValidationError,
+  );
+});
+
+void test("tổng hợp: đếm theo trạng thái, theo loại và thời điểm chờ duyệt cũ nhất", async () => {
+  const early = new Date("2026-12-02T01:00:00.000Z");
+  const late = new Date("2026-12-04T01:00:00.000Z");
+  const summary = summaryOf([
+    {
+      kind: "DELIVERY_INSPECTION",
+      status: "PENDING",
+      _count: { _all: 2 },
+      _min: { requestedAt: late },
+    },
+    {
+      kind: "COOKING_BATCH",
+      status: "PENDING",
+      _count: { _all: 3 },
+      _min: { requestedAt: early },
+    },
+    {
+      kind: "COOKING_BATCH",
+      status: "APPROVED",
+      _count: { _all: 4 },
+      _min: { requestedAt: new Date("2026-11-01T00:00:00.000Z") },
+    },
+    {
+      kind: "COOKING_BATCH",
+      status: "REJECTED",
+      _count: { _all: 1 },
+      _min: { requestedAt: late },
+    },
+  ]);
+  assert.deepEqual(summary.byStatus, {
+    PENDING: 5,
+    APPROVED: 4,
+    REJECTED: 1,
+    WITHDRAWN: 0,
+  });
+  assert.deepEqual(summary.pendingByKind, {
+    DELIVERY_INSPECTION: 2,
+    COOKING_BATCH: 3,
+  });
+  assert.equal(summary.oldestPendingAt, early.toISOString());
+  assert.equal(summaryOf([]).oldestPendingAt, null);
+  const { service } = world();
+  await service.create(inspection([{ lotId, receivedQuantity: "9" }]), board);
+  assert.equal(
+    (await service.summary(board)).pendingByKind.DELIVERY_INSPECTION,
+    1,
+  );
 });

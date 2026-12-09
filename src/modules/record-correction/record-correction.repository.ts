@@ -69,9 +69,44 @@ const subjectWhere = (kind: CorrectionKind, recordId: string) =>
     ? { deliveryId: recordId }
     : { cookingBatchId: recordId };
 
+/** Bộ lọc danh sách: trạng thái, loại và từ khóa (số phiếu, mã mẻ, NCC, người gửi, lý do). */
+function listWhere(
+  query: { status?: string; kind?: CorrectionKind; q?: string },
+  schoolId: string,
+  onlyRequestedBy: string | null,
+): Prisma.RecordCorrectionWhereInput {
+  const contains = (value: string) => ({
+    contains: value,
+    mode: "insensitive" as const,
+  });
+  return {
+    schoolId,
+    ...(query.status ? { status: query.status } : {}),
+    ...(query.kind ? { kind: query.kind } : {}),
+    ...(onlyRequestedBy ? { requestedByUserId: onlyRequestedBy } : {}),
+    ...(query.q
+      ? {
+          OR: [
+            { reason: contains(query.q) },
+            { requestedBy: { fullName: contains(query.q) } },
+            { delivery: { deliveryNo: contains(query.q) } },
+            { delivery: { Supplier: { name: contains(query.q) } } },
+            { cookingBatch: { batchCode: contains(query.q) } },
+            {
+              cookingBatch: {
+                dishes: { some: { Dish: { name: contains(query.q) } } },
+              },
+            },
+          ],
+        }
+      : {}),
+  };
+}
+
 export function createRecordCorrectionRepository() {
   return {
     connect: getPrisma,
+    listWhere,
 
     /** Locks the delivery row so two approvals of the same record run one after the other. */
     async lockDelivery(tx: Prisma.TransactionClient, id: string) {
@@ -212,6 +247,20 @@ export function createRecordCorrectionRepository() {
         select: correctionSelect,
         orderBy: [{ requestedAt: "desc" }, { id: "asc" }],
         ...window,
+      });
+    },
+
+    count(db: Db, where: Prisma.RecordCorrectionWhereInput) {
+      return db.recordCorrection.count({ where });
+    },
+
+    /** Requests per kind and status, with the oldest request time of each group. */
+    summarize(db: Db, where: Prisma.RecordCorrectionWhereInput) {
+      return db.recordCorrection.groupBy({
+        by: ["kind", "status"],
+        where,
+        _count: { _all: true },
+        _min: { requestedAt: true },
       });
     },
 

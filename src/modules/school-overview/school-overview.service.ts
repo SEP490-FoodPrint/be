@@ -4,6 +4,10 @@ import { assertPermission } from "../../utils/authorization";
 import { HttpError } from "../../utils/http-error";
 import { ROLES } from "../../constants/roles";
 import { isComplaintSubmitter, listScopes } from "../../utils/resource-access";
+import { createRecordCorrectionRepository } from "../record-correction/record-correction.repository";
+import { summaryOf } from "../record-correction/record-correction.summary";
+
+const correctionRepository = createRecordCorrectionRepository();
 
 function countComplaints(
   rows: { complaintType: string; Complaint: { status: string } }[],
@@ -47,8 +51,10 @@ export async function getSchoolOverview(
     principal.role !== ROLES.SCHOOL_ADMINISTRATION
       ? listScopes["food-safety-incident"](principal)
       : null;
+  // Chỉ người có quyền duyệt điều chỉnh mới thấy việc chờ duyệt.
+  const canApproveCorrections = allowed("record_correction.approve");
   // Dashboard access does not grant access to another business module.
-  const [school, menus, complaints, suppliers, incidents] =
+  const [school, menus, complaints, suppliers, incidents, corrections] =
     await db.$transaction([
       db.school.findUniqueOrThrow({
         where: { id: schoolId },
@@ -102,6 +108,11 @@ export async function getSchoolOverview(
         },
         orderBy: { createdAt: "desc" },
       }),
+      correctionRepository.summarize(db, {
+        schoolId,
+        status: "PENDING",
+        ...(!canApproveCorrections ? { id: { in: [] } } : {}),
+      }),
     ]);
   return {
     school,
@@ -114,6 +125,7 @@ export async function getSchoolOverview(
       ? suppliers.map(({ status, _count }) => ({ status, count: _count._all }))
       : null,
     incidents: incidentScope ? incidents : null,
+    corrections: canApproveCorrections ? summaryOf(corrections) : null,
     updatedAt: new Date().toISOString(),
   };
 }
