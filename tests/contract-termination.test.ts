@@ -450,11 +450,24 @@ void test("FR-016, FR-019, FR-020: quyền ghép nguyên liệu và xem cảnh b
   };
   assert.equal(mappingParty(board).side, "SCHOOL");
   assert.equal(noticeParty(board), testStaff.schoolId);
+  // Ban quản lý nguyên liệu: xem cảnh báo, danh sách, chi tiết; không ghép, không gửi/rút/xác nhận.
+  const ingredient = {
+    ...testStaff,
+    role: "INGREDIENT_MANAGEMENT_DEPARTMENT",
+    permissions: ["menu.view", "supplier_relationship.view"],
+  };
+  assert.equal(noticeParty(ingredient), testStaff.schoolId);
+  assert.deepEqual(readParty(ingredient), {
+    side: "SCHOOL",
+    schoolId: testStaff.schoolId,
+  });
+  assert.throws(() => mappingParty(ingredient), { statusCode: 403 });
+  assert.throws(() => writeParty(ingredient), { statusCode: 403 });
   assert.throws(
     () =>
       noticeParty({
         ...testStaff,
-        role: "INGREDIENT_MANAGEMENT_DEPARTMENT",
+        role: "SCHOOL_KITCHEN_STAFF",
         permissions: ["menu.view"],
       }),
     { statusCode: 403 },

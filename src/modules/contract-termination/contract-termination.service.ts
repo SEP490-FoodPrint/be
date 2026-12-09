@@ -124,16 +124,18 @@ export function mappingParty(principal: AuthPrincipal): Party {
   return party;
 }
 
-/** Người xem cảnh báo kết quả chấm dứt: BGH và nhân viên dinh dưỡng (FR-019). */
+/** Người xem cảnh báo chấm dứt: BGH, nhân viên dinh dưỡng (FR-019) và Ban quản lý nguyên liệu (chỉ xem). */
+const NOTICE_ROLES: readonly string[] = [
+  ROLES.SCHOOL_MANAGEMENT_BOARD,
+  ROLES.SCHOOL_NUTRITION_OFFICER,
+  ROLES.INGREDIENT_MANAGEMENT,
+];
+
 export function noticeParty(principal: AuthPrincipal) {
-  if (
-    principal.orgType !== "SCHOOL" ||
-    (principal.role !== ROLES.SCHOOL_MANAGEMENT_BOARD &&
-      principal.role !== ROLES.SCHOOL_NUTRITION_OFFICER)
-  )
+  if (principal.orgType !== "SCHOOL" || !NOTICE_ROLES.includes(principal.role))
     throw new HttpError(
       403,
-      "Chỉ Ban Giám hiệu và nhân viên dinh dưỡng xem cảnh báo này.",
+      "Chỉ Ban Giám hiệu, nhân viên dinh dưỡng và Ban quản lý nguyên liệu xem cảnh báo này.",
     );
   return schoolScope(principal, "menu.view", "menu.update");
 }
