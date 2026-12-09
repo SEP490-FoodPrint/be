@@ -6,6 +6,10 @@
  * service does the I/O; this file owns the vocabulary, so `POST …/verify`, the
  * chain APIs and `lookup` can no longer disagree about what "verified" means.
  */
+import {
+  publicDifferences,
+  type DataDifference,
+} from "./blockchain-proof.differences";
 
 /**
  * The seven outcomes of verifying one proof's data. Wider than the four values
@@ -51,6 +55,14 @@ export interface DataVerification {
   changedFields: string[];
   /** True only for a pass that read the chain now, false for a stored result. */
   live: boolean;
+  /**
+   * For a MISMATCH only (specs/verification-differences): what changed since sealing, in
+   * words. `null` when the stored snapshot no longer matches the chain either, so the sealed
+   * values cannot be told. Absent on every other result.
+   */
+  differences?: DataDifference[] | null;
+  /** Set when more changes exist than `differences` lists. */
+  differencesTruncated?: boolean;
 }
 
 const SAME = (a: string | null, b: string | null) =>
@@ -445,8 +457,10 @@ export function summariseChain(nodes: ChainNodeView[]): ChainSummary {
 
 /**
  * The same verdict, with what only belongs inside the organisation taken out: the
- * names of changed columns, and the reason sentence that lists them. The result,
- * the hashes and the transaction verdict stay — they are on a public ledger anyway.
+ * names of changed columns, the reason sentence that lists them, and the values of a
+ * change. Which part changed stays, in words (specs/verification-differences): parents
+ * see "Số lượng giao của Gạo tẻ" changed, not the numbers. The result, the hashes and
+ * the transaction verdict stay — they are on a public ledger anyway.
  */
 export function publicVerification(
   verification: DataVerification,
@@ -457,6 +471,14 @@ export function publicVerification(
     reason: verification.changedFields.length
       ? REASONS[verification.dataResult]
       : verification.reason,
+    ...(verification.differences === undefined
+      ? {}
+      : {
+          differences:
+            verification.differences === null
+              ? null
+              : publicDifferences(verification.differences),
+        }),
   };
 }
 
