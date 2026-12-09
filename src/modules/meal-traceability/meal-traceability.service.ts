@@ -20,6 +20,8 @@ import {
   type ProgressiveGradeContext,
 } from "./meal-traceability.repository";
 import { blockchainProofService } from "../blockchain-proof/blockchain-proof.service";
+import type { BlockchainProofChainResponseDTO } from "../blockchain-proof/blockchain-proof.response.dto";
+import { buildCacheKey, cache } from "../../utils/cache";
 import { recordPhotoUrl } from "../../utils/record-photo";
 import { HttpError } from "../../utils/http-error";
 import {
@@ -28,6 +30,18 @@ import {
   resolveSchoolTiers,
   type DeliveryInspectionRoleCode,
 } from "../../constants/delivery-inspection";
+
+/**
+ * Trang truy xuất tự kiểm chứng khi mở (specs/verification-differences). Một lượt kiểm
+ * chứng của một bữa được dùng chung cho mọi người xem trong khoảng này, để lượt xem của
+ * phụ huynh không thành lượt gọi RPC và ghi DB mới.
+ */
+export const PUBLIC_VERIFY_TTL_SECONDS = 60;
+
+const isChain = (value: unknown): value is BlockchainProofChainResponseDTO =>
+  typeof value === "object" &&
+  value !== null &&
+  Array.isArray((value as { nodes?: unknown }).nodes);
 
 type BatchLot = ProgressiveCookingBatchRecord["cookingBatchLots"][number];
 type DeliveryWithMeta = BatchLot["IngredientLot"]["DeliveryItem"]["Delivery"];
@@ -664,16 +678,29 @@ export const mealTraceabilityService = {
     let blockchainProof = null;
     let blockchainProofError: string | null = null;
     try {
-      blockchainProof = await blockchainProofService.publicGradeMealChain(
-        {
-          schoolId: school.id,
-          gradeId: query.gradeId,
-          date: query.date,
-          mealType,
-          ...(extraSubjects ? { extraSubjects } : {}),
-        },
-        Boolean(query.verify),
-      );
+      const subjects = {
+        schoolId: school.id,
+        gradeId: query.gradeId,
+        date: query.date,
+        mealType,
+        ...(extraSubjects ? { extraSubjects } : {}),
+      };
+      blockchainProof = query.verify
+        ? await cache.getOrSet({
+            // Trường lấy từ dữ liệu (không từ client) cùng mọi tham số truy vấn;
+            // `extraSubjects` suy ra từ chính các tham số đó.
+            key: buildCacheKey("meal-traceability:verified-chain", {
+              schoolId: school.id,
+              gradeId: query.gradeId,
+              date: query.date,
+              mealType,
+            }),
+            ttlSeconds: PUBLIC_VERIFY_TTL_SECONDS,
+            load: () =>
+              blockchainProofService.publicGradeMealChain(subjects, true),
+            isValid: isChain,
+          })
+        : await blockchainProofService.publicGradeMealChain(subjects, false);
     } catch (error) {
       blockchainProofError =
         error instanceof HttpError
