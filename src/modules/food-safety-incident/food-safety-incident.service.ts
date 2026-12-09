@@ -19,6 +19,7 @@ import {
   type EvidenceStorage,
 } from "../../utils/evidence-files";
 import { HttpError } from "../../utils/http-error";
+import { parseInspectionTeam } from "../../utils/inspection-team";
 import { readListPage } from "../../utils/list-query";
 import { RequestValidationError } from "../../utils/request-validation";
 import { listScopes } from "../../utils/resource-access";
@@ -109,8 +110,11 @@ export function allowedIncidentActions(
   const has = (code: string) => principal.permissions.includes(code);
   if (isRecipientOfficer(principal, recipientUnitId)) {
     if (!has("food_safety_inspection.manage")) return [];
-    if (status === "AUTHORITY_ACKNOWLEDGED" || status === "UNDER_INSPECTION")
-      return ["PLAN_INSPECTION"];
+    // Mỗi hồ sơ một đoàn kiểm tra (specs/simplified-inspection-result): lập khi vừa tiếp nhận,
+    // đang kiểm tra thì ghi kết quả hoặc sửa đoàn.
+    if (status === "AUTHORITY_ACKNOWLEDGED") return ["PLAN_INSPECTION"];
+    if (status === "UNDER_INSPECTION")
+      return ["RECORD_INSPECTION_RESULT", "UPDATE_INSPECTION_TEAM"];
     if (status === "INSPECTION_COMPLETED") return ["CLOSE"];
     return [];
   }
@@ -574,7 +578,7 @@ function mapFullDetail(
     })),
     inspections: row.inspections.map((inspection) => ({
       ...mapInspectionCore(inspection, row.attachments, storage),
-      teamDescription: inspection.teamDescription,
+      ...parseInspectionTeam(inspection.teamDescription),
       createdAt: inspection.createdAt.toISOString(),
       createdBy: inspection.createdByUser,
       recordedBy: inspection.recordedByUser,

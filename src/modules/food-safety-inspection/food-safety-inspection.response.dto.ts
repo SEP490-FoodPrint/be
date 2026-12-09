@@ -17,11 +17,20 @@ export interface FoodSafetyInspectionAttachmentDTO {
   url: string | null;
 }
 
+export interface FoodSafetyInspectionMemberDTO {
+  fullName: string;
+  jobTitle: string;
+}
+
 export interface FoodSafetyInspectionDTO {
   id: string;
   incidentId: string;
   status: "PLANNED" | "COMPLETED";
-  teamDescription: string;
+  /** Chỉ đợt cũ có mô tả tự do; đoàn mới trả `null` và dùng `members`. */
+  teamDescription: string | null;
+  /** Thành viên đoàn theo thứ tự nhập; đợt cũ trả `[]`. */
+  members: FoodSafetyInspectionMemberDTO[];
+  /** Đoàn mới: thời điểm lập đoàn. */
   scheduledAt: string;
   resultSummary: string | null;
   overallConclusion: (typeof INSPECTION_CONCLUSIONS)[number] | null;

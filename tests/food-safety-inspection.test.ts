@@ -19,6 +19,10 @@ import {
 import type { AuthPrincipal } from "../src/types/auth";
 import type { EvidenceStorage } from "../src/utils/evidence-files";
 import { HttpError } from "../src/utils/http-error";
+import {
+  parseInspectionTeam,
+  serializeInspectionTeam,
+} from "../src/utils/inspection-team";
 import { RequestValidationError } from "../src/utils/request-validation";
 
 const NOW = new Date("2026-11-22T03:00:00.000Z");
@@ -99,7 +103,9 @@ const inspectionRow = (state: "PLANNED" | "COMPLETED") => ({
   id: inspectionId,
   incidentId,
   status: state,
-  teamDescription: "Đoàn kiểm tra liên ngành phường",
+  teamDescription: JSON.stringify([
+    { fullName: "Nguyễn Văn An", jobTitle: "Trưởng đoàn" },
+  ]),
   scheduledAt: NOW,
   resultSummary: state === "COMPLETED" ? "Phát hiện thịt quá hạn" : null,
   overallConclusion: state === "COMPLETED" ? "SUPPLIER_AT_FAULT" : null,
@@ -133,7 +139,10 @@ function setup(
   const resolvedAts: (Date | undefined)[] = [];
   const histories: Record<string, unknown>[] = [];
   const findings: unknown[] = [];
+  const results: Record<string, unknown>[] = [];
   const attachments: unknown[] = [];
+  const created: { teamDescription: string; scheduledAt: Date }[] = [];
+  const teams: { teamDescription: string; at: Date }[] = [];
   const incident =
     options.incident === undefined
       ? { status: "AUTHORITY_ACKNOWLEDGED" }
@@ -157,9 +166,17 @@ function setup(
       ),
     countInspections: () =>
       Promise.resolve(options.counts ?? { planned: 0, completed: 1 }),
-    createInspection: () => {
+    createInspection: (
+      _tx: unknown,
+      data: { teamDescription: string; scheduledAt: Date },
+    ) => {
       calls.push("create");
-      return Promise.resolve(inspectionRow("PLANNED"));
+      created.push(data);
+      return Promise.resolve({
+        ...inspectionRow("PLANNED"),
+        teamDescription: data.teamDescription,
+        scheduledAt: data.scheduledAt,
+      });
     },
     findInspection: () =>
       Promise.resolve(
@@ -167,8 +184,22 @@ function setup(
           ? { id: inspectionId, status: "PLANNED" }
           : options.inspection,
       ),
-    recordResult: () => {
+    updateTeam: (
+      _tx: unknown,
+      _id: string,
+      data: { teamDescription: string; at: Date },
+    ) => {
+      calls.push("team");
+      teams.push(data);
+      return Promise.resolve(options.changed ?? 1);
+    },
+    recordResult: (
+      _tx: unknown,
+      _id: string,
+      data: Record<string, unknown>,
+    ) => {
       calls.push("result");
+      results.push(data);
       return Promise.resolve(options.changed ?? 1);
     },
     createFindings: (_tx: unknown, _id: string, items: unknown[]) => {
@@ -182,7 +213,15 @@ function setup(
       attachments.push(data);
       return Promise.resolve();
     },
-    readInspection: () => Promise.resolve(inspectionRow("COMPLETED")),
+    readInspection: () =>
+      Promise.resolve(
+        teams.length
+          ? {
+              ...inspectionRow("PLANNED"),
+              teamDescription: teams[teams.length - 1].teamDescription,
+            }
+          : inspectionRow("COMPLETED"),
+      ),
     moveIncident: (
       _tx: unknown,
       _id: string,
@@ -219,78 +258,151 @@ function setup(
     resolvedAts,
     histories,
     findings,
+    results,
     attachments,
+    created,
+    teams,
   };
 }
 
 const plan = {
-  teamDescription: "Đoàn kiểm tra liên ngành phường",
-  scheduledAt: NOW,
+  members: [
+    { fullName: "Nguyễn Văn An", jobTitle: "Trưởng đoàn" },
+    { fullName: "Trần Thị Bình", jobTitle: "Cán bộ Trạm Y tế" },
+  ],
 };
+const reportFile = {
+  buffer: Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]),
+  size: 8,
+  mimeType: "image/png",
+  originalName: "bien-ban.png",
+};
+/** Body service đã qua validation; service test không upload nên `files` rỗng. */
 const result = {
   resultSummary: "Phát hiện thịt quá hạn sử dụng",
-  overallConclusion: "SUPPLIER_AT_FAULT" as const,
-  findings: [{ supplierId: supplierA, finding: "AT_FAULT" as const }],
+  atFaultSupplierIds: [supplierA],
+  files: [],
 };
 
-void test("validation: plan, result consistency between conclusion and supplier findings, close", () => {
-  assert.ok(
+void test("validation: plan (team members), result (required files, at-fault suppliers, legacy fields rejected), close", () => {
+  assert.deepEqual(
     validatePlanFoodSafetyInspection({
-      teamDescription: " Đoàn ",
-      scheduledAt: "2026-11-23T08:00:00+07:00",
-    }).scheduledAt instanceof Date,
-  );
-  assert.throws(
-    () =>
-      validatePlanFoodSafetyInspection({
-        teamDescription: "Đoàn",
-        scheduledAt: "2026-11-23",
-      }),
-    invalid("scheduledAt"),
-  );
-  assert.throws(
-    () =>
-      validatePlanFoodSafetyInspection({
-        teamDescription: "  ",
-        scheduledAt: "2026-11-23T08:00:00Z",
-      }),
-    invalid("teamDescription"),
-  );
-  assert.deepEqual(validateRecordFoodSafetyInspectionResult(result), result);
-  assert.throws(
-    () => validateRecordFoodSafetyInspectionResult({ ...result, findings: [] }),
-    invalid("findings"),
-  );
-  assert.throws(
-    () =>
-      validateRecordFoodSafetyInspectionResult({
-        ...result,
-        overallConclusion: "NOT_FOOD_RELATED",
-      }),
-    invalid("findings"),
-  );
-  assert.ok(
-    validateRecordFoodSafetyInspectionResult({
-      ...result,
-      overallConclusion: "INCONCLUSIVE",
-      findings: [{ supplierId: supplierA, finding: "CLEARED" }],
+      members: [{ fullName: " Nguyễn Văn An ", jobTitle: " Trưởng đoàn " }],
     }),
+    { members: [{ fullName: "Nguyễn Văn An", jobTitle: "Trưởng đoàn" }] },
+  );
+  const member = { fullName: "Nguyễn Văn An", jobTitle: "Trưởng đoàn" };
+  for (const members of [
+    [],
+    undefined,
+    "Nguyễn Văn An",
+    Array(21).fill(member),
+  ])
+    assert.throws(
+      () => validatePlanFoodSafetyInspection({ members }),
+      invalid("members"),
+    );
+  assert.throws(
+    () =>
+      validatePlanFoodSafetyInspection({
+        members: [member, { fullName: "  ", jobTitle: "Thành viên" }],
+      }),
+    invalid("members.1.fullName"),
+  );
+  assert.throws(
+    () =>
+      validatePlanFoodSafetyInspection({
+        members: [{ fullName: "Trần Thị Bình", jobTitle: "x".repeat(151) }],
+      }),
+    invalid("members.0.jobTitle"),
+  );
+  assert.throws(
+    () => validatePlanFoodSafetyInspection({ members: [{ fullName: "Bình" }] }),
+    invalid("members.0.jobTitle"),
+  );
+  // Body cũ (mô tả tự do + thời điểm kiểm tra) không còn được nhận.
+  for (const legacy of [
+    { teamDescription: "Đoàn kiểm tra" },
+    { scheduledAt: "2026-11-23T08:00:00+07:00" },
+  ])
+    assert.throws(
+      () => validatePlanFoodSafetyInspection({ members: [member], ...legacy }),
+      invalid(Object.keys(legacy)[0]),
+    );
+  const body = { ...result, files: [reportFile] };
+  assert.deepEqual(validateRecordFoodSafetyInspectionResult(body), body);
+  // multipart: mảng NCC vi phạm là chuỗi JSON; bỏ trống hoặc chuỗi rỗng = không có NCC vi phạm.
+  assert.deepEqual(
+    validateRecordFoodSafetyInspectionResult({
+      ...body,
+      atFaultSupplierIds: JSON.stringify([supplierA, supplierB]),
+    }).atFaultSupplierIds,
+    [supplierA, supplierB],
+  );
+  for (const atFaultSupplierIds of [undefined, "", "[]"])
+    assert.deepEqual(
+      validateRecordFoodSafetyInspectionResult({ ...body, atFaultSupplierIds })
+        .atFaultSupplierIds,
+      [],
+    );
+  // File kết quả bắt buộc 1–5.
+  assert.throws(
+    () => validateRecordFoodSafetyInspectionResult({ ...body, files: [] }),
+    invalid("files"),
   );
   assert.throws(
     () =>
       validateRecordFoodSafetyInspectionResult({
-        ...result,
-        findings: [
-          { supplierId: supplierA, finding: "AT_FAULT" },
-          { supplierId: supplierA.toUpperCase(), finding: "CLEARED" },
-        ],
+        ...body,
+        files: Array.from({ length: 6 }, () => reportFile),
+      }),
+    invalid("files"),
+  );
+  assert.throws(
+    () =>
+      validateRecordFoodSafetyInspectionResult({
+        ...body,
+        atFaultSupplierIds: [supplierA, supplierA],
+      }),
+    invalid("atFaultSupplierIds"),
+  );
+  assert.throws(
+    () =>
+      validateRecordFoodSafetyInspectionResult({
+        ...body,
+        atFaultSupplierIds: ["khong-phai-uuid"],
+      }),
+    invalid("atFaultSupplierIds.0"),
+  );
+  assert.throws(
+    () =>
+      validateRecordFoodSafetyInspectionResult({
+        ...body,
+        atFaultSupplierIds: "{sai",
+      }),
+    invalid("atFaultSupplierIds"),
+  );
+  // Body cũ (kết luận chung, bảng đánh giá NCC) không còn được nhận.
+  assert.throws(
+    () =>
+      validateRecordFoodSafetyInspectionResult({
+        ...body,
+        overallConclusion: "SUPPLIER_AT_FAULT",
+      }),
+    invalid("overallConclusion"),
+  );
+  assert.throws(
+    () =>
+      validateRecordFoodSafetyInspectionResult({
+        ...body,
+        findings: [{ supplierId: supplierA, finding: "AT_FAULT" }],
       }),
     invalid("findings"),
   );
   assert.throws(
     () =>
       validateRecordFoodSafetyInspectionResult({
-        ...result,
+        ...body,
         resultSummary: "ngắn",
       }),
     invalid("resultSummary"),
@@ -320,7 +432,7 @@ void test("catalog and actions: officer of the recipient unit plans and closes",
   );
   assert.deepEqual(
     allowedIncidentActions(officer, "UNDER_INSPECTION", unitId),
-    ["PLAN_INSPECTION"],
+    ["RECORD_INSPECTION_RESULT", "UPDATE_INSPECTION_TEAM"],
   );
   assert.deepEqual(
     allowedIncidentActions(officer, "INSPECTION_COMPLETED", unitId),
@@ -356,20 +468,49 @@ void test("snapshot suppliers: union of payload suppliers, malformed entries ign
   );
 });
 
+void test("inspection team: members round-trip as JSON; legacy free text stays teamDescription", () => {
+  assert.deepEqual(parseInspectionTeam(serializeInspectionTeam(plan.members)), {
+    members: plan.members,
+    teamDescription: null,
+  });
+  for (const legacy of [
+    "Đoàn kiểm tra liên ngành phường",
+    "[]",
+    "123",
+    '[{"fullName":"An"}]',
+    '{"fullName":"An","jobTitle":"Trưởng đoàn"}',
+  ])
+    assert.deepEqual(parseInspectionTeam(legacy), {
+      members: [],
+      teamDescription: legacy,
+    });
+});
+
 void test("plan: acknowledged incident moves to UNDER_INSPECTION; other states and scopes rejected", async () => {
   const f = setup(officer);
-  const created = await f.service.plan(incidentId, plan, officer);
-  assert.equal(created.incidentStatus, "UNDER_INSPECTION");
+  const planned = await f.service.plan(incidentId, plan, officer);
+  assert.equal(planned.incidentStatus, "UNDER_INSPECTION");
   assert.deepEqual(f.calls, ["lock", "create"]);
+  // Thành viên lưu dạng JSON trong team_description theo thứ tự nhập; thời điểm = lúc lập đoàn.
+  assert.deepEqual(f.created, [
+    {
+      incidentId,
+      teamDescription: JSON.stringify(plan.members),
+      scheduledAt: NOW,
+      createdByUserId: officer.id,
+      at: NOW,
+    },
+  ]);
+  assert.deepEqual(planned.inspection.members, plan.members);
+  assert.equal(planned.inspection.teamDescription, null);
+  assert.equal(planned.inspection.scheduledAt, NOW.toISOString());
   assert.deepEqual(f.moves, ["AUTHORITY_ACKNOWLEDGED->UNDER_INSPECTION"]);
   assert.equal(f.histories[0].toStatus, "UNDER_INSPECTION");
 
-  const again = setup(officer, { incident: { status: "UNDER_INSPECTION" } });
-  await again.service.plan(incidentId, plan, officer);
-  assert.deepEqual(again.moves, []);
-
+  // Mỗi hồ sơ một đoàn: đã có đoàn (UNDER_INSPECTION) thì không lập thêm.
   for (const state of [
     "SUBMITTED_TO_AUTHORITY",
+    "UNDER_INSPECTION",
     "INSPECTION_COMPLETED",
     "CLOSED",
   ]) {
@@ -397,7 +538,55 @@ void test("plan: acknowledged incident moves to UNDER_INSPECTION; other states a
   );
 });
 
-void test("result: written once, suppliers limited to the trace, last result completes the incident", async () => {
+void test("update team: only while UNDER_INSPECTION and the team has no result", async () => {
+  const underInspection = { incident: { status: "UNDER_INSPECTION" } };
+  const edited = {
+    members: [{ fullName: "Lê Văn Cường", jobTitle: "Trưởng đoàn" }],
+  };
+  const f = setup(officer, underInspection);
+  const updated = await f.service.updateTeam(
+    incidentId,
+    inspectionId,
+    edited,
+    officer,
+  );
+  assert.equal(updated.incidentStatus, "UNDER_INSPECTION");
+  assert.deepEqual(f.calls, ["lock", "team"]);
+  assert.deepEqual(f.teams, [
+    { teamDescription: JSON.stringify(edited.members), at: NOW },
+  ]);
+  assert.deepEqual(updated.inspection.members, edited.members);
+  assert.deepEqual(f.moves, []);
+  assert.deepEqual(f.histories, []);
+
+  for (const [options, code] of [
+    [{ incident: { status: "AUTHORITY_ACKNOWLEDGED" } }, 409],
+    [{ incident: { status: "INSPECTION_COMPLETED" } }, 409],
+    [{ incident: { status: "CLOSED" } }, 409],
+    [{ ...underInspection, inspection: { status: "COMPLETED" } }, 409],
+    [{ ...underInspection, changed: 0 }, 409],
+    [{ ...underInspection, inspection: null }, 404],
+    [{ incident: null }, 404],
+  ] as const) {
+    const failing = setup(officer, options);
+    await assert.rejects(
+      failing.service.updateTeam(incidentId, inspectionId, edited, officer),
+      status(code),
+    );
+    assert.deepEqual(failing.histories, []);
+  }
+  await assert.rejects(
+    setup(board, underInspection).service.updateTeam(
+      incidentId,
+      inspectionId,
+      edited,
+      board,
+    ),
+    status(403),
+  );
+});
+
+void test("result: written once without a general conclusion, at-fault suppliers limited to the trace, last result completes the incident", async () => {
   const underInspection = { incident: { status: "UNDER_INSPECTION" } };
   const last = setup(officer, underInspection);
   const done = await last.service.recordResult(
@@ -412,6 +601,17 @@ void test("result: written once, suppliers limited to the trace, last result com
   assert.deepEqual(last.findings, [
     { supplierId: supplierA, finding: "AT_FAULT", evidenceNote: null },
   ]);
+  assert.equal(last.results[0].resultSummary, result.resultSummary);
+  assert.ok(!("overallConclusion" in last.results[0]));
+
+  const clean = setup(officer, underInspection);
+  await clean.service.recordResult(
+    incidentId,
+    inspectionId,
+    { ...result, atFaultSupplierIds: [] },
+    officer,
+  );
+  assert.deepEqual(clean.findings, []);
 
   const more = setup(officer, {
     ...underInspection,
@@ -429,13 +629,10 @@ void test("result: written once, suppliers limited to the trace, last result com
     outside.service.recordResult(
       incidentId,
       inspectionId,
-      {
-        ...result,
-        findings: [{ supplierId: supplierB, finding: "AT_FAULT" }],
-      },
+      { ...result, atFaultSupplierIds: [supplierA, supplierB] },
       officer,
     ),
-    invalid("findings.0.supplierId"),
+    invalid("atFaultSupplierIds.1"),
   );
   assert.deepEqual(outside.calls, ["lock"]);
 
@@ -444,7 +641,7 @@ void test("result: written once, suppliers limited to the trace, last result com
   await legacy.service.recordResult(
     incidentId,
     inspectionId,
-    { ...result, findings: [{ supplierId: supplierB, finding: "AT_FAULT" }] },
+    { ...result, atFaultSupplierIds: [supplierB] },
     officer,
   );
 
