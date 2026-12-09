@@ -377,11 +377,11 @@ export function createContractTerminationService(
     await email(db, await recipientsOf(db, other, row), `${id}:requested`, {
       subject: row.urgent
         ? `[FoodPrint] ${school} chấm dứt khẩn hợp đồng với ${supplier}`
-        : `[FoodPrint] ${SIDE_LABEL[side]} đề nghị chấm dứt hợp đồng giữa ${school} và ${supplier}`,
+        : `[FoodPrint] ${SIDE_LABEL[side]} đề nghị hủy liên kết giữa ${school} và ${supplier}`,
       intro: [
         row.urgent
           ? `${school} đã chấm dứt khẩn hợp đồng với ${supplier}.`
-          : `${SIDE_LABEL[side]} đã đề nghị chấm dứt hợp đồng giữa ${school} và ${supplier}.`,
+          : `${SIDE_LABEL[side]} đã đề nghị hủy liên kết giữa ${school} và ${supplier}.`,
         `Lý do: ${row.reason}`,
         when,
         row.urgent
@@ -401,11 +401,11 @@ export function createContractTerminationService(
       {
         subject: row.urgent
           ? `[FoodPrint] Chấm dứt khẩn với ${supplier}: cần nhà cung cấp khác cho ${names.length} nguyên liệu`
-          : `[FoodPrint] Hợp đồng với ${supplier} sắp kết thúc: cần nhà cung cấp khác cho ${names.length} nguyên liệu`,
+          : `[FoodPrint] Hủy liên kết với ${supplier}: cần nhà cung cấp khác cho ${names.length} nguyên liệu`,
         intro: [
           row.urgent
             ? `Nhà trường đã chấm dứt khẩn hợp đồng với ${supplier}. Lý do: ${row.reason}`
-            : `${SIDE_LABEL[side]} đã đề nghị chấm dứt hợp đồng với ${supplier}. Lý do: ${row.reason}`,
+            : `${SIDE_LABEL[side]} đã đề nghị hủy liên kết với ${supplier}. Lý do: ${row.reason}`,
           when,
           `Từ ngày ${nextDay}, trường không đặt được các nguyên liệu dưới đây từ ${supplier} nữa. Vui lòng liên kết nhà cung cấp khác có các nguyên liệu này để bữa ăn các ngày sau không bị gián đoạn.`,
           `Nhân viên dinh dưỡng sẽ chọn nguyên liệu thay thế cho từng nguyên liệu ở mục "Chấm dứt hợp đồng".`,
@@ -662,7 +662,7 @@ export function createContractTerminationService(
         actorId: actor.id,
         actorName: actor.fullName,
         action: "CONTRACT_TERMINATION_REQUESTED",
-        reason: `${SIDE_LABEL[party.side]} ${urgent ? "chấm dứt khẩn" : "đề nghị chấm dứt"}, hợp đồng dùng đến hết ngày ${formatDay(effectiveOn)}. Lý do: ${input.reason}`,
+        reason: `${SIDE_LABEL[party.side]} ${urgent ? "chấm dứt khẩn" : "đề nghị hủy liên kết"}, hợp đồng dùng đến hết ngày ${formatDay(effectiveOn)}. Lý do: ${input.reason}`,
       });
       return created.id;
     });
@@ -1095,7 +1095,7 @@ export function createContractTerminationService(
         data: {
           status: "CLOSED",
           closedAt: now,
-          closeReason: `${SIDE_LABEL[current.initiatedBy as TerminationSide]} ${current.urgent ? "chấm dứt khẩn" : "chấm dứt"} hợp đồng: ${current.reason}`,
+          closeReason: `${SIDE_LABEL[current.initiatedBy as TerminationSide]} ${current.urgent ? "chấm dứt khẩn hợp đồng" : "hủy liên kết"}: ${current.reason}`,
           revision: { increment: 1 },
         },
       });
@@ -1290,7 +1290,7 @@ export function createContractTerminationService(
           stage: "PENDING" as const,
           title: row.urgent
             ? `Đang chấm dứt khẩn hợp đồng với ${supplier}`
-            : `Hợp đồng với ${supplier} sắp kết thúc`,
+            : `Đang hủy liên kết với ${supplier}`,
           message: `${
             row.urgent
               ? `Hợp đồng kết thúc ngay hôm nay (${lastDay}), sau khi bếp phân bổ suất ăn xong bữa cuối cùng trong ngày.`
@@ -1361,7 +1361,7 @@ export function createContractTerminationService(
             {
               subject: `[FoodPrint] Nhắc: chưa bấm "Đã nhận thông báo" về việc chấm dứt hợp đồng giữa ${row.contract.school.name} và ${row.contract.supplier.name}`,
               intro: [
-                `${SIDE_LABEL[side]} đã đề nghị chấm dứt hợp đồng. Hợp đồng vẫn dùng được đến hết ngày ${formatDay(row.effectiveOn)}.`,
+                `${SIDE_LABEL[side]} đã đề nghị hủy liên kết. Hợp đồng vẫn dùng được đến hết ngày ${formatDay(row.effectiveOn)}.`,
                 `Lý do: ${row.reason}`,
                 `Vui lòng vào FoodPrint, mở mục "Chấm dứt hợp đồng" và bấm "Đã nhận thông báo".`,
               ],

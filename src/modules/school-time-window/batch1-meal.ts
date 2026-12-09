@@ -18,6 +18,13 @@ const VIETNAM_OFFSET_MINUTES = 7 * 60;
 export const minuteOfTime = (time: Date) =>
   time.getUTCHours() * 60 + time.getUTCMinutes();
 
+/** Giờ giao xong (mốc "Nhận đơn hàng đợt N") của ngày giao, tính theo giờ Việt Nam. */
+export const deliveryDueAt = (deliveryDate: Date, timeOfDay: Date) =>
+  new Date(
+    deliveryDate.getTime() +
+      (minuteOfTime(timeOfDay) - VIETNAM_OFFSET_MINUTES) * 60 * 1000,
+  );
+
 /** Mốc của trường dùng để xếp loại bữa và tính hạn điểm danh. */
 export interface Batch1Milestones {
   supplyRequestBatch1: Date | null;

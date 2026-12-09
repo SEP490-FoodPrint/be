@@ -295,8 +295,16 @@ export function createSupplyOrderService(
             ),
           )) ?? new Set<string>())
         : new Set<string>();
+      const dispatchDueAt = await databaseOperation(async () =>
+        repository.findDispatchDueAt?.({
+          schoolId: order.schoolId,
+          batchNo: order.batchNo,
+          requestedDeliveryDate: order.requestedDeliveryDate,
+        }),
+      );
       return {
         ...mapSupplierList(order, principal),
+        dispatchDueAt: dispatchDueAt?.toISOString() ?? null,
         // Đợt 2 nấu riêng hoặc Đợt 1 nấu riêng có nguyên liệu thuộc món bữa Đợt 1 đi luồng 4 bước (D1, D2).
         requiresSampleStep: requiresSupplyRoundSampleStep({
           orderType: order.orderType,

@@ -197,6 +197,15 @@ export function dishWaiting(
   };
 }
 
+/** Mọi đơn dùng hàng của món đều do hệ thống tự gửi (nhập tự động) thì món không cần kho duyệt tay. */
+export function isAutoSentDish(
+  occurrence: RoundOccurrence,
+  requests: RoundRequest[],
+) {
+  const used = requests.filter((request) => usesRequest(occurrence, request));
+  return used.length > 0 && used.every((request) => request.autoSent);
+}
+
 function waitingRequests(
   occurrence: RoundOccurrence,
   requests: RoundRequest[],
@@ -402,8 +411,11 @@ async function planOne(
         approvedAt: new Date(),
         approvedByUserId: actorId,
       });
-    } else if ((await repository.topUpLines(tx, round, dishId)).length) {
-      // Món cần NCC giao thêm để lưu mẫu mới chờ kho duyệt.
+    } else if (
+      (await repository.topUpLines(tx, round, dishId)).length &&
+      !isAutoSentDish(matching[0], requests)
+    ) {
+      // Món cần NCC giao thêm để lưu mẫu mới chờ kho duyệt (đơn tự động thì hệ thống tự duyệt, nhánh dưới).
       await repository.updatePlan(tx, round.id, dishId, {
         status: "PENDING_WAREHOUSE",
         planVersion,
@@ -411,7 +423,8 @@ async function planOne(
       });
       events?.pendingDishes.push({ roundId: round.id, dishId, planVersion });
     } else {
-      // Không cần bổ sung lưu mẫu: hệ thống tự duyệt như Đợt 1 (BUG-2 mục 3.Q).
+      // Không cần bổ sung lưu mẫu, hoặc đơn do hệ thống tự gửi (nhập tự động): hệ thống tự duyệt, BQL NL không
+      // phải bấm duyệt món (BUG-2 mục 3.Q; specs/foodprint-updates mục 5).
       await approveDishPlan(
         tx,
         round.id,

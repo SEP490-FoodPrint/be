@@ -5,6 +5,7 @@ import type {
 import { getPrisma } from "../../utils/database";
 import { listWindow, type ListQuery } from "../../utils/list-query";
 import { loadBatch1MealIngredientIds } from "./batch1-full-meals";
+import { resolveDeliveryDueAt } from "../school-time-window/delivery-due";
 
 const listSelect = {
   id: true,
@@ -228,13 +229,33 @@ export function createSupplyOrderRepository(connect = getPrisma) {
       const db = await connect();
       return loadBatch1MealIngredientIds(db, schoolId, deliveryDate);
     },
+    /** Giờ giao xong BGH cấu hình cho đơn Đợt 1/2 (NCC không sửa); null nếu không áp dụng. */
+    async findDispatchDueAt(order: {
+      schoolId: string;
+      batchNo: number | null;
+      requestedDeliveryDate: Date | null;
+    }) {
+      const db = await connect();
+      return resolveDeliveryDueAt(db, {
+        schoolId: order.schoolId,
+        batchNo: order.batchNo,
+        deliveryDate: order.requestedDeliveryDate,
+        standalone: false,
+        now: new Date(),
+      });
+    },
   };
 }
 // `findBatch1MealIngredientIds` (TASK-24) để optional: nhiều mock repository trong test chưa khai báo.
 export type SupplyOrderRepository = Omit<
   ReturnType<typeof createSupplyOrderRepository>,
-  "findBatch1MealIngredientIds"
+  "findBatch1MealIngredientIds" | "findDispatchDueAt"
 > & {
+  findDispatchDueAt?: (order: {
+    schoolId: string;
+    batchNo: number | null;
+    requestedDeliveryDate: Date | null;
+  }) => Promise<Date | null>;
   findBatch1MealIngredientIds?: (
     schoolId: string,
     deliveryDate: Date,

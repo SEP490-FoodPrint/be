@@ -88,7 +88,7 @@ const vehiclePlateSchema = z
   .trim()
   .min(1, { error: "Biển số xe không được để trống" })
   .max(40, { error: "Biển số xe chỉ nhận tối đa 40 ký tự" });
-const driverNameSchema = z
+export const driverNameSchema = z
   .string({ error: "Tên tài xế là bắt buộc" })
   .trim()
   .transform((value) => value.replace(/\s+/g, " "))
@@ -101,7 +101,7 @@ const driverNameSchema = z
         error: "Tên tài xế chỉ gồm chữ cái và khoảng trắng",
       }),
   );
-const driverPhoneSchema = z
+export const driverPhoneSchema = z
   .string({ error: "Số điện thoại tài xế là bắt buộc" })
   .trim()
   .transform(normalizeDriverPhone)

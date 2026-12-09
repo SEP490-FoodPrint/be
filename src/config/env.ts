@@ -87,6 +87,39 @@ export function readPublicTraceOrigin(
   );
 }
 
+/**
+ * Origin của giao diện web FoodPrint (cổng FE đang chạy, mặc định `http://localhost:3001`), dùng làm đích của nút
+ * và link trong email. Khác `PUBLIC_TRACE_ORIGIN` (origin của link tem QR). Production bắt buộc HTTPS.
+ */
+export function readClientOrigin(
+  source: NodeJS.ProcessEnv = process.env,
+): string {
+  const raw = source.CLIENT_URL?.trim() || "http://localhost:3001";
+  let target: URL;
+  try {
+    target = new URL(raw);
+  } catch {
+    throw new Error("CLIENT_URL phai la origin URL hop le");
+  }
+  if (
+    !["http:", "https:"].includes(target.protocol) ||
+    target.username !== "" ||
+    target.password !== "" ||
+    target.pathname !== "/" ||
+    target.search !== "" ||
+    target.hash !== ""
+  ) {
+    throw new Error("CLIENT_URL phai la mot HTTP(S) origin");
+  }
+  if (
+    source.NODE_ENV?.trim() === "production" &&
+    target.protocol !== "https:"
+  ) {
+    throw new Error("CLIENT_URL bat buoc HTTPS trong production");
+  }
+  return target.origin;
+}
+
 const BUSINESS_CODE_KEY_PATTERN = /^[0-9a-f]{64}$/i;
 export const BUSINESS_CODE_UNAVAILABLE_MESSAGE =
   "Không thể cấp mã nghiệp vụ. Vui lòng thử lại sau.";

@@ -99,7 +99,7 @@ function validWindows() {
     { process: "MENU_SUBMISSION", dayOfWeek: 5, time: "16:00" },
     { process: "SUPPLY_REQUEST_BATCH_1", time: "05:30" },
     { process: "DELIVERY_RECEIPT_BATCH_1", time: "07:00" },
-    { process: "MEAL_ATTENDANCE", time: "07:30" },
+    { process: "MEAL_ATTENDANCE", time: "06:30" },
     { process: "SUPPLY_REQUEST_BATCH_2", time: "09:00" },
     { process: "DELIVERY_RECEIPT_BATCH_2", dayOfWeek: null, time: "10:30" },
   ];
@@ -639,7 +639,7 @@ void test("TC19-26: time-window replace writes windows and shelf life in one tra
     {
       process: "MEAL_ATTENDANCE",
       dayOfWeek: null,
-      timeOfDay: new Date("1970-01-01T07:30:00.000Z"),
+      timeOfDay: new Date("1970-01-01T06:30:00.000Z"),
     },
     {
       process: "DELIVERY_RECEIPT_BATCH_2",
@@ -1005,7 +1005,7 @@ void test("D3: PUT requires any active meal at or after the new DR2 cutoff", asy
     {
       field: "windows.5.time",
       message:
-        "Cần ít nhất một bữa đang hoạt động có giờ bắt đầu từ 12:00 (giờ nhận hàng đợt 2) trở đi.",
+        "Cần ít nhất một bữa đang hoạt động có giờ bắt đầu chế biến từ 12:00 (giờ nhận hàng đợt 2) trở đi.",
     },
   ]);
   assert.deepEqual(writes, []);
@@ -1145,4 +1145,42 @@ void test("API router mounts both endpoints behind permission checks", async (co
     ["/api/process-reminders", json("PUT", {})],
   ] as const)
     assert.equal((await fetch(base + path, init)).status, 403, path);
+});
+
+void test("giờ điểm danh phải trước mốc tạo yêu cầu nhập hàng Đợt 2 (specs/foodprint-updates mục 6)", () => {
+  const validate = (attendance: string | null, sr2: string | null) =>
+    validateSchoolTimeWindows({
+      windows: validWindows().map((window) =>
+        window.process === "MEAL_ATTENDANCE"
+          ? { ...window, time: attendance }
+          : window.process === "SUPPLY_REQUEST_BATCH_2"
+            ? { ...window, time: sr2 }
+            : window,
+      ),
+      dryStockMinShelfDays: 7,
+    });
+  // Trước thì hợp lệ; thiếu một trong hai mốc thì không kiểm tra
+  assert.doesNotThrow(() => validate("07:59", "08:00"));
+  assert.doesNotThrow(() => validate(null, "09:00"));
+  assert.doesNotThrow(() => validate("09:30", null));
+  // Bằng hoặc sau thì báo lỗi ở ô điểm danh (chỉ số 3)
+  for (const attendance of ["08:00", "08:01", "23:59"]) {
+    let fields: { field: string; message: string }[] = [];
+    try {
+      validate(attendance, "08:00");
+      assert.fail("Expected validation error");
+    } catch (error) {
+      assert(error instanceof RequestValidationError);
+      fields = error.fields;
+    }
+    assert.deepEqual(
+      fields.map(({ field }) => field),
+      ["windows.3.time"],
+      attendance,
+    );
+    assert.match(
+      fields[0].message,
+      /Giờ điểm danh phải trước Tạo yêu cầu nhập hàng đợt 2 \(08:00\)/,
+    );
+  }
 });

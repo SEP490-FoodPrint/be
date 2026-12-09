@@ -179,6 +179,9 @@ function mapSupplierOrderSummary(
     arrivedAt: row.arrivedAt?.toISOString() ?? null,
     receivedAt: row.receivedAt?.toISOString() ?? null,
     vehiclePlate: row.vehiclePlate,
+    driverName: row.driverName ?? row.SupplyRequest?.week?.driverName ?? null,
+    driverPhone:
+      row.driverPhone ?? row.SupplyRequest?.week?.driverPhone ?? null,
     note: row.note,
     createdByUserId: row.createdByUserId,
     createdAt: row.createdAt.toISOString(),
@@ -227,11 +230,13 @@ function topUpFingerprint(
 
 function mapSchoolOption(
   school: SupplierOrderSchoolOptionRecord,
+  dueAt: Date | undefined,
 ): SupplierSchoolOptionDTO {
   return {
     id: school.id,
     code: school.code,
     name: school.name,
+    dispatchDueAt: dueAt?.toISOString() ?? null,
   };
 }
 
@@ -1114,8 +1119,15 @@ export function createSupplierOrderService(
           }),
         query,
       );
+      const dueBySchool = await repository.listDispatchDueAtBySchool(
+        db,
+        page.items.map((school) => school.id),
+        now(),
+      );
       return {
-        items: page.items.map(mapSchoolOption),
+        items: page.items.map((school) =>
+          mapSchoolOption(school, dueBySchool.get(school.id)),
+        ),
         pagination: page.pagination,
       };
     },
@@ -1274,6 +1286,14 @@ export function createSupplierOrderService(
         );
       }
       const detail = mapSupplierOrderDetail(row, principal);
+      if (row.status === "PREPARING" && row.expectedArrivalAt === null) {
+        const dueAt = await repository.findDispatchDueAt(
+          await repository.connect(),
+          params.id,
+          now(),
+        );
+        detail.dispatchDueAt = dueAt?.toISOString() ?? null;
+      }
       if (
         row.preparationStage &&
         row.preparationStage !== "READY_TO_DISPATCH" &&
@@ -1408,7 +1428,9 @@ export function createSupplierOrderService(
       principal: AuthPrincipal,
     ): Promise<SupplierOrderDetailDTO> {
       supplierOrderManagementScope(principal);
-      const expectedArrivalAt = new Date(body.expectedArrivalAt);
+      let expectedArrivalAt = new Date(body.expectedArrivalAt);
+      // Giờ giao xong do BGH cấu hình (luồng lưu mẫu); nếu có thì thay giờ NCC gửi lên.
+      let derivedFromConfig = false;
 
       const matchesMetadata = (
         currentExpectedArrival: Date | null,
@@ -1432,6 +1454,13 @@ export function createSupplierOrderService(
             delivery.vehiclePlate !== null,
         });
         const liveScope = supplierOrderManagementScope(continuation.actor);
+        const configuredDueAt = await repository.findDispatchDueAt(
+          tx,
+          params.id,
+          now(),
+        );
+        derivedFromConfig = configuredDueAt !== null;
+        if (configuredDueAt) expectedArrivalAt = configuredDueAt;
 
         if (continuation.replayed) {
           if (
@@ -1480,7 +1509,10 @@ export function createSupplierOrderService(
           );
         }
         // Chỉ chặn ở lần bắt đầu giao đầu tiên; replay idempotent với cùng giờ đã lưu vẫn hợp lệ dù giờ đó đã qua.
-        if (expectedArrivalAt.getTime() <= now().getTime()) {
+        if (
+          !derivedFromConfig &&
+          expectedArrivalAt.getTime() <= now().getTime()
+        ) {
           throw new HttpError(
             422,
             "Giờ dự kiến đến phải sau thời điểm hiện tại",
@@ -1492,6 +1524,8 @@ export function createSupplierOrderService(
           deliveryId: params.id,
           expectedArrivalAt,
           vehiclePlate: body.vehiclePlate,
+          driverName: body.driverName,
+          driverPhone: body.driverPhone,
         });
 
         const current = await repository.findManagementDeliveryById(

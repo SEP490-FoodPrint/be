@@ -82,7 +82,7 @@ function validateTimes({ servingStart, servingEnd }: MealSettings) {
     throw new RequestValidationError([
       {
         field: "servingEnd",
-        message: "Giờ kết thúc phải sau giờ bắt đầu.",
+        message: "Giờ hoàn thành phân bổ phải sau giờ bắt đầu chế biến.",
       },
     ]);
 }
