@@ -25,12 +25,20 @@ import {
   supplierOrderManagementScope,
 } from "../../utils/resource-access";
 import {
+  describeDifferences,
+  materialLotIds,
+  payloadDifferences,
+} from "./blockchain-proof.differences";
+import {
   collectNameIds,
+  emptyNames,
   lotIdsOf,
+  NAME_KEYS,
   relatedRefs,
   relatedTitle,
   summarize,
   verdictOf,
+  type NameIds,
 } from "./blockchain-proof.lookup";
 import {
   buildCookingCompletedPayload,
@@ -400,6 +408,19 @@ function asPayload(value: Prisma.JsonValue): ProofPayload {
   return value && typeof value === "object" && !Array.isArray(value)
     ? (value as ProofPayload)
     : {};
+}
+
+/** Name ids both payloads mention, so a changed id is named on either side. */
+function mergeNameIds(left: NameIds, right: NameIds): NameIds {
+  const merged = { ...left, meals: new Map(left.meals) } as NameIds;
+  for (const key of NAME_KEYS)
+    merged[key] = new Set([...left[key], ...right[key]]);
+  for (const [schoolId, codes] of right.meals)
+    merged.meals.set(
+      schoolId,
+      new Set([...(merged.meals.get(schoolId) ?? []), ...codes]),
+    );
+  return merged;
 }
 
 function toDTO(row: VersionRow): BlockchainProofVersionResponseDTO {
@@ -2489,7 +2510,7 @@ export function createBlockchainProofService(
       chainUnreachable = true;
     }
 
-    return classifyData({
+    const result = classifyData({
       recomputedHash,
       onChainHash,
       storedHash: row.dataHash,
@@ -2503,6 +2524,44 @@ export function createBlockchainProofService(
         row.version > 1 &&
         row.correctionStatus !== "APPROVED",
     });
+    if (result.dataResult !== "MISMATCH" || current === null) return result;
+    return {
+      ...result,
+      ...(await differencesOf(db, row, current, onChainHash)),
+    };
+  }
+
+  /**
+   * What changed since sealing, for a MISMATCH (specs/verification-differences). The
+   * snapshot is only a trustworthy "before" while its own hash still matches the chain;
+   * when it does not, the stored copy was changed too and the sealed values are unknown.
+   * Names are looked up for display only, so a failed lookup still returns the changes.
+   */
+  async function differencesOf(
+    db: Tx,
+    row: VersionRow,
+    current: ProofPayload,
+    onChainHash: string | null,
+  ): Promise<Pick<DataVerification, "differences" | "differencesTruncated">> {
+    const anchored = asPayload(row.snapshot);
+    if (!same(hashPayload(anchored), onChainHash)) return { differences: null };
+    const { items, truncated } = payloadDifferences(anchored, current);
+    const ids = mergeNameIds(collectNameIds(anchored), collectNameIds(current));
+    for (const lotId of [
+      ...materialLotIds(anchored),
+      ...materialLotIds(current),
+    ])
+      ids.lots.add(lotId);
+    let names = emptyNames();
+    try {
+      names = await repo.lookupNames(db, ids);
+    } catch {
+      warn("[BlockchainProof] Không tải được tên hiển thị cho phần thay đổi.");
+    }
+    return {
+      differences: describeDifferences(items, names, { anchored, current }),
+      ...(truncated ? { differencesTruncated: true } : {}),
+    };
   }
   /**
    * Re-checks each reference against the chain. Without this the pinned hash is only

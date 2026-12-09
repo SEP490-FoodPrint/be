@@ -11,9 +11,6 @@ type Db = Pick<
   | "schoolSupplierRelationship"
 >;
 export type IncidentStatus = Prisma.FoodSafetyIncidentCreateInput["status"];
-export type InspectionConclusion = NonNullable<
-  Prisma.FoodSafetyInspectionCreateInput["overallConclusion"]
->;
 export type SupplierFindingValue =
   Prisma.FoodSafetyInspectionSupplierFindingCreateManyInput["finding"];
 
@@ -127,13 +124,27 @@ export function createFoodSafetyInspectionRepository(connect = getPrisma) {
         select: { id: true, status: true },
       });
     },
-    /** Ghi kết quả một lần: chỉ đợt còn PLANNED (Q26). */
+    /** Sửa đoàn: chỉ đoàn còn PLANNED (chưa có kết quả). */
+    async updateTeam(
+      tx: Tx,
+      inspectionId: string,
+      data: { teamDescription: string; at: Date },
+    ): Promise<number> {
+      const result = await tx.foodSafetyInspection.updateMany({
+        where: { id: inspectionId, status: "PLANNED" },
+        data: { teamDescription: data.teamDescription, updatedAt: data.at },
+      });
+      return result.count;
+    },
+    /**
+     * Ghi kết quả một lần: chỉ đợt còn PLANNED (Q26). Kết quả mới không có kết luận chung
+     * (`overall_conclusion` giữ NULL, specs/simplified-inspection-result).
+     */
     async recordResult(
       tx: Tx,
       inspectionId: string,
       data: {
         resultSummary: string;
-        overallConclusion: InspectionConclusion;
         recordedByUserId: string;
         at: Date;
       },
@@ -143,7 +154,6 @@ export function createFoodSafetyInspectionRepository(connect = getPrisma) {
         data: {
           status: "COMPLETED",
           resultSummary: data.resultSummary,
-          overallConclusion: data.overallConclusion,
           recordedByUserId: data.recordedByUserId,
           completedAt: data.at,
         },

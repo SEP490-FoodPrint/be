@@ -1,7 +1,11 @@
 import assert from "node:assert/strict";
 import { describe, it, type TestContext } from "node:test";
 import { getGradeMealTraceabilitySchema } from "../src/modules/meal-traceability/meal-traceability.validation";
-import { mealTraceabilityService } from "../src/modules/meal-traceability/meal-traceability.service";
+import {
+  mealTraceabilityService,
+  PUBLIC_VERIFY_TTL_SECONDS,
+} from "../src/modules/meal-traceability/meal-traceability.service";
+import { buildCacheKey, cache } from "../src/utils/cache";
 import {
   mealTraceabilityRepository,
   type MealAllocationTraceRecord,
@@ -93,6 +97,78 @@ void it("TC19-28 returns the school meal code on an allocation", async (context)
   });
   assert.equal(result?.meal.mealType, "MEAL_3");
   assert.equal(result?.meal.mealName, "Bữa sáng");
+});
+
+// specs/verification-differences: the page verifies on open, so one verified chain is shared.
+void it("verify=true reads the chain through a short shared cache keyed by school and meal", async (context) => {
+  const date = "2026-11-18";
+  const gradeId = "123e4567-e89b-12d3-a456-426614174000";
+  context.mock.method(
+    mealTraceabilityRepository,
+    "findGradeAllocationRecords",
+    () =>
+      Promise.resolve([
+        {
+          DailyMealPortion: {
+            mealDate: new Date(date),
+            mealType: "LUNCH",
+            schoolMeal: { code: "LUNCH", name: "Bữa trưa" },
+            Class: {
+              School: { id: "s1", name: "School 1", code: "S1", address: null },
+              grade: { name: "Grade 1" },
+            },
+          },
+          mealAllocationBatches: [],
+        },
+      ]),
+  );
+  const chain = { nodes: [], steps: {}, verification: {} };
+  const verifyFlags: boolean[] = [];
+  context.mock.method(
+    blockchainProofService,
+    "publicGradeMealChain",
+    (_query: unknown, verify: boolean) => {
+      verifyFlags.push(verify);
+      return Promise.resolve(chain);
+    },
+  );
+  const cached: { key: string; ttlSeconds: number }[] = [];
+  context.mock.method(
+    cache,
+    "getOrSet",
+    async (options: {
+      key: string;
+      ttlSeconds: number;
+      load: () => Promise<unknown>;
+    }) => {
+      cached.push({ key: options.key, ttlSeconds: options.ttlSeconds });
+      return options.load();
+    },
+  );
+
+  const query = { gradeId, date, mealType: "LUNCH" };
+  const plain = await mealTraceabilityService.getGradeMealTraceability(query);
+  assert.equal(cached.length, 0, "a plain view does not touch the cache");
+  assert.equal(plain?.blockchainProof, chain);
+
+  const verified = await mealTraceabilityService.getGradeMealTraceability({
+    ...query,
+    verify: true,
+  });
+  assert.equal(verified?.blockchainProof, chain);
+  assert.deepEqual(verifyFlags, [false, true]);
+  assert.deepEqual(cached, [
+    {
+      key: buildCacheKey("meal-traceability:verified-chain", {
+        schoolId: "s1",
+        gradeId,
+        date,
+        mealType: "LUNCH",
+      }),
+      ttlSeconds: PUBLIC_VERIFY_TTL_SECONDS,
+    },
+  ]);
+  assert.equal(PUBLIC_VERIFY_TTL_SECONDS, 60);
 });
 
 void describe("primary inspection photo in meal traceability", () => {

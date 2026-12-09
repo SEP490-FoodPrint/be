@@ -1236,6 +1236,51 @@ void test("verify reports VERIFIED, each MISMATCH cause, FAILED and scope errors
   );
 });
 
+// specs/verification-differences: a MISMATCH says what changed, from the sealed value to now.
+void test("verify of a changed record lists each change with the sealed and current value", async () => {
+  const h = proofHarness();
+  const ref = (await h.service.prepareDeliveryInspected(tx, A, B))!;
+  await h.service.anchorVersion(ref);
+  const params = { kind: "deliveries" as const, versionId: ref.id };
+
+  const intact = await h.service.verify(params, verifier);
+  assert.equal("differences" in (intact.verification ?? {}), false);
+
+  h.deliveryRow.deliveryItems[0].actualQuantity = new Prisma.Decimal("7");
+  const edited = await h.service.verify(params, verifier);
+  assert.equal(edited.verification?.dataResult, "MISMATCH");
+  assert.deepEqual(edited.verification?.differences, [
+    {
+      subject: "Mặt hàng",
+      field: "actualQuantity",
+      label: "Số lượng giao",
+      change: "CHANGED",
+      before: "6,1 kg",
+      after: "7 kg",
+    },
+  ]);
+});
+
+void test("verify does not tell sealed values once the stored snapshot no longer matches the chain", async () => {
+  const h = proofHarness();
+  const ref = (await h.service.prepareDeliveryInspected(tx, A, B))!;
+  await h.service.anchorVersion(ref);
+  h.deliveryRow.deliveryItems[0].actualQuantity = new Prisma.Decimal("7");
+  // Whoever changed the data also rewrote the copy kept beside the proof.
+  const stored = h.versions.find((row) => row.id === ref.id)!;
+  stored.snapshot = {
+    ...(stored.snapshot as object),
+    vehiclePlate: "99Z-99999",
+  };
+
+  const result = await h.service.verify(
+    { kind: "deliveries", versionId: ref.id },
+    verifier,
+  );
+  assert.equal(result.verification?.dataResult, "MISMATCH");
+  assert.equal(result.verification?.differences, null);
+});
+
 // SC-002 (specs/sealed-record-lock): the writes still allowed after sealing touch only fields
 // outside the hashed payload, so the rebuilt payload keeps the anchored data_hash.
 void test("verify returns FAILED when the chain is unreachable", async () => {

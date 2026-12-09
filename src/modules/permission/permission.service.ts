@@ -12,6 +12,10 @@ import {
   permissionUserScope,
 } from "../../utils/resource-access";
 import { HttpError } from "../../utils/http-error";
+import {
+  auditLogWriter,
+  type AuditLogWriter,
+} from "../audit-log/audit-log.service";
 import { readListPage } from "../../utils/list-query";
 import type {
   CreatePermissionRequest,
@@ -69,6 +73,7 @@ function unchanged(a: AuthPrincipal, b: AuthPrincipal) {
 export function createPermissionService(
   connect: () => Promise<PrismaClient> = getPrisma,
   repo: PermissionRepository = createPermissionRepository(connect),
+  audit: AuditLogWriter = auditLogWriter,
 ) {
   async function systemWrite<T>(
     principal: AuthPrincipal,
@@ -286,13 +291,13 @@ export function createPermissionService(
           const target = await repo.target(scope, userId, tx);
           unchanged(beforeTarget, target);
           const grants = await repo.grants(target.roleId, tx);
-          if (
-            !grants.some(
-              (row) =>
-                row.permission.id === permissionId && row.permission.isActive,
-            )
-          )
+          const grant = grants.find(
+            (row) =>
+              row.permission.id === permissionId && row.permission.isActive,
+          );
+          if (!grant)
             throw new HttpError(400, "Quyền không thuộc vai trò này.");
+          const wasEnabled = target.permissions.includes(grant.permission.code);
           await repo.toggle(
             scope,
             target.id,
@@ -301,6 +306,27 @@ export function createPermissionService(
             disabled,
             tx,
           );
+          // Nhật ký thao tác chỉ có ở trường (BC-07); nhà cung cấp chưa có màn xem.
+          if (
+            actor.orgType === "SCHOOL" &&
+            actor.schoolId &&
+            wasEnabled === disabled
+          )
+            await audit.record(tx, actor, actor.schoolId, {
+              action: "PERMISSION_CHANGE",
+              entityType: "USER_PERMISSION",
+              entityId: target.id,
+              entityCode: target.username,
+              summary: `${disabled ? "Tắt" : "Bật lại"} quyền "${grant.permission.name}" của ${target.fullName}`,
+              changes: [
+                {
+                  field: grant.permission.code,
+                  label: grant.permission.name,
+                  before: wasEnabled ? "Được dùng" : "Bị tắt",
+                  after: disabled ? "Bị tắt" : "Được dùng",
+                },
+              ],
+            });
           return detail(tx, actor, target.id);
         }),
       );

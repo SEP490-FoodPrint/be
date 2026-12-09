@@ -173,7 +173,9 @@ function detailRow(
   const inspection = (id: string) => ({
     id,
     status: "COMPLETED" as const,
-    teamDescription: "Đoàn kiểm tra",
+    teamDescription: JSON.stringify([
+      { fullName: "Nguyễn Văn An", jobTitle: "Trưởng đoàn" },
+    ]),
     scheduledAt: NOW,
     resultSummary: "Phát hiện thịt quá hạn",
     overallConclusion: "SUPPLIER_AT_FAULT" as const,
@@ -392,26 +394,28 @@ void test("validation: multipart strings, optional files ≤ 5 on report/direct/
       files: [],
     },
   );
-  const result = {
-    resultSummary: "Phát hiện thịt quá hạn sử dụng",
-    overallConclusion: "SUPPLIER_AT_FAULT",
-  };
-  // findings dạng chuỗi JSON trong multipart.
+  const result = { resultSummary: "Phát hiện thịt quá hạn sử dụng" };
+  // NCC vi phạm dạng chuỗi JSON trong multipart; file kết quả bắt buộc.
   assert.deepEqual(
     validateRecordFoodSafetyInspectionResult({
       ...result,
-      findings: JSON.stringify([{ supplierId, finding: "AT_FAULT" }]),
+      atFaultSupplierIds: JSON.stringify([supplierId]),
       files: [pdf],
-    }).findings,
-    [{ supplierId, finding: "AT_FAULT" }],
+    }).atFaultSupplierIds,
+    [supplierId],
   );
   assert.throws(
     () =>
       validateRecordFoodSafetyInspectionResult({
         ...result,
-        findings: "[không phải JSON",
+        atFaultSupplierIds: "[không phải JSON",
+        files: [pdf],
       }),
-    invalid("findings"),
+    invalid("atFaultSupplierIds"),
+  );
+  assert.throws(
+    () => validateRecordFoodSafetyInspectionResult({ ...result, files: [] }),
+    invalid("files"),
   );
 });
 
@@ -584,6 +588,9 @@ void test("projections: reporter sees REPORT + inspection results only; full vie
     reporterView.inspections.map((item) => item.attachments.map((a) => a.id)),
     [["a3"], []],
   );
+  // Q23: người báo không thấy thông tin đoàn kiểm tra.
+  assert.ok(!("members" in reporterView.inspections[0]));
+  assert.ok(!("teamDescription" in reporterView.inspections[0]));
   assert.deepEqual(reporterView.attachments[0], {
     id: "a1",
     stage: "REPORT",
@@ -609,6 +616,14 @@ void test("projections: reporter sees REPORT + inspection results only; full vie
       full.inspections[0].attachments.map((a) => a.id),
       ["a3"],
     );
+    const fullInspection = full.inspections[0] as {
+      members?: unknown;
+      teamDescription?: unknown;
+    };
+    assert.deepEqual(fullInspection.members, [
+      { fullName: "Nguyễn Văn An", jobTitle: "Trưởng đoàn" },
+    ]);
+    assert.equal(fullInspection.teamDescription, null);
   }
 
   const unsigned = await incidentSetup(board, {
@@ -634,7 +649,9 @@ function inspectionSetup(
     id: inspectionId,
     incidentId,
     status: state,
-    teamDescription: "Đoàn kiểm tra",
+    teamDescription: JSON.stringify([
+      { fullName: "Nguyễn Văn An", jobTitle: "Trưởng đoàn" },
+    ]),
     scheduledAt: NOW,
     resultSummary: null,
     overallConclusion: null,
@@ -700,8 +717,7 @@ function inspectionSetup(
 void test("inspection result: INSPECTION_RESULT files bound to the inspection; rejected result removes uploads", async () => {
   const body = {
     resultSummary: "Phát hiện thịt quá hạn sử dụng",
-    overallConclusion: "SUPPLIER_AT_FAULT" as const,
-    findings: [{ supplierId, finding: "AT_FAULT" as const }],
+    atFaultSupplierIds: [supplierId],
   };
   const memory = memoryStorage();
   const f = inspectionSetup(memory.storage);
@@ -844,8 +860,7 @@ void test("routes: multipart report and inspection result reach the service with
   );
   const result = new FormData();
   result.set("resultSummary", "Phát hiện thịt quá hạn sử dụng");
-  result.set("overallConclusion", "SUPPLIER_AT_FAULT");
-  result.set("findings", JSON.stringify([{ supplierId, finding: "AT_FAULT" }]));
+  result.set("atFaultSupplierIds", JSON.stringify([supplierId]));
   result.append(
     "files",
     new Blob([PDF], { type: "application/pdf" }),
@@ -857,9 +872,9 @@ void test("routes: multipart report and inspection result reach the service with
   );
   assert.equal(recorded.status, 200);
   const input = received[2] as {
-    findings: unknown[];
+    atFaultSupplierIds: string[];
     files: EvidenceFile[];
   };
-  assert.equal(input.findings.length, 1);
+  assert.deepEqual(input.atFaultSupplierIds, [supplierId]);
   assert.equal(input.files[0].mimeType, "application/pdf");
 });

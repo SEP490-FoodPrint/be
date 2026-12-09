@@ -63,3 +63,11 @@ export type RecordCorrectionHistoryResponseDTO = {
     createdAt: string;
   }[];
 };
+
+/** Số yêu cầu theo trạng thái và loại, để làm bộ đếm và việc cần xử lý (không kèm nội dung). */
+export type RecordCorrectionSummaryResponseDTO = {
+  byStatus: Record<RecordCorrectionStatus, number>;
+  pendingByKind: Record<RecordCorrectionKind, number>;
+  /** Thời điểm gửi của yêu cầu chờ duyệt cũ nhất; null khi không có yêu cầu chờ. */
+  oldestPendingAt: string | null;
+};

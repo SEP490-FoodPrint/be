@@ -1703,6 +1703,7 @@ model School {
 
   blockchainProofs  BlockchainProof[]  @relation("blockchain_proofs_school_id__schools")
   recordCorrections RecordCorrection[]
+  auditLogs         AuditLog[]
 
   @@unique([code])
   @@index([locationId], map: "idx_schools_location_id")
@@ -2013,6 +2014,7 @@ model User {
   topUpConfirmedDeliveries             Delivery[]                     @relation("deliveries_top_up_confirmed_by_user_id__users")
   requestedRecordCorrections           RecordCorrection[]             @relation("record_corrections_requested_by")
   decidedRecordCorrections             RecordCorrection[]             @relation("record_corrections_decided_by")
+  auditLogs                            AuditLog[]                     @relation("audit_logs_actor")
 
   @@unique([username], map: "uq_users_non_staff_username", where: raw("((role_code)::text <> 'INGREDIENT_SUPPLIER_STAFF'::text)"))
   @@unique([supplierId, username], map: "uq_users_supplier_username", where: raw("supplier_id IS NOT NULL"))
@@ -3566,5 +3568,38 @@ model RecordCorrection {
   @@index([deliveryId], map: "idx_record_corrections_delivery")
   @@index([cookingBatchId], map: "idx_record_corrections_cooking_batch")
   @@map("record_corrections")
+  @@schema("foodprint")
+}
+
+/// Nhật ký thao tác của trường (specs/audit-log-management, BC-07). Chỉ thêm dòng: trigger
+/// `audit_logs_append_only` chặn UPDATE/DELETE. Mã hành động và loại đối tượng kiểm tra bằng CHECK
+/// định dạng trong migration; danh sách hợp lệ nằm ở `audit-log.catalog.ts`.
+model AuditLog {
+  id            String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  schoolId      String   @map("school_id") @db.Uuid
+  /// Null khi hệ thống tự làm (tác vụ nền).
+  actorUserId   String?  @map("actor_user_id") @db.Uuid
+  /// Vai trò lúc thao tác; vai trò của tài khoản về sau có thể đổi.
+  actorRole     String?  @map("actor_role") @db.VarChar(60)
+  action        String   @db.VarChar(40)
+  entityType    String   @map("entity_type") @db.VarChar(40)
+  entityId      String?  @map("entity_id") @db.Uuid
+  /// Mã hiển thị (FP-XX-NNNNN, số phiếu…) để tìm theo mã trên giấy tờ.
+  entityCode    String?  @map("entity_code") @db.VarChar(60)
+  summary       String   @db.VarChar(300)
+  /// Danh sách { field, label, before, after, masked }: chỉ các trường đã đổi, đã che dữ liệu nhạy cảm.
+  changes       Json     @default("[]") @db.JsonB
+  reason        String?  @db.VarChar(500)
+  /// Gom các dòng sinh ra từ cùng một thao tác.
+  correlationId String?  @map("correlation_id") @db.Uuid
+  occurredAt    DateTime @default(now()) @map("occurred_at") @db.Timestamptz(6)
+  school        School   @relation(fields: [schoolId], references: [id], onDelete: Restrict, onUpdate: NoAction, map: "fk_audit_logs_school")
+  actor         User?    @relation("audit_logs_actor", fields: [actorUserId], references: [id], onDelete: Restrict, onUpdate: NoAction, map: "fk_audit_logs_actor")
+
+  @@index([schoolId, occurredAt(sort: Desc), id(sort: Desc)], map: "idx_audit_logs_school_time")
+  @@index([schoolId, entityType, entityId], map: "idx_audit_logs_school_entity")
+  @@index([schoolId, actorUserId, occurredAt(sort: Desc)], map: "idx_audit_logs_school_actor")
+  @@index([schoolId, action, occurredAt(sort: Desc)], map: "idx_audit_logs_school_action")
+  @@map("audit_logs")
   @@schema("foodprint")
 }

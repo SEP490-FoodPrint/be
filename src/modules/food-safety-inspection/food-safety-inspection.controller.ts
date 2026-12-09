@@ -13,6 +13,7 @@ import {
   validateFoodSafetyInspectionParams,
   validatePlanFoodSafetyInspection,
   validateRecordFoodSafetyInspectionResult,
+  validateUpdateFoodSafetyInspectionTeam,
 } from "./food-safety-inspection.validation";
 
 /** PR-G: thêm file multipart (trường `files`) vào body trước khi validate. */
@@ -52,8 +53,23 @@ export function createFoodSafetyInspectionController(
           validatePlanFoodSafetyInspection(req.body),
           requirePrincipal(req),
         ),
-        "Đã lập đợt kiểm tra",
+        "Đã lập đoàn kiểm tra",
         201,
+      );
+    }),
+    updateTeam: asyncHandler(async (req, res) => {
+      const { id, inspectionId } = validateFoodSafetyInspectionParams(
+        req.params,
+      );
+      privateResult(
+        res,
+        await service.updateTeam(
+          id,
+          inspectionId,
+          validateUpdateFoodSafetyInspectionTeam(req.body),
+          requirePrincipal(req),
+        ),
+        "Đã cập nhật đoàn kiểm tra",
       );
     }),
     recordResult: asyncHandler(async (req, res) => {

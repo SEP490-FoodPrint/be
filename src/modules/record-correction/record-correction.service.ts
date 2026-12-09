@@ -5,6 +5,12 @@ import {
   withSchoolTransaction,
 } from "../../utils/authorization";
 import { HttpError } from "../../utils/http-error";
+import { summaryOf } from "./record-correction.summary";
+import {
+  auditLogWriter,
+  type AuditEntry,
+  type AuditLogWriter,
+} from "../audit-log/audit-log.service";
 import { convertQuantity } from "../../utils/quantity-conversion";
 import {
   blockchainProofService,
@@ -19,6 +25,7 @@ import type {
   RecordCorrectionHistoryResponseDTO,
   RecordCorrectionKind,
   RecordCorrectionResponseDTO,
+  RecordCorrectionSummaryResponseDTO,
   RecordCorrectionStatus,
 } from "./record-correction.response.dto";
 import {
@@ -74,6 +81,7 @@ export type RecordCorrectionServiceOptions = {
   repository?: RecordCorrectionRepository;
   proofs?: ProofService;
   now?: () => Date;
+  audit?: AuditLogWriter;
 };
 
 type Tx = Prisma.TransactionClient;
@@ -360,6 +368,36 @@ function toDTO(
   };
 }
 
+/** Dòng nhật ký (BC-07) cho một thao tác trên yêu cầu điều chỉnh. */
+function auditOf(
+  row: CorrectionRow,
+  action: AuditEntry["action"],
+  verb: string,
+  reason: string | null,
+): AuditEntry {
+  const kind = row.kind as RecordCorrectionKind;
+  const record = recordLabelOf(row);
+  const withUnit = (value: string | null, unit: string | null) =>
+    value === null ? null : unit ? `${value} ${unit}` : value;
+  return {
+    action,
+    entityType: "RECORD_CORRECTION",
+    entityId: row.id,
+    entityCode: row.delivery?.deliveryNo ?? row.cookingBatch?.batchCode ?? null,
+    summary: `${verb} điều chỉnh ${KIND_LABELS[kind].toLowerCase()}${record ? ` ${record}` : ""}`,
+    changes: storedChanges(row.changes).map((change) => ({
+      field: `${change.target.lotId}:${change.target.dishId ?? ""}:${change.field}`,
+      label: [change.label, change.dishName, change.fieldLabel]
+        .filter(Boolean)
+        .join(" · "),
+      before: withUnit(change.from, change.unit),
+      after: withUnit(change.to, change.unit),
+    })),
+    reason,
+    correlationId: row.id,
+  };
+}
+
 function schoolOf(principal: AuthPrincipal) {
   if (principal.orgType !== "SCHOOL" || !principal.schoolId)
     throw new HttpError(403, "Thao tác yêu cầu phạm vi trường đã xác thực");
@@ -372,6 +410,7 @@ export function createRecordCorrectionService(
   const repository = options.repository ?? createRecordCorrectionRepository();
   const proofs = options.proofs ?? blockchainProofService;
   const now = options.now ?? (() => new Date());
+  const audit = options.audit ?? auditLogWriter;
 
   /** Locks and reads the record a correction is about, in the school of the actor. */
   async function loadRecord(
@@ -585,6 +624,12 @@ export function createRecordCorrectionService(
             reason: input.reason,
             requestedByUserId: actor.id,
           });
+          await audit.record(
+            tx,
+            actor,
+            schoolId,
+            auditOf(row, "SUBMIT", "Gửi yêu cầu", row.reason),
+          );
           return toDTO(row, actor);
         },
       );
@@ -636,6 +681,12 @@ export function createRecordCorrectionService(
           );
           if (ref) await repository.setNewProof(tx, id, ref.id);
           const updated = await repository.find(tx, id, schoolId);
+          await audit.record(
+            tx,
+            actor,
+            schoolId,
+            auditOf(updated!, "APPROVE", "Duyệt", updated!.reason),
+          );
           return toDTO(updated!, actor);
         },
       );
@@ -669,7 +720,14 @@ export function createRecordCorrectionService(
             decidedAt: now(),
           });
           if (decided !== 1) throw new HttpError(409, "Yêu cầu đã được xử lý.");
-          return toDTO((await repository.find(tx, id, schoolId))!, actor);
+          const rejected = (await repository.find(tx, id, schoolId))!;
+          await audit.record(
+            tx,
+            actor,
+            schoolId,
+            auditOf(rejected, "REJECT", "Từ chối", note),
+          );
+          return toDTO(rejected, actor);
         },
       );
     },
@@ -695,7 +753,14 @@ export function createRecordCorrectionService(
             decidedAt: now(),
           });
           if (decided !== 1) throw new HttpError(409, "Yêu cầu đã được xử lý.");
-          return toDTO((await repository.find(tx, id, scope))!, actor);
+          const withdrawn = (await repository.find(tx, id, scope))!;
+          await audit.record(
+            tx,
+            actor,
+            scope,
+            auditOf(withdrawn, "WITHDRAW", "Rút yêu cầu", null),
+          );
+          return toDTO(withdrawn, actor);
         },
       );
     },
@@ -712,19 +777,42 @@ export function createRecordCorrectionService(
       const page = query.page ?? 1;
       const limit = query.limit ?? 20;
       const db = await repository.connect();
-      const rows = await repository.list(
-        db,
-        {
-          schoolId,
-          ...(query.status ? { status: query.status } : {}),
-          ...(approver ? {} : { requestedByUserId: principal.id }),
-        },
-        { skip: (page - 1) * limit, take: limit + 1 },
+      const where = repository.listWhere(
+        query,
+        schoolId,
+        approver ? null : principal.id,
       );
+      const [rows, total] = await Promise.all([
+        repository.list(db, where, { skip: (page - 1) * limit, take: limit }),
+        repository.count(db, where),
+      ]);
       return {
-        items: rows.slice(0, limit).map((row) => toDTO(row, principal)),
-        pagination: { page, limit, hasNext: rows.length > limit },
+        items: rows.map((row) => toDTO(row, principal)),
+        pagination: {
+          page,
+          limit,
+          total,
+          totalPages: Math.max(1, Math.ceil(total / limit)),
+          hasNext: page * limit < total,
+        },
       };
+    },
+
+    /** Bộ đếm theo trạng thái và loại; người gửi chỉ đếm yêu cầu của mình. */
+    async summary(
+      principal: AuthPrincipal,
+    ): Promise<RecordCorrectionSummaryResponseDTO> {
+      const schoolId = schoolOf(principal);
+      const approver = principal.permissions.includes(APPROVE_PERMISSION);
+      if (!approver)
+        assertPermission(principal, ...Object.values(REQUEST_PERMISSION));
+      const db = await repository.connect();
+      return summaryOf(
+        await repository.summarize(db, {
+          schoolId,
+          ...(approver ? {} : { requestedByUserId: principal.id }),
+        }),
+      );
     },
 
     async get(id: string, principal: AuthPrincipal) {
