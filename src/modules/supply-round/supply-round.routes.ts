@@ -25,11 +25,5 @@ export function createSupplyRoundRouter(
     requirePermission("cooking_plan.approve"),
     supplyRoundController.retry,
   );
-  router.post(
-    "/:id/dishes/:dishId/approve",
-    authHandler,
-    requirePermission("cooking_plan.approve"),
-    supplyRoundController.approve,
-  );
   return router;
 }

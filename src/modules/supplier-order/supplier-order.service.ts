@@ -57,7 +57,6 @@ import type {
   CreateSupplierOrderRequestDTO,
   DispatchSupplierOrderBodyDTO,
   SupplierOrderDetailParamsDTO,
-  SupplierTopUpDTO,
   SupplierOrderLabelsQueryDTO,
   SupplierOrderListQueryDTO,
   SupplierOrderOptionsQueryDTO,
@@ -216,16 +215,58 @@ function plannedTopUp(lot: TopUpLot) {
   );
 }
 
-function topUpFingerprint(
-  lots: { ingredientLotId: string; sampleTopUpQuantity: string }[],
-) {
-  const canonical = lots
-    .map(({ ingredientLotId, sampleTopUpQuantity }) => [
-      ingredientLotId,
-      canonicalDecimalString(sampleTopUpQuantity),
-    ])
-    .sort(([left], [right]) => left.localeCompare(right));
-  return createHash("sha256").update(JSON.stringify(canonical)).digest("hex");
+type DetailRow = SupplierOrderDetailRecord;
+
+/**
+ * TASK-30 phần B: thông báo bước 2 (M1–M5) và bảng nguyên liệu ở màn khai báo xe.
+ * Chuyến chưa sẵn sàng giao: dựa trên trạng thái lập mẻ theo nguyên liệu và lượng lấy thêm dự kiến;
+ * chuyến đã sẵn sàng: dựa trên phần lưu mẫu hệ thống đã cộng vào dòng giao.
+ */
+function applySampleNotice(detail: SupplierOrderDetailDTO, row: DetailRow) {
+  const name = (item: DetailRow["deliveryItems"][number]) =>
+    item.ingredientNameSnapshot ?? item.Ingredient.name;
+  detail.dispatchItems = row.deliveryItems.map((item) => {
+    const total = new Prisma.Decimal(item.actualQuantity ?? 0);
+    const extra = new Prisma.Decimal(item.sampleTopUpQuantity ?? 0);
+    return {
+      deliveryItemId: item.id,
+      ingredientName: name(item),
+      sourceFacilityName: item.sourceFacilityNameSnapshot,
+      unit: item.unit,
+      orderedQuantity: total.sub(extra).toString(),
+      sampleTopUpQuantity: extra.toString(),
+      totalQuantity: total.toString(),
+    };
+  });
+  if (row.status !== "PREPARING") {
+    detail.sampleNotice = null;
+    return;
+  }
+  if (row.preparationStage === "READY_TO_DISPATCH") {
+    const topUpLines = row.deliveryItems
+      .filter((item) => new Prisma.Decimal(item.sampleTopUpQuantity ?? 0).gt(0))
+      .map((item) => ({
+        ingredientName: name(item),
+        quantity: new Prisma.Decimal(item.sampleTopUpQuantity ?? 0).toString(),
+        unit: item.unit,
+      }));
+    detail.sampleNotice = { kind: topUpLines.length ? "M1" : "M4", topUpLines };
+    return;
+  }
+  const readiness = detail.topUpReadiness ?? [];
+  const kind = readiness.some((entry) => entry.failed)
+    ? "M5"
+    : readiness.some((entry) => entry.waitingSuppliers)
+      ? "M2"
+      : "M3";
+  detail.sampleNotice = {
+    kind,
+    topUpLines: (detail.topUpLots ?? []).map((lot) => ({
+      ingredientName: lot.ingredientName ?? "",
+      quantity: lot.sampleTopUpQuantity,
+      unit: lot.unit,
+    })),
+  };
 }
 
 function mapSchoolOption(
@@ -1341,85 +1382,8 @@ export function createSupplierOrderService(
             : [];
         });
       }
+      if (row.preparationStage) applySampleNotice(detail, row);
       return detail;
-    },
-
-    async confirmTopUp(
-      params: SupplierOrderDetailParamsDTO,
-      body: SupplierTopUpDTO,
-      principal: AuthPrincipal,
-    ) {
-      supplierOrderManagementScope(principal);
-      return transaction(async (tx) => {
-        const continuation = await assertDeliveryContinuation(tx, principal, {
-          deliveryId: params.id,
-          requiredPermission: "delivery.manage",
-          isReplay: () => false,
-        });
-        const scope = supplierOrderManagementScope(continuation.actor);
-        const delivery = await supplierTopUpRepository.findDelivery(
-          tx,
-          params.id,
-          scope,
-        );
-        if (!delivery) throw new HttpError(404, "Không tìm thấy chuyến giao");
-        const confirmed = delivery.topUpConfirmedAt !== null;
-        if (
-          !confirmed &&
-          (delivery.status !== "PREPARING" ||
-            delivery.preparationStage !== "TOP_UP_PENDING")
-        )
-          throw new HttpError(409, "Chuyến chưa chờ xác nhận lấy thêm");
-        const lots = await supplierTopUpRepository.lots(tx, params.id, scope);
-        const expected = lots
-          .map((lot) => ({
-            lot,
-            quantity: confirmed ? lot.sampleTopUpQuantity : plannedTopUp(lot),
-          }))
-          .filter(({ quantity }) => quantity.gt(0));
-        const expectedFingerprint = topUpFingerprint(
-          expected.map(({ lot, quantity }) => ({
-            ingredientLotId: lot.id,
-            sampleTopUpQuantity: quantity.toString(),
-          })),
-        );
-        if (topUpFingerprint(body.lots) !== expectedFingerprint)
-          throw new HttpError(
-            409,
-            "Phần lấy thêm không khớp với kế hoạch đã duyệt",
-          );
-        if (!confirmed) {
-          for (const { lot, quantity } of expected) {
-            const { id, supplyRequestItemId, unit } = lot.DeliveryItem;
-            if (
-              !supplyRequestItemId ||
-              lot.status !== "BLOCKED" ||
-              lot.unit !== unit
-            )
-              throw new HttpError(409, "Lô lấy thêm không hợp lệ");
-            await supplierTopUpRepository.confirmLot(
-              tx,
-              lot.id,
-              id,
-              supplyRequestItemId,
-              quantity,
-            );
-          }
-          await supplierTopUpRepository.confirm(
-            tx,
-            params.id,
-            continuation.actor.id,
-            now(),
-          );
-        }
-        const row = await repository.findManagementDeliveryById(
-          tx,
-          scope,
-          params.id,
-        );
-        if (!row) throw new HttpError(404, "Không tìm thấy chuyến giao");
-        return mapSupplierOrderDetail(row, continuation.actor);
-      });
     },
 
     async dispatch(

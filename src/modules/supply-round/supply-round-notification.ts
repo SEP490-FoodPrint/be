@@ -81,7 +81,7 @@ export type SupplierStageNotice = {
   kind: "TOP_UP" | "NO_TOP_UP";
 };
 
-/** Sự kiện chuyến cần báo NCC: sang bước 3, hoặc sang bước 4 mà không qua bước 3. */
+/** Sự kiện chuyến cần báo NCC khi sẵn sàng giao (TASK-30: hệ thống tự cộng phần lưu mẫu, không còn bước xác nhận). */
 export function supplierStageNotices(
   events: RoundEvents,
 ): SupplierStageNotice[] {
@@ -90,13 +90,11 @@ export function supplierStageNotices(
     latest.set(change.deliveryId, change);
   const notices: SupplierStageNotice[] = [];
   for (const change of latest.values()) {
-    if (change.to === "TOP_UP_PENDING")
-      notices.push({ deliveryId: change.deliveryId, kind: "TOP_UP" });
-    else if (
-      change.to === "READY_TO_DISPATCH" &&
-      change.from !== "TOP_UP_PENDING"
-    )
-      notices.push({ deliveryId: change.deliveryId, kind: "NO_TOP_UP" });
+    if (change.to !== "READY_TO_DISPATCH") continue;
+    notices.push({
+      deliveryId: change.deliveryId,
+      kind: change.topUp ? "TOP_UP" : "NO_TOP_UP",
+    });
   }
   return notices;
 }
@@ -309,7 +307,7 @@ export function createRoundNotifier(
       : "Không có thông tin";
     const subject =
       kind === "TOP_UP"
-        ? `[FoodPrint] Chuyến ${delivery.deliveryNo} cần xác nhận bổ sung lưu mẫu`
+        ? `[FoodPrint] Chuyến ${delivery.deliveryNo} sẵn sàng vận chuyển, nhà trường cần thêm nguyên liệu lưu mẫu`
         : `[FoodPrint] Chuyến ${delivery.deliveryNo} sẵn sàng vận chuyển, không cần bổ sung lưu mẫu`;
     const url = delivery.supplyRequestId
       ? appLink(`/supplier/supply-orders/${delivery.supplyRequestId}`)
@@ -321,12 +319,12 @@ export function createRoundNotifier(
         title: subject,
         preheader:
           kind === "TOP_UP"
-            ? `Kho trường đã duyệt, chuyến ${delivery.deliveryNo} cần bổ sung nguyên liệu lưu mẫu.`
+            ? `Nhà trường cần thêm nguyên liệu để bổ sung lưu mẫu cho chuyến ${delivery.deliveryNo}.`
             : `Chuyến ${delivery.deliveryNo} không cần bổ sung lưu mẫu.`,
         greeting: `Kính gửi ${fullName},`,
         intro: [
           kind === "TOP_UP"
-            ? `Kho trường đã duyệt kế hoạch mẻ Đợt ${batchNo}. Vui lòng chuẩn bị thêm phần nguyên liệu lưu mẫu dưới đây và bấm "Xác nhận lấy thêm" trước khi vận chuyển.`
+            ? `Kế hoạch mẻ Đợt ${batchNo} đã chốt. Nhà trường cần thêm nguyên liệu để bổ sung lưu mẫu: hệ thống đã cộng phần dưới đây vào số lượng giao. Vui lòng chuẩn bị đủ, nhập giờ dự kiến đến trường và biển số xe để bắt đầu giao.`
             : `Kế hoạch mẻ Đợt ${batchNo} đã chốt và chuyến này không cần bổ sung lưu mẫu. Vui lòng nhập giờ dự kiến đến trường và biển số xe để bắt đầu giao.`,
         ],
         fields: [

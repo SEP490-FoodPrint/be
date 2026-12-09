@@ -1,3 +1,4 @@
+import { applySampleTopUp } from "../src/modules/supplier-order/auto-top-up";
 import express from "express";
 import assert from "node:assert/strict";
 import { test } from "node:test";
@@ -31,7 +32,6 @@ import {
   validateSupplierOrderListQuery,
   validateSupplierOrderOptionsQuery,
   validateSupplierSchoolOptionsQuery,
-  validateSupplierTopUp,
 } from "../src/modules/supplier-order/supplier-order.validation";
 import { HttpError } from "../src/utils/http-error";
 import { RequestValidationError } from "../src/utils/request-validation";
@@ -84,209 +84,80 @@ void test("dispatch compare-and-set permits legacy or ready-to-dispatch deliveri
   );
 });
 
-void test("round delivery top-up checks exact lots and only increments once on replay", async () => {
-  const actor = makeSupplierActor();
-  const ingredientLotId = uid(8101);
-  let confirmedAt: Date | null = null;
-  let added = new Prisma.Decimal(0);
+void test("TASK-30: hệ thống tự cộng phần lưu mẫu một lần rồi cho chuyến sẵn sàng giao", async () => {
   const increments: string[] = [];
-  const tx = {
-    delivery: {
-      findFirst: () =>
-        Promise.resolve({
-          status: "PREPARING",
-          preparationStage: confirmedAt
-            ? "READY_TO_DISPATCH"
-            : "TOP_UP_PENDING",
-          topUpConfirmedAt: confirmedAt,
-        }),
-      update: () => {
-        confirmedAt = new Date();
-        return Promise.resolve({});
+  let stageData: Record<string, unknown> | undefined;
+  const makeDb = (topUpConfirmedAt: Date | null) =>
+    ({
+      delivery: {
+        findUnique: () =>
+          Promise.resolve({
+            supplierId,
+            status: "PREPARING",
+            preparationStage: "TOP_UP_PENDING",
+            topUpConfirmedAt,
+          }),
+        updateMany: ({ data }: { data: Record<string, unknown> }) => {
+          stageData = data;
+          return Promise.resolve({ count: 1 });
+        },
       },
-    },
-    ingredientLot: {
-      findMany: () =>
-        Promise.resolve([
-          {
-            id: ingredientLotId,
-            lotCode: "FP-LO-8101",
-            unit: "kg",
-            status: "BLOCKED",
-            sampleTopUpQuantity: added,
-            DeliveryItem: {
-              id: uid(8102),
-              supplyRequestItemId: requestItemId,
+      ingredientLot: {
+        findMany: () =>
+          Promise.resolve([
+            {
+              id: "lot-1",
               unit: "kg",
+              status: "BLOCKED",
+              DeliveryItem: {
+                id: "item-1",
+                supplyRequestItemId: "ri-1",
+                unit: "kg",
+              },
+              cookingBatchLots: [
+                { unit: "g", sampleQuantity: new Prisma.Decimal(300) },
+                { unit: "kg", sampleQuantity: new Prisma.Decimal("0.2") },
+              ],
             },
-            cookingBatchLots: [
-              { unit: "g", sampleQuantity: new Prisma.Decimal(125) },
-            ],
-          },
-        ]),
-      update: (args: {
-        data: { receivedQuantity: { increment: Prisma.Decimal } };
-      }) => {
-        added = added.add(args.data.receivedQuantity.increment);
-        increments.push("lot");
-        return Promise.resolve({});
+            {
+              id: "lot-2",
+              unit: "kg",
+              status: "BLOCKED",
+              DeliveryItem: {
+                id: "item-2",
+                supplyRequestItemId: "ri-2",
+                unit: "kg",
+              },
+              cookingBatchLots: [],
+            },
+          ]),
+        update: ({
+          where,
+          data,
+        }: {
+          where: { id: string };
+          data: { sampleTopUpQuantity: { increment: Prisma.Decimal } };
+        }) => {
+          increments.push(
+            `${where.id}:${data.sampleTopUpQuantity.increment.toString()}`,
+          );
+          return Promise.resolve({});
+        },
       },
-    },
-    deliveryItem: {
-      update: () => {
-        increments.push("delivery-item");
-        return Promise.resolve({});
-      },
-    },
-    supplyRequestItem: {
-      update: () => {
-        increments.push("request-item");
-        return Promise.resolve({});
-      },
-    },
-  } as unknown as Prisma.TransactionClient;
-  const service = createSupplierOrderService(
-    {
-      ...supplierOrderRepository,
-      findManagementDeliveryById: () =>
-        Promise.resolve({
-          id: deliveryId,
-          deliveryNo: "FP-DE-8101",
-          creationMode: "REQUEST",
-          traceabilityVersion: 1,
-          workflowVersion: 2,
-          schoolId,
-          supplierId,
-          supplyRequestId,
-          status: "PREPARING",
-          preparationStage: "READY_TO_DISPATCH",
-          expectedArrivalAt: null,
-          arrivedAt: null,
-          receivedAt: null,
-          vehiclePlate: null,
-          driverName: null,
-          driverPhone: null,
-          note: null,
-          createdByUserId: actor.id,
-          createdAt: new Date(),
-          updatedAt: new Date(),
-          creationFingerprint: null,
-          School: { name: "Trường" },
-          SupplyRequest: null,
-          deliveryItems: [],
-        }),
-    },
-    {
-      transaction: (operation) => operation(tx),
-      guard: {
-        assertAccess: () => Promise.reject(new Error("Unexpected guard")),
-        assertDeliveryContinuation: () =>
-          Promise.resolve({ actor, replayed: false, delivery: {} as never }),
-      },
-    },
-  );
-  const post = (quantity: string) =>
-    service.confirmTopUp(
-      { id: deliveryId },
-      validateSupplierTopUp({
-        lots: [{ ingredientLotId, sampleTopUpQuantity: quantity }],
-      }),
-      actor,
-    );
-  const conflict = (error: unknown) =>
-    error instanceof HttpError && error.statusCode === 409;
-  await assert.rejects(post("0.120"), conflict);
+      deliveryItem: { update: () => Promise.resolve({}) },
+      supplyRequestItem: { update: () => Promise.resolve({}) },
+    }) as unknown as Prisma.TransactionClient;
+  const at = new Date("2026-12-10T01:00:00Z");
+  assert.equal(await applySampleTopUp(makeDb(null), deliveryId, at), true);
+  assert.deepEqual(increments, ["lot-1:0.5"]);
+  assert.deepEqual(stageData, {
+    preparationStage: "READY_TO_DISPATCH",
+    topUpConfirmedAt: at,
+  });
+  increments.length = 0;
+  assert.equal(await applySampleTopUp(makeDb(at), deliveryId, at), true);
   assert.deepEqual(increments, []);
-  await post("0.125");
-  await post("0.125");
-  await assert.rejects(post("0.126"), conflict);
-  assert.equal(added.toString(), "0.125");
-  assert.deepEqual(increments, ["lot", "delivery-item", "request-item"]);
-});
-
-void test("round delivery top-up confirms an empty plan when no lot needs extra sample", async () => {
-  const actor = makeSupplierActor();
-  let confirmed = false;
-  const tx = {
-    delivery: {
-      findFirst: () =>
-        Promise.resolve({
-          status: "PREPARING",
-          preparationStage: "TOP_UP_PENDING",
-          topUpConfirmedAt: null,
-        }),
-      update: (args: { data: { preparationStage: string } }) => {
-        assert.equal(args.data.preparationStage, "READY_TO_DISPATCH");
-        confirmed = true;
-        return Promise.resolve({});
-      },
-    },
-    ingredientLot: {
-      findMany: () =>
-        Promise.resolve([
-          {
-            id: uid(8201),
-            lotCode: "FP-LO-8201",
-            unit: "kg",
-            status: "BLOCKED",
-            sampleTopUpQuantity: new Prisma.Decimal(0),
-            DeliveryItem: {
-              id: uid(8202),
-              supplyRequestItemId: requestItemId,
-              unit: "kg",
-            },
-            cookingBatchLots: [],
-          },
-        ]),
-      update: () => Promise.reject(new Error("Unexpected lot update")),
-    },
-  } as unknown as Prisma.TransactionClient;
-  const service = createSupplierOrderService(
-    {
-      ...supplierOrderRepository,
-      findManagementDeliveryById: () =>
-        Promise.resolve({
-          id: deliveryId,
-          deliveryNo: "FP-DE-8201",
-          creationMode: "REQUEST",
-          traceabilityVersion: 1,
-          workflowVersion: 2,
-          schoolId,
-          supplierId,
-          supplyRequestId,
-          status: "PREPARING",
-          preparationStage: "READY_TO_DISPATCH",
-          expectedArrivalAt: null,
-          arrivedAt: null,
-          receivedAt: null,
-          vehiclePlate: null,
-          driverName: null,
-          driverPhone: null,
-          note: null,
-          createdByUserId: actor.id,
-          createdAt: new Date(),
-          updatedAt: new Date(),
-          creationFingerprint: null,
-          School: { name: "Trường" },
-          SupplyRequest: null,
-          deliveryItems: [],
-        }),
-    },
-    {
-      transaction: (operation) => operation(tx),
-      guard: {
-        assertAccess: () => Promise.reject(new Error("Unexpected guard")),
-        assertDeliveryContinuation: () =>
-          Promise.resolve({ actor, replayed: false, delivery: {} as never }),
-      },
-    },
-  );
-  await service.confirmTopUp(
-    { id: deliveryId },
-    validateSupplierTopUp({ lots: [] }),
-    actor,
-  );
-  assert.equal(confirmed, true);
+  assert.deepEqual(stageData, { preparationStage: "READY_TO_DISPATCH" });
 });
 
 function makeSupplierActor(

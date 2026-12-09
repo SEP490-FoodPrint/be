@@ -7,6 +7,8 @@ export interface RoundEvents {
     deliveryId: string;
     from: string | null;
     to: "PENDING_WAREHOUSE" | "TOP_UP_PENDING" | "READY_TO_DISPATCH";
+    /** TASK-30: chuyến sẵn sàng giao có phần lấy thêm cho lưu mẫu do hệ thống tự cộng. */
+    topUp?: boolean;
   }[];
 }
 

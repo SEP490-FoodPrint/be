@@ -18,6 +18,7 @@ import { startSupplyWeekDispatchRuntime } from "./modules/supply-week/supply-wee
 import { startBatch1AttendanceRuntime } from "./modules/meal-attendance/batch1-attendance.runtime";
 import { startAutoSendRuntime } from "./modules/supply-order/auto-send.runtime";
 import { startContractTerminationRuntime } from "./modules/contract-termination/contract-termination.runtime";
+import { startWasteRateApplyRuntime } from "./modules/waste-rate-request/waste-rate-request.runtime";
 
 const PORT = Number(process.env.PORT || 5000);
 let emailRuntime: Awaited<ReturnType<typeof startEmailRuntime>> | undefined;
@@ -30,6 +31,8 @@ let lotExpiryAlertRuntime:
 let autoSendRuntime: ReturnType<typeof startAutoSendRuntime> | undefined;
 let contractTerminationRuntime:
   ReturnType<typeof startContractTerminationRuntime> | undefined;
+let wasteRateApplyRuntime:
+  ReturnType<typeof startWasteRateApplyRuntime> | undefined;
 let batch1AttendanceRuntime:
   ReturnType<typeof startBatch1AttendanceRuntime> | undefined;
 let supplyWeekDispatchRuntime:
@@ -53,6 +56,7 @@ const closeConnections = (): Promise<void> => {
       supplyWeekDispatchRuntime?.stop(),
       batch1AttendanceRuntime?.stop(),
       contractTerminationRuntime?.stop(),
+      wasteRateApplyRuntime?.stop(),
       autoSendRuntime?.stop(),
     ]);
     const results = await Promise.allSettled([
@@ -92,6 +96,8 @@ const startServer = async () => {
   autoSendRuntime = startAutoSendRuntime();
   // Hết ngày hiệu lực: đóng hợp đồng, áp dụng bảng ghép nguyên liệu (specs/supplier-contract-termination)
   contractTerminationRuntime = startContractTerminationRuntime();
+  // Áp dụng tỷ lệ hao hụt BGH đã duyệt khi nguyên liệu mở khoá (TASK-30)
+  wasteRateApplyRuntime = startWasteRateApplyRuntime();
   // Gửi bằng chứng lên blockchain qua một hàng đợi duy nhất (specs/blockchain-anchor-worker)
   anchorRuntime = await startBlockchainAnchorRuntime();
   // Nhắc Ban Giám hiệu duyệt thực đơn tuần tới (T6-CN) và thực đơn chờ duyệt lâu (hằng ngày sau 8h sáng)
