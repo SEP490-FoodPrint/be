@@ -9,7 +9,13 @@ export type FoodSafetyIncidentStatusDTO =
 export type FoodSafetyIncidentSourceDTO =
   "PARENT_REPORT" | "TEACHER_REPORT" | "SCHOOL_DIRECT" | "LEGACY_IMPORT";
 export type FoodSafetyIncidentActionDTO =
-  "FORWARD" | "CANCEL" | "ADD_ALLOCATIONS" | "PLAN_INSPECTION" | "CLOSE";
+  | "FORWARD"
+  | "CANCEL"
+  | "ADD_ALLOCATIONS"
+  | "PLAN_INSPECTION"
+  | "RECORD_INSPECTION_RESULT"
+  | "UPDATE_INSPECTION_TEAM"
+  | "CLOSE";
 
 /** v6 (PR-G): file đính kèm hồ sơ; `url` là URL ký 10 phút (`null` khi chưa ký được). */
 export interface FoodSafetyIncidentAttachmentDTO {
@@ -22,7 +28,7 @@ export interface FoodSafetyIncidentAttachmentDTO {
   url: string | null;
 }
 
-/** PR6a: đợt kiểm tra theo projection người báo (Q23) — không có teamDescription, người ghi chỉ tên/vai trò. */
+/** PR6a: đợt kiểm tra theo projection người báo (Q23) — không có teamDescription/members, người ghi chỉ tên/vai trò. */
 export interface FoodSafetyIncidentInspectionReporterDTO {
   id: string;
   status: "PLANNED" | "COMPLETED";
@@ -50,7 +56,10 @@ export interface FoodSafetyIncidentInspectionFullDTO extends Omit<
   FoodSafetyIncidentInspectionReporterDTO,
   "recordedBy"
 > {
-  teamDescription: string;
+  /** Chỉ đợt cũ có mô tả tự do; đoàn mới trả `null` và dùng `members`. */
+  teamDescription: string | null;
+  /** Thành viên đoàn theo thứ tự nhập (specs/simplified-inspection-result); đợt cũ trả `[]`. */
+  members: { fullName: string; jobTitle: string }[];
   createdAt: string;
   createdBy: { id: string; fullName: string };
   recordedBy: { id: string; fullName: string; roleCode: string } | null;

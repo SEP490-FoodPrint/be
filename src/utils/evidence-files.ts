@@ -57,8 +57,7 @@ export interface EvidenceStorage {
   url(publicId: string): string;
 }
 
-/** Mảng file trong Request DTO; nội dung (magic bytes) kiểm tra ở `detectEvidenceMime`. */
-export const evidenceFilesSchema = z
+const evidenceFileListSchema = z
   .array(
     z.strictObject({
       buffer: z.instanceof(Buffer, { error: "Tệp không hợp lệ" }),
@@ -70,8 +69,15 @@ export const evidenceFilesSchema = z
   )
   .max(MAX_EVIDENCE_FILES, {
     error: `Chỉ được đính kèm tối đa ${MAX_EVIDENCE_FILES} tệp`,
-  })
-  .optional();
+  });
+
+/** Mảng file trong Request DTO; nội dung (magic bytes) kiểm tra ở `detectEvidenceMime`. */
+export const evidenceFilesSchema = evidenceFileListSchema.optional();
+
+/** Bắt buộc 1–5 file (specs/simplified-inspection-result: file kết quả kiểm tra ATTP). */
+export function requiredEvidenceFilesSchema(message: string) {
+  return evidenceFileListSchema.min(1, { error: message });
+}
 
 const upload = multer({
   storage: multer.memoryStorage(),

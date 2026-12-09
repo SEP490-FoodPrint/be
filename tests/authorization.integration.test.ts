@@ -51,6 +51,7 @@ import { createApiRateLimiter } from "../src/middlewares/rate-limit.middleware";
 import { bootstrapAuthorization } from "../src/utils/authorization-bootstrap";
 import { loadPrincipal } from "../src/utils/authorization";
 import { getPrisma } from "../src/utils/database";
+import { cloudinaryEvidenceStorage } from "../src/utils/evidence-files";
 import {
   closeEmailQueue,
   closeEmailWorker,
@@ -12095,7 +12096,7 @@ void test("authorization with real PostgreSQL, scoped HTTP APIs and concurrent a
 
   await context.test(
     "food-safety incidents (PR5): parent/teacher report, BGH attaches meals, forwards once or cancels, ATTP acknowledges, BGH files directly",
-    async () => {
+    async (incidentTest) => {
       const route = "/api/food-safety-incidents";
       const login = async (account: { id: string }) => {
         const session = await authSessions.issue(account.id);
@@ -12564,6 +12565,42 @@ void test("authorization with real PostgreSQL, scoped HTTP APIs and concurrent a
       assert.ok(!inbox.includes(teacherIncident));
 
       // PR6a: ATTP lập đợt kiểm tra, ghi kết quả theo NCC, đóng hồ sơ; người báo xem kết luận.
+      // specs/simplified-inspection-result: kết quả = tóm tắt + file bắt buộc + NCC vi phạm (multipart);
+      // kho file giả lập để không gọi Cloudinary.
+      for (const method of ["upload", "remove"] as const)
+        incidentTest.mock.method(cloudinaryEvidenceStorage, method, () =>
+          Promise.resolve(),
+        );
+      incidentTest.mock.method(
+        cloudinaryEvidenceStorage,
+        "url",
+        (publicId: string) => `signed:${publicId}`,
+      );
+      const submitResult = (
+        incidentId: string,
+        inspectionId: string,
+        atFaultSupplierIds: string[],
+        resultSummary = "Phát hiện thịt quá hạn sử dụng tại bếp",
+        withFile = true,
+      ) => {
+        const form = new FormData();
+        form.set("resultSummary", resultSummary);
+        form.set("atFaultSupplierIds", JSON.stringify(atFaultSupplierIds));
+        if (withFile)
+          form.append(
+            "files",
+            new Blob(["%PDF-1.7\nbien ban kiem tra"], {
+              type: "application/pdf",
+            }),
+            "bien-ban.pdf",
+          );
+        const requestHeaders = new Headers(headers(receiver));
+        requestHeaders.delete("Content-Type");
+        return http.request(
+          `${route}/${incidentId}/inspections/${inspectionId}/result`,
+          { method: "POST", headers: requestHeaders, body: form },
+        );
+      };
       await db.schoolSupplierRelationship.create({
         data: {
           schoolId: school.id,
@@ -12609,8 +12646,10 @@ void test("authorization with real PostgreSQL, scoped HTTP APIs and concurrent a
       );
       const planInspection = (id: string, actor = receiver) =>
         request(`${route}/${id}/inspections`, actor, "POST", {
-          teamDescription: "Đoàn kiểm tra liên ngành phường IC",
-          scheduledAt: "2026-11-23T08:00:00+07:00",
+          members: [
+            { fullName: "Nguyễn Văn An", jobTitle: "Trưởng đoàn" },
+            { fullName: "Trần Thị Bình", jobTitle: "Cán bộ Trạm Y tế" },
+          ],
         });
       assert.equal((await planInspection(parentIncident, board)).status, 403);
       assert.equal(
@@ -12622,65 +12661,100 @@ void test("authorization with real PostgreSQL, scoped HTTP APIs and concurrent a
         409,
         "phải tiếp nhận trước",
       );
+      // Body cũ (mô tả tự do + thời điểm kiểm tra) bị từ chối, không ghi đoàn.
+      assert.equal(
+        (
+          await request(
+            `${route}/${parentIncident}/inspections`,
+            receiver,
+            "POST",
+            {
+              teamDescription: "Đoàn kiểm tra liên ngành phường IC",
+              scheduledAt: "2026-11-23T08:00:00+07:00",
+            },
+          )
+        ).status,
+        400,
+      );
       const first = await planInspection(parentIncident);
       assert.equal(first.status, 201);
       assert.equal(data(first).incidentStatus, "UNDER_INSPECTION");
-      const second = await planInspection(parentIncident);
-      assert.equal(second.status, 201);
-      const inspectionIds = [first, second].map((response) =>
-        String(record(data(response).inspection).id),
+      assert.deepEqual(record(data(first).inspection).members, [
+        { fullName: "Nguyễn Văn An", jobTitle: "Trưởng đoàn" },
+        { fullName: "Trần Thị Bình", jobTitle: "Cán bộ Trạm Y tế" },
+      ]);
+      assert.equal(record(data(first).inspection).teamDescription, null);
+      // Mỗi hồ sơ một đoàn: đã lập đoàn thì không lập thêm; đang kiểm tra thì ghi kết quả hoặc sửa đoàn.
+      assert.equal(
+        (await planInspection(parentIncident)).status,
+        409,
+        "đã có đoàn kiểm tra",
       );
+      const inspectionId = String(record(data(first).inspection).id);
+      assert.deepEqual(
+        data(await request(`${route}/${parentIncident}`, receiver))
+          .allowedActions,
+        ["RECORD_INSPECTION_RESULT", "UPDATE_INSPECTION_TEAM"],
+      );
+      const updateTeam = (actor = receiver) =>
+        request(
+          `${route}/${parentIncident}/inspections/${inspectionId}`,
+          actor,
+          "PATCH",
+          { members: [{ fullName: "Lê Văn Cường", jobTitle: "Trưởng đoàn" }] },
+        );
+      assert.equal((await updateTeam(board)).status, 403);
+      assert.equal((await updateTeam(foreignOfficer)).status, 404);
+      const updated = await updateTeam();
+      assert.equal(updated.status, 200);
+      assert.deepEqual(record(data(updated).inspection).members, [
+        { fullName: "Lê Văn Cường", jobTitle: "Trưởng đoàn" },
+      ]);
       const closeIncident = () =>
         request(`${route}/${parentIncident}/close`, receiver, "POST", {
           note: "Đã hoàn tất xử lý",
         });
       assert.equal((await closeIncident()).status, 409);
-      const recordResult = (
-        inspectionId: string,
-        supplierId: string,
-        overallConclusion = "SUPPLIER_AT_FAULT",
-      ) =>
-        request(
-          `${route}/${parentIncident}/inspections/${inspectionId}/result`,
-          receiver,
-          "POST",
-          {
-            resultSummary: "Phát hiện thịt quá hạn sử dụng tại bếp",
-            overallConclusion,
-            findings: [
-              {
-                supplierId,
-                finding:
-                  overallConclusion === "SUPPLIER_AT_FAULT"
-                    ? "AT_FAULT"
-                    : "CLEARED",
-                evidenceNote: "Biên bản lấy mẫu số 12",
-              },
-            ],
-          },
-        );
+      const recordResult = (supplierId: string) =>
+        submitResult(parentIncident, inspectionId, [supplierId]);
       assert.equal(
-        (await recordResult(inspectionIds[0], supplierB.id)).status,
+        (
+          await submitResult(
+            parentIncident,
+            inspectionId,
+            [supplierA.id],
+            undefined,
+            false,
+          )
+        ).status,
+        400,
+        "thiếu file kết quả",
+      );
+      assert.equal(
+        (await recordResult(supplierB.id)).status,
         400,
         "NCC đã gỡ liên kết không được kết luận",
       );
-      const recorded = await recordResult(inspectionIds[0], supplierA.id);
-      assert.equal(recorded.status, 200);
-      assert.equal(data(recorded).incidentStatus, "UNDER_INSPECTION");
-      assert.equal(
-        (await recordResult(inspectionIds[0], supplierA.id)).status,
-        409,
-      );
       const raced = await Promise.all([
-        recordResult(inspectionIds[1], supplierA.id, "INCONCLUSIVE"),
-        recordResult(inspectionIds[1], supplierA.id, "INCONCLUSIVE"),
+        recordResult(supplierA.id),
+        recordResult(supplierA.id),
       ]);
       assert.deepEqual(raced.map((r) => r.status).sort(), [200, 409]);
+      const recorded = raced.find((r) => r.status === 200);
+      assert.equal(
+        recorded && data(recorded).incidentStatus,
+        "INSPECTION_COMPLETED",
+      );
       assert.equal(
         await db.foodSafetyInspectionSupplierFinding.count({
-          where: { inspectionId: inspectionIds[1] },
+          where: { inspectionId },
         }),
         1,
+      );
+      assert.equal(
+        (await updateTeam()).status,
+        409,
+        "đã kiểm tra thì không sửa đoàn",
       );
       assert.equal(
         (await planInspection(parentIncident)).status,
@@ -12695,9 +12769,14 @@ void test("authorization with real PostgreSQL, scoped HTTP APIs and concurrent a
         string,
         unknown
       >[];
-      assert.equal(shown.length, 2);
+      assert.equal(shown.length, 1);
       assert.equal("teamDescription" in shown[0], false);
-      assert.equal(shown[0].overallConclusion, "SUPPLIER_AT_FAULT");
+      assert.equal("members" in shown[0], false);
+      assert.equal(shown[0].overallConclusion, null);
+      assert.equal(
+        (shown[0].attachments as Record<string, unknown>[])[0].fileName,
+        "bien-ban.pdf",
+      );
       assert.deepEqual(
         (shown[0].findings as Record<string, unknown>[]).map((item) => [
           record(item.supplier).id,
@@ -12794,15 +12873,11 @@ void test("authorization with real PostgreSQL, scoped HTTP APIs and concurrent a
         const planned = await planInspection(incidentId);
         assert.equal(planned.status, 201);
         const inspectionId = String(record(data(planned).inspection).id);
-        const result = await request(
-          `${route}/${incidentId}/inspections/${inspectionId}/result`,
-          receiver,
-          "POST",
-          {
-            resultSummary: "Phát hiện nguyên liệu quá hạn của NCC C",
-            overallConclusion: "SUPPLIER_AT_FAULT",
-            findings: [{ supplierId: supplierC.id, finding: "AT_FAULT" }],
-          },
+        const result = await submitResult(
+          incidentId,
+          inspectionId,
+          [supplierC.id],
+          "Phát hiện nguyên liệu quá hạn của NCC C",
         );
         assert.equal(result.status, 200);
         assert.equal(data(result).incidentStatus, "INSPECTION_COMPLETED");

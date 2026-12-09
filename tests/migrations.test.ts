@@ -2983,6 +2983,10 @@ void test("versioned migrations on a fresh disposable local PostgreSQL database"
           { ...result, result_summary: " " },
           "food_safety_inspections_result",
         );
+        await rejects(
+          { ...result, overall_conclusion: null },
+          "food_safety_inspections_result",
+        );
         const planned = (await insert({})).rows[0].id;
         const completed = (await insert(result)).rows[0].id;
         assert.ok(planned);
@@ -2998,6 +3002,35 @@ void test("versioned migrations on a fresh disposable local PostgreSQL database"
             "23505",
             "food_safety_inspection_supplier_findings_pkey",
           ),
+        );
+
+        // specs/simplified-inspection-result: CHECK mới áp được trên dữ liệu đã có; kết quả
+        // mới (tóm tắt + file) không có kết luận chung, PLANNED vẫn không có cột kết quả nào.
+        await client.query(
+          await readFile(
+            path.join(
+              root,
+              "prisma/migrations",
+              "20270104000100_simplified_inspection_result",
+              "migration.sql",
+            ),
+            "utf8",
+          ),
+        );
+        assert.ok(
+          (await insert({ ...result, overall_conclusion: null })).rows[0].id,
+        );
+        await rejects(
+          { overall_conclusion: "INCONCLUSIVE" },
+          "food_safety_inspections_result",
+        );
+        await rejects(
+          { ...result, overall_conclusion: null, result_summary: " " },
+          "food_safety_inspections_result",
+        );
+        await rejects(
+          { ...result, overall_conclusion: null, completed_at: null },
+          "food_safety_inspections_result",
         );
       } finally {
         await client.end();

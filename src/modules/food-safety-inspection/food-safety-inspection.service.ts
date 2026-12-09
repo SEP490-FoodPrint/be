@@ -15,6 +15,10 @@ import {
   type EvidenceStorage,
 } from "../../utils/evidence-files";
 import { HttpError } from "../../utils/http-error";
+import {
+  parseInspectionTeam,
+  serializeInspectionTeam,
+} from "../../utils/inspection-team";
 import { RequestValidationError } from "../../utils/request-validation";
 import {
   createFoodSafetyInspectionRepository,
@@ -26,6 +30,7 @@ import type {
   CloseFoodSafetyIncidentRequestDTO,
   PlanFoodSafetyInspectionRequestDTO,
   RecordFoodSafetyInspectionResultRequestDTO,
+  UpdateFoodSafetyInspectionTeamRequestDTO,
 } from "./food-safety-inspection.request.dto";
 import type {
   FoodSafetyIncidentCloseResponseDTO,
@@ -79,7 +84,7 @@ function mapInspection(
     id: row.id,
     incidentId: row.incidentId,
     status: row.status,
-    teamDescription: row.teamDescription,
+    ...parseInspectionTeam(row.teamDescription),
     scheduledAt: row.scheduledAt.toISOString(),
     resultSummary: row.resultSummary,
     overallConclusion: row.overallConclusion,
@@ -182,7 +187,10 @@ export function createFoodSafetyInspectionService(
       return supplierOptions(db, target);
     },
 
-    /** US1: lập đợt; AUTHORITY_ACKNOWLEDGED → UNDER_INSPECTION. */
+    /**
+     * US1: lập đoàn kiểm tra; AUTHORITY_ACKNOWLEDGED → UNDER_INSPECTION. Mỗi hồ sơ một đoàn
+     * (specs/simplified-inspection-result): hồ sơ đã có đoàn (UNDER_INSPECTION) → 409, sửa đoàn qua `updateTeam`.
+     */
     async plan(
       id: string,
       body: PlanFoodSafetyInspectionRequestDTO,
@@ -192,37 +200,35 @@ export function createFoodSafetyInspectionService(
         if (target.status === "SUBMITTED_TO_AUTHORITY")
           throw new HttpError(
             409,
-            "Cần tiếp nhận hồ sơ trước khi lập đợt kiểm tra",
+            "Cần tiếp nhận hồ sơ trước khi lập đoàn kiểm tra",
           );
-        if (
-          target.status !== "AUTHORITY_ACKNOWLEDGED" &&
-          target.status !== "UNDER_INSPECTION"
-        )
-          throw new HttpError(409, "Hồ sơ không còn nhận đợt kiểm tra mới");
+        if (target.status === "UNDER_INSPECTION")
+          throw new HttpError(409, "Hồ sơ đã có đoàn kiểm tra");
+        if (target.status !== "AUTHORITY_ACKNOWLEDGED")
+          throw new HttpError(409, "Hồ sơ không còn nhận đoàn kiểm tra mới");
         const inspection = await repository.createInspection(tx, {
           incidentId: id,
-          teamDescription: body.teamDescription,
-          scheduledAt: body.scheduledAt,
+          // Đoàn mới: thành viên lưu dạng JSON trong team_description; thời điểm = lúc lập đoàn.
+          teamDescription: serializeInspectionTeam(body.members),
+          scheduledAt: at,
           createdByUserId: actor.id,
           at,
         });
-        if (target.status === "AUTHORITY_ACKNOWLEDGED") {
-          const moved = await repository.moveIncident(
-            tx,
-            id,
-            "AUTHORITY_ACKNOWLEDGED",
-            "UNDER_INSPECTION",
-          );
-          if (moved !== 1)
-            throw new HttpError(409, "Trạng thái hồ sơ đã thay đổi");
-          await repository.recordHistory(tx, {
-            incidentId: id,
-            fromStatus: "AUTHORITY_ACKNOWLEDGED",
-            toStatus: "UNDER_INSPECTION",
-            actor: actorOf(actor),
-            at,
-          });
-        }
+        const moved = await repository.moveIncident(
+          tx,
+          id,
+          "AUTHORITY_ACKNOWLEDGED",
+          "UNDER_INSPECTION",
+        );
+        if (moved !== 1)
+          throw new HttpError(409, "Trạng thái hồ sơ đã thay đổi");
+        await repository.recordHistory(tx, {
+          incidentId: id,
+          fromStatus: "AUTHORITY_ACKNOWLEDGED",
+          toStatus: "UNDER_INSPECTION",
+          actor: actorOf(actor),
+          at,
+        });
         return {
           incidentStatus: "UNDER_INSPECTION",
           inspection: mapInspection(inspection, storage),
@@ -230,7 +236,42 @@ export function createFoodSafetyInspectionService(
       });
     },
 
-    /** US2: ghi kết quả một lần; hết đợt PLANNED → INSPECTION_COMPLETED. */
+    /** Sửa đoàn kiểm tra: chỉ khi hồ sơ đang kiểm tra và đoàn chưa có kết quả. */
+    async updateTeam(
+      id: string,
+      inspectionId: string,
+      body: UpdateFoodSafetyInspectionTeamRequestDTO,
+      principal: AuthPrincipal,
+    ): Promise<FoodSafetyInspectionActionResponseDTO> {
+      return officerAction(id, principal, async (tx, _actor, target, at) => {
+        if (target.status !== "UNDER_INSPECTION")
+          throw new HttpError(
+            409,
+            "Chỉ sửa được đoàn kiểm tra khi hồ sơ đang kiểm tra",
+          );
+        const inspection = await repository.findInspection(
+          tx,
+          id,
+          inspectionId,
+        );
+        if (!inspection)
+          throw new HttpError(404, "Không tìm thấy đoàn kiểm tra");
+        if (inspection.status !== "PLANNED")
+          throw new HttpError(409, "Đoàn kiểm tra đã có kết quả");
+        const changed = await repository.updateTeam(tx, inspectionId, {
+          teamDescription: serializeInspectionTeam(body.members),
+          at,
+        });
+        if (changed !== 1)
+          throw new HttpError(409, "Đoàn kiểm tra đã có kết quả");
+        return {
+          incidentStatus: "UNDER_INSPECTION",
+          inspection: await readInspection(tx, inspectionId),
+        };
+      });
+    },
+
+    /** US2: ghi kết quả một lần (file + tóm tắt + NCC vi phạm); hết đợt PLANNED → INSPECTION_COMPLETED. */
     async recordResult(
       id: string,
       inspectionId: string,
@@ -258,32 +299,33 @@ export function createFoodSafetyInspectionService(
             const allowed = new Set(
               (await supplierOptions(tx, target)).items.map((item) => item.id),
             );
-            const invalid = body.findings.flatMap((item, index) =>
-              allowed.has(item.supplierId)
-                ? []
-                : [
-                    {
-                      field: `findings.${index}.supplierId`,
-                      message: "NCC không thuộc chuỗi truy xuất của hồ sơ",
-                    },
-                  ],
+            const invalid = body.atFaultSupplierIds.flatMap(
+              (supplierId, index) =>
+                allowed.has(supplierId)
+                  ? []
+                  : [
+                      {
+                        field: `atFaultSupplierIds.${index}`,
+                        message: "NCC không thuộc chuỗi truy xuất của hồ sơ",
+                      },
+                    ],
             );
             if (invalid.length) throw new RequestValidationError(invalid);
             const changed = await repository.recordResult(tx, inspectionId, {
               resultSummary: body.resultSummary,
-              overallConclusion: body.overallConclusion,
               recordedByUserId: actor.id,
               at,
             });
             if (changed !== 1)
               throw new HttpError(409, "Đợt kiểm tra đã có kết quả");
+            // NCC vi phạm = finding AT_FAULT: đề nghị khóa tài khoản NCC dựa vào đây (FR-005).
             await repository.createFindings(
               tx,
               inspectionId,
-              body.findings.map((item) => ({
-                supplierId: item.supplierId,
-                finding: item.finding,
-                evidenceNote: item.evidenceNote ?? null,
+              body.atFaultSupplierIds.map((supplierId) => ({
+                supplierId,
+                finding: "AT_FAULT" as const,
+                evidenceNote: null,
               })),
             );
             await repository.addResultAttachments(tx, {

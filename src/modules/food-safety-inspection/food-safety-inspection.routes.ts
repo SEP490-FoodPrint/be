@@ -25,6 +25,12 @@ export function createFoodSafetyInspectionRouter(
     controller.getSupplierOptions,
   );
   router.post("/:id/inspections", authHandler, manage, controller.plan);
+  router.patch(
+    "/:id/inspections/:inspectionId",
+    authHandler,
+    manage,
+    controller.updateTeam,
+  );
   router.post(
     "/:id/inspections/:inspectionId/result",
     authHandler,
