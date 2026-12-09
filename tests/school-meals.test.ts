@@ -804,7 +804,7 @@ void test("D3/D7: editing, hiding or removing the last active qualifying meal is
       {
         field: "timeline",
         message:
-          "Cần ít nhất một bữa đang hoạt động có giờ bắt đầu từ 10:30 (giờ nhận hàng đợt 2) trở đi.",
+          "Cần ít nhất một bữa đang hoạt động có giờ bắt đầu chế biến từ 10:30 (giờ nhận hàng đợt 2) trở đi.",
       },
     ],
   };

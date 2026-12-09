@@ -164,6 +164,8 @@ void test("round delivery top-up checks exact lots and only increments once on r
           arrivedAt: null,
           receivedAt: null,
           vehiclePlate: null,
+          driverName: null,
+          driverPhone: null,
           note: null,
           createdByUserId: actor.id,
           createdAt: new Date(),
@@ -258,6 +260,8 @@ void test("round delivery top-up confirms an empty plan when no lot needs extra 
           arrivedAt: null,
           receivedAt: null,
           vehiclePlate: null,
+          driverName: null,
+          driverPhone: null,
           note: null,
           createdByUserId: actor.id,
           createdAt: new Date(),
@@ -441,6 +445,8 @@ function setupUs1Harness(options?: {
         arrivedAt: null,
         receivedAt: null,
         vehiclePlate: input.vehiclePlate,
+        driverName: null,
+        driverPhone: null,
         note: input.note,
         createdByUserId: input.createdByUserId,
         createdAt: now,
@@ -452,6 +458,7 @@ function setupUs1Harness(options?: {
               requestNo: "SR-2026-001",
               orderType: null,
               batchNo: null,
+              week: null,
             }
           : null,
         deliveryItems: input.items.map((item, idx) => ({
@@ -500,6 +507,8 @@ function setupUs1Harness(options?: {
     findManagementDeliveryById: () => Promise.resolve(null),
     findDeliveryForLabels: () => Promise.resolve(null),
     listDeliveryLabelItems: () => Promise.resolve([]),
+    findDispatchDueAt: () => Promise.resolve(null),
+    listDispatchDueAtBySchool: () => Promise.resolve(new Map()),
     dispatchDelivery: () => Promise.resolve(0),
   };
 
@@ -1620,6 +1629,8 @@ void test("T111 REQUEST multi-source allocation supports 6A+4B split, prevents c
         arrivedAt: null,
         receivedAt: null,
         vehiclePlate: input.vehiclePlate,
+        driverName: null,
+        driverPhone: null,
         note: input.note,
         createdByUserId: input.createdByUserId,
         createdAt: now,
@@ -1630,6 +1641,7 @@ void test("T111 REQUEST multi-source allocation supports 6A+4B split, prevents c
           requestNo: requestState.requestNo,
           orderType: null,
           batchNo: null,
+          week: null,
         },
         deliveryItems: input.items.map((item, idx) => ({
           sampleTopUpQuantity: new Prisma.Decimal(0),
@@ -1671,6 +1683,8 @@ void test("T111 REQUEST multi-source allocation supports 6A+4B split, prevents c
     findManagementDeliveryById: () => Promise.resolve(null),
     findDeliveryForLabels: () => Promise.resolve(null),
     listDeliveryLabelItems: () => Promise.resolve([]),
+    findDispatchDueAt: () => Promise.resolve(null),
+    listDispatchDueAtBySchool: () => Promise.resolve(new Map()),
     dispatchDelivery: () => Promise.resolve(0),
   };
 
@@ -2522,6 +2536,8 @@ void test("US2 creates STANDALONE delivery for both supplier roles, links only e
       findManagementDeliveryById: () => Promise.resolve(null),
       findDeliveryForLabels: () => Promise.resolve(null),
       listDeliveryLabelItems: () => Promise.resolve([]),
+      findDispatchDueAt: () => Promise.resolve(null),
+      listDispatchDueAtBySchool: () => Promise.resolve(new Map()),
       dispatchDelivery: () => Promise.resolve(0),
       createDeliveryWithItems: (_db, input) => {
         const deliverySeqIndex = createdPayloads.length;
@@ -2542,6 +2558,8 @@ void test("US2 creates STANDALONE delivery for both supplier roles, links only e
           arrivedAt: null,
           receivedAt: null,
           vehiclePlate: input.vehiclePlate,
+          driverName: null,
+          driverPhone: null,
           note: input.note,
           createdByUserId: input.createdByUserId,
           createdAt: now,
@@ -3234,6 +3252,13 @@ void test("US2 options repository queries and HTTP endpoints return safe scoped 
         });
         return supplierOrderRepository.listSchoolOptions(db, command);
       },
+      // Trường có mốc Nhận đơn hàng đợt 2 lúc 09:00: giờ giao xong hôm nay cho đơn thủ công.
+      listDispatchDueAtBySchool: (_db, schoolIds) =>
+        Promise.resolve(
+          new Map(
+            schoolIds.map((id) => [id, new Date("2026-12-10T02:00:00.000Z")]),
+          ),
+        ),
     },
     {
       transaction: async (fn) => fn(mockDb),
@@ -3263,7 +3288,12 @@ void test("US2 options repository queries and HTTP endpoints return safe scoped 
     data: { items: Record<string, unknown>[]; pagination: unknown };
   };
   assert.deepEqual(schoolBody.data.items, [
-    { id: schoolId, code: "TH-HM", name: "Tiểu học Hoa Mai" },
+    {
+      id: schoolId,
+      code: "TH-HM",
+      name: "Tiểu học Hoa Mai",
+      dispatchDueAt: "2026-12-10T02:00:00.000Z",
+    },
   ]);
   assert.deepEqual(schoolBody.data.pagination, {
     page: 1,
@@ -3778,6 +3808,8 @@ void test("US3 idempotent replay returns 200 without re-creating, checks live ac
     findManagementDeliveryById: () => Promise.resolve(null),
     findDeliveryForLabels: () => Promise.resolve(null),
     listDeliveryLabelItems: () => Promise.resolve([]),
+    findDispatchDueAt: () => Promise.resolve(null),
+    listDispatchDueAtBySchool: () => Promise.resolve(new Map()),
     dispatchDelivery: () => Promise.resolve(0),
     createDeliveryWithItems: (_db, input) => {
       createCalls += 1;
@@ -3797,6 +3829,8 @@ void test("US3 idempotent replay returns 200 without re-creating, checks live ac
         arrivedAt: null,
         receivedAt: null,
         vehiclePlate: input.vehiclePlate,
+        driverName: null,
+        driverPhone: null,
         note: input.note,
         createdByUserId: input.createdByUserId,
         createdAt: now,
@@ -3975,6 +4009,8 @@ void test("US3 lists, filters legacy+standalone deliveries, returns detail and e
     arrivedAt: null,
     receivedAt: null,
     vehiclePlate: null,
+    driverName: null,
+    driverPhone: null,
     note: null,
     createdByUserId: uid(301),
     createdAt: now,
@@ -3989,6 +4025,8 @@ void test("US3 lists, filters legacy+standalone deliveries, returns detail and e
   };
   const standaloneRecord: SupplierOrderDetailRecord = {
     preparationStage: null,
+    driverName: null,
+    driverPhone: null,
     id: uid(199),
     deliveryNo: "DG-STD-2",
     creationMode: "STANDALONE",
@@ -4116,6 +4154,8 @@ void test("US3 lists, filters legacy+standalone deliveries, returns detail and e
         status: input.status,
         expectedArrivalAt: input.expectedArrivalAt,
         vehiclePlate: input.vehiclePlate,
+        driverName: null,
+        driverPhone: null,
         creationFingerprint: input.creationFingerprint,
         createdByUserId: input.createdByUserId,
         deliveryItems: input.items.map((item, idx) => ({
@@ -4266,6 +4306,8 @@ void test("US3 read matrix covers supplier roles with view-or-manage permission,
   const records: SupplierOrderDetailRecord[] = [
     {
       preparationStage: null,
+      driverName: null,
+      driverPhone: null,
       id: v1StandaloneDeliveryId,
       deliveryNo: "FP-DE-00001",
       creationMode: "STANDALONE",
@@ -4322,6 +4364,8 @@ void test("US3 read matrix covers supplier roles with view-or-manage permission,
       arrivedAt: createdOlder,
       receivedAt: createdOlder,
       vehiclePlate: null,
+      driverName: null,
+      driverPhone: null,
       note: "Đơn cũ",
       createdByUserId: uid(301),
       createdAt: createdOlder,
@@ -4332,6 +4376,7 @@ void test("US3 read matrix covers supplier roles with view-or-manage permission,
         requestNo: "SR-LEGACY-01",
         orderType: null,
         batchNo: null,
+        week: null,
       },
       deliveryItems: [
         {
@@ -4354,6 +4399,8 @@ void test("US3 read matrix covers supplier roles with view-or-manage permission,
     },
     {
       preparationStage: null,
+      driverName: null,
+      driverPhone: null,
       id: otherSupplierSameNoId,
       deliveryNo: "FP-DE-00001",
       creationMode: "STANDALONE",
@@ -4713,6 +4760,8 @@ void test("US3 canonical v2 equivalence, field-level conflict matrix, legacy bas
         })),
       );
     },
+    findDispatchDueAt: () => Promise.resolve(null),
+    listDispatchDueAtBySchool: () => Promise.resolve(new Map()),
     dispatchDelivery: () => Promise.resolve(0),
     createDeliveryWithItems: (_db, input) => {
       seq += 1n;
@@ -4733,6 +4782,8 @@ void test("US3 canonical v2 equivalence, field-level conflict matrix, legacy bas
         arrivedAt: null,
         receivedAt: null,
         vehiclePlate: input.vehiclePlate,
+        driverName: null,
+        driverPhone: null,
         note: input.note,
         createdByUserId: input.createdByUserId,
         createdAt: now,
@@ -4744,6 +4795,7 @@ void test("US3 canonical v2 equivalence, field-level conflict matrix, legacy bas
               requestNo: "SR-2026-001",
               orderType: null,
               batchNo: null,
+              week: null,
             }
           : null,
         deliveryItems: input.items.map((item, idx) => ({
@@ -5049,6 +5101,8 @@ void test("US3 canonical v2 equivalence, field-level conflict matrix, legacy bas
     arrivedAt: null,
     receivedAt: null,
     vehiclePlate: null,
+    driverName: null,
+    driverPhone: null,
     note: null,
     createdByUserId: actor.id,
     createdAt: new Date("2026-11-10T00:00:00Z"),
@@ -5172,6 +5226,20 @@ void test("US6 HTTP contract enforces dispatch strict validation, mount order, m
   });
   assert.equal(pastParsed.expectedArrivalAt, "2020-01-01T01:00:00.000Z");
   assert.equal(pastParsed.vehiclePlate, "XE LẠNH #01 - KCN Bắc");
+  // Tài xế không bắt buộc; có nhập thì phải hợp lệ.
+  assert.equal(pastParsed.driverName, undefined);
+  assert.equal(pastParsed.driverPhone, undefined);
+  for (const bad of [{ driverPhone: "12345" }, { driverName: "A" }]) {
+    assert.throws(
+      () =>
+        validateDispatchSupplierOrderBody({
+          expectedArrivalAt: "2026-11-16T08:00:00+07:00",
+          vehiclePlate: "29C-12345",
+          ...bad,
+        }),
+      RequestValidationError,
+    );
+  }
 
   const deliveryId = uid(7701);
   const schoolId = uid(7702);
@@ -5180,6 +5248,8 @@ void test("US6 HTTP contract enforces dispatch strict validation, mount order, m
   ]);
   const storedRow: SupplierOrderDetailRecord = {
     preparationStage: null,
+    driverName: null,
+    driverPhone: null,
     id: deliveryId,
     deliveryNo: "FP-DE-00777",
     creationMode: "STANDALONE",
@@ -5229,6 +5299,8 @@ void test("US6 HTTP contract enforces dispatch strict validation, mount order, m
       }
       return Promise.resolve({ ...storedRow });
     },
+    findDispatchDueAt: () => Promise.resolve(null),
+    listDispatchDueAtBySchool: () => Promise.resolve(new Map()),
     dispatchDelivery: (_db, cmd) => {
       if (
         cmd.scope.supplierId !== storedRow.supplierId ||
@@ -5244,6 +5316,8 @@ void test("US6 HTTP contract enforces dispatch strict validation, mount order, m
       storedRow.status = "IN_TRANSIT";
       storedRow.expectedArrivalAt = cmd.expectedArrivalAt;
       storedRow.vehiclePlate = cmd.vehiclePlate;
+      storedRow.driverName = cmd.driverName ?? null;
+      storedRow.driverPhone = cmd.driverPhone ?? null;
       storedRow.updatedAt = new Date("2026-11-15T01:00:00.000Z");
       return Promise.resolve(1);
     },
@@ -5473,6 +5547,8 @@ void test("US6 HTTP contract enforces dispatch strict validation, mount order, m
       body: JSON.stringify({
         expectedArrivalAt: "2026-11-16T08:00:00+07:00",
         vehiclePlate: "  29C-12345  ",
+        driverName: "  Nguyễn  Văn An ",
+        driverPhone: "+84 912 345 678",
       }),
     },
   );
@@ -5488,6 +5564,9 @@ void test("US6 HTTP contract enforces dispatch strict validation, mount order, m
   assert.equal(okJson.data.nextAction, "TRACK_DELIVERY");
   assert.equal(okJson.data.expectedArrivalAt, "2026-11-16T01:00:00.000Z");
   assert.equal(okJson.data.vehiclePlate, "29C-12345");
+  // Tài xế của chuyến (specs/foodprint-updates mục 2): chuẩn hóa tên, SĐT về 0xxxxxxxxx.
+  assert.equal(okJson.data.driverName, "Nguyễn Văn An");
+  assert.equal(okJson.data.driverPhone, "0912345678");
   assert.equal("created" in okJson.data, false);
   assert.equal("creationKey" in okJson.data, false);
   assert.equal("creationFingerprint" in okJson.data, false);
@@ -5542,6 +5621,8 @@ void test("US6 dispatch service handles continuation policy, all-state replay/40
     overrides: Partial<SupplierOrderDetailRecord> = {},
   ): SupplierOrderDetailRecord => ({
     preparationStage: null,
+    driverName: null,
+    driverPhone: null,
     id: uid(7802),
     deliveryNo: "FP-DE-00888",
     creationMode: "REQUEST",
@@ -5566,6 +5647,7 @@ void test("US6 dispatch service handles continuation policy, all-state replay/40
       requestNo: "YC-7803",
       orderType: null,
       batchNo: null,
+      week: null,
     },
     deliveryItems: [
       {
@@ -5596,6 +5678,8 @@ void test("US6 dispatch service handles continuation policy, all-state replay/40
     const repo: SupplierOrderRepository = {
       ...supplierOrderRepository,
       connect: () => Promise.resolve({} as never),
+      findDispatchDueAt: () => Promise.resolve(null),
+      listDispatchDueAtBySchool: () => Promise.resolve(new Map()),
       dispatchDelivery: (_db, cmd) => {
         working = {
           ...working,
@@ -5729,6 +5813,7 @@ void test("US6 dispatch service handles continuation policy, all-state replay/40
         requestNo: "YC-7803",
         orderType: null,
         batchNo: null,
+        week: null,
       },
     });
     let dispatchWrites = 0;
@@ -5737,6 +5822,8 @@ void test("US6 dispatch service handles continuation policy, all-state replay/40
     const repo: SupplierOrderRepository = {
       ...supplierOrderRepository,
       connect: () => Promise.resolve({} as never),
+      findDispatchDueAt: () => Promise.resolve(null),
+      listDispatchDueAtBySchool: () => Promise.resolve(new Map()),
       dispatchDelivery: () => {
         dispatchWrites += 1;
         return Promise.resolve(1);
@@ -5878,6 +5965,8 @@ void test("US6 dispatch service handles continuation policy, all-state replay/40
     const repo: SupplierOrderRepository = {
       ...supplierOrderRepository,
       connect: () => Promise.resolve({} as never),
+      findDispatchDueAt: () => Promise.resolve(null),
+      listDispatchDueAtBySchool: () => Promise.resolve(new Map()),
       dispatchDelivery: () => {
         dispatchWrites += 1;
         return Promise.resolve(1);
@@ -5950,6 +6039,8 @@ void test("US6 dispatch service handles continuation policy, all-state replay/40
     const repo: SupplierOrderRepository = {
       ...supplierOrderRepository,
       connect: () => Promise.resolve({} as never),
+      findDispatchDueAt: () => Promise.resolve(null),
+      listDispatchDueAtBySchool: () => Promise.resolve(new Map()),
       dispatchDelivery: (_db, cmd) => {
         if (casCount === 0) {
           row = {
@@ -6233,6 +6324,8 @@ void test("US3 management list/detail enforce PREPARING filter, nextAction read/
     arrivedAt: null,
     receivedAt: null,
     vehiclePlate: "vehiclePlate" in overrides ? overrides.vehiclePlate! : null,
+    driverName: null,
+    driverPhone: null,
     note: null,
     createdByUserId: uid(301),
     createdAt: new Date("2026-11-15T01:00:00.000Z"),
@@ -6247,6 +6340,7 @@ void test("US3 management list/detail enforce PREPARING filter, nextAction read/
           requestNo: "SR-901",
           orderType: null,
           batchNo: null,
+          week: null,
           status: overrides.requestStatus ?? "IN_PROGRESS",
         }
       : null,
@@ -6325,6 +6419,8 @@ void test("US3 management list/detail enforce PREPARING filter, nextAction read/
   const repo: SupplierOrderRepository = {
     ...supplierOrderRepository,
     connect: () => Promise.resolve({} as never),
+    findDispatchDueAt: () => Promise.resolve(null),
+    listDispatchDueAtBySchool: () => Promise.resolve(new Map()),
     listManagementDeliveries: (_db, cmd) => {
       capturedListCommand = cmd;
       return Promise.resolve(
@@ -6494,5 +6590,112 @@ void test("US3 management list/detail enforce PREPARING filter, nextAction read/
     );
   } finally {
     await http.close();
+  }
+});
+
+void test("findDispatchDueAt: giờ giao xong = mốc Nhận đơn hàng đợt N của BGH (giờ Việt Nam)", async () => {
+  type Windows = Record<string, Date | undefined>;
+  const makeDb = (
+    delivery: {
+      schoolId: string;
+      supplyRequestId: string | null;
+      SupplyRequest: {
+        batchNo: number | null;
+        requestedDeliveryDate: Date | null;
+      } | null;
+    } | null,
+    windows: Windows,
+  ) => {
+    const processes: string[] = [];
+    const db = {
+      delivery: { findFirst: () => Promise.resolve(delivery) },
+      schoolProcessWindow: {
+        findFirst: (args: { where: { process: string } }) => {
+          processes.push(args.where.process);
+          const timeOfDay = windows[args.where.process];
+          return Promise.resolve(timeOfDay ? { timeOfDay } : null);
+        },
+        findMany: () =>
+          Promise.resolve(
+            Object.entries(windows)
+              .filter(([, timeOfDay]) => timeOfDay)
+              .map(([process, timeOfDay]) => ({
+                schoolId: "s",
+                process,
+                timeOfDay,
+              })),
+          ),
+      },
+    } as never;
+    return { db, processes };
+  };
+  const deliveryDate = new Date("2026-12-10T00:00:00.000Z");
+  const now = new Date("2026-12-10T00:00:00.000Z"); // 07:00 giờ Việt Nam
+  const windows: Windows = {
+    DELIVERY_RECEIPT_BATCH_1: new Date("1970-01-01T05:30:00.000Z"),
+    DELIVERY_RECEIPT_BATCH_2: new Date("1970-01-01T09:00:00.000Z"),
+  };
+  const request = (batchNo: number | null) => ({
+    schoolId: "s",
+    supplyRequestId: "r",
+    SupplyRequest: { batchNo, requestedDeliveryDate: deliveryDate },
+  });
+
+  // Yêu cầu Đợt 2 / Đợt 1: mốc của đúng đợt, ngày giao + giờ mốc (giờ Việt Nam)
+  const batch2 = makeDb(request(2), windows);
+  const due2 = await supplierOrderRepository.findDispatchDueAt(
+    batch2.db,
+    "d",
+    now,
+  );
+  assert.equal(due2?.toISOString(), "2026-12-10T02:00:00.000Z");
+  assert.deepEqual(batch2.processes, ["DELIVERY_RECEIPT_BATCH_2"]);
+  const batch1 = makeDb(request(1), windows);
+  await supplierOrderRepository.findDispatchDueAt(batch1.db, "d", now);
+  assert.deepEqual(batch1.processes, ["DELIVERY_RECEIPT_BATCH_1"]);
+
+  // Đơn thủ công: mốc chưa qua gần nhất hôm nay; qua cả hai thì mốc muộn nhất
+  const manual = makeDb(
+    { schoolId: "s", supplyRequestId: null, SupplyRequest: null },
+    windows,
+  );
+  assert.equal(
+    (
+      await supplierOrderRepository.findDispatchDueAt(manual.db, "d", now)
+    )?.toISOString(),
+    "2026-12-10T02:00:00.000Z",
+  );
+  const early = new Date("2026-12-09T20:00:00.000Z"); // 03:00 giờ Việt Nam
+  assert.equal(
+    (
+      await supplierOrderRepository.findDispatchDueAt(manual.db, "d", early)
+    )?.toISOString(),
+    "2026-12-09T22:30:00.000Z",
+  );
+  const late = new Date("2026-12-10T05:00:00.000Z"); // 12:00 giờ Việt Nam
+  assert.equal(
+    (
+      await supplierOrderRepository.findDispatchDueAt(manual.db, "d", late)
+    )?.toISOString(),
+    "2026-12-10T02:00:00.000Z",
+  );
+  const bySchool = await supplierOrderRepository.listDispatchDueAtBySchool(
+    manual.db,
+    ["s"],
+    now,
+  );
+  assert.equal(bySchool.get("s")?.toISOString(), "2026-12-10T02:00:00.000Z");
+
+  // Không áp dụng: yêu cầu không thuộc Đợt 1/2, trường chưa cấu hình mốc, không có chuyến
+  for (const { db } of [
+    makeDb(request(null), windows),
+    makeDb(request(2), {}),
+    makeDb({ schoolId: "s", supplyRequestId: null, SupplyRequest: null }, {}),
+    makeDb(null, windows),
+  ]) {
+    assert.equal(
+      await supplierOrderRepository.findDispatchDueAt(db, "d", now),
+      null,
+    );
   }
 });

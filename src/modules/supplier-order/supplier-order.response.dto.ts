@@ -50,6 +50,9 @@ export interface SupplierOrderSummaryDTO {
   arrivedAt: string | null;
   receivedAt: string | null;
   vehiclePlate: string | null;
+  /** Tài xế của chuyến; thiếu thì lấy theo yêu cầu tuần. */
+  driverName: string | null;
+  driverPhone: string | null;
   note: string | null;
   createdByUserId: string | null;
   createdAt: string;
@@ -57,6 +60,11 @@ export interface SupplierOrderSummaryDTO {
 }
 
 export interface SupplierOrderDetailDTO extends SupplierOrderSummaryDTO {
+  /**
+   * Giờ giao xong BGH cấu hình cho chuyến đi luồng lưu mẫu (chưa bắt đầu giao); NCC không sửa,
+   * khi bắt đầu giao hệ thống dùng giờ này làm giờ dự kiến đến.
+   */
+  dispatchDueAt?: string | null;
   /** Lock state of the declaration once dispatched (specs/sealed-record-lock). */
   declarationSeal: SealViewDTO;
   items: SupplierOrderItemDTO[];
@@ -102,6 +110,8 @@ export interface SupplierSchoolOptionDTO {
   id: string;
   code: string | null;
   name: string;
+  /** Giờ giao xong hôm nay của đơn thủ công theo cấu hình BGH; null nếu trường chưa cấu hình. */
+  dispatchDueAt: string | null;
 }
 
 export interface SupplierSchoolOptionListResponseDTO {

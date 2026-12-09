@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { readEmailConfig } from "../../config/email";
-import { readPublicTraceOrigin } from "../../config/env";
+import { readClientOrigin } from "../../config/env";
 import { getPrisma } from "../../utils/database";
 import { getSchoolMonday } from "../../utils/date-time";
 import { expandMenuHolidays } from "../../utils/menu-week";
@@ -53,7 +53,7 @@ export function emailConfigured(): boolean {
 
 function appLink(path: string): string | undefined {
   try {
-    return `${readPublicTraceOrigin()}${path}`;
+    return `${readClientOrigin()}${path}`;
   } catch {
     return undefined;
   }

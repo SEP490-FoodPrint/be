@@ -1,5 +1,9 @@
 import { z } from "zod";
 import {
+  driverNameSchema,
+  driverPhoneSchema,
+} from "../supply-week/supply-week.validation";
+import {
   parseRequest,
   requestUuidSchema,
   requiredText,
@@ -298,6 +302,9 @@ export const supplierOrderEmptyQuerySchema = z.strictObject({});
 export const dispatchSupplierOrderBodySchema = z.strictObject({
   expectedArrivalAt: requiredIsoDateTimeSchema,
   vehiclePlate: requiredVehiclePlateSchema,
+  // Tài xế của chuyến (specs/foodprint-updates mục 2): không bắt buộc, cùng quy tắc với yêu cầu tuần.
+  driverName: driverNameSchema.optional(),
+  driverPhone: driverPhoneSchema.optional(),
 });
 
 export function validateSupplierOrderIdempotencyKey(value: unknown): string {

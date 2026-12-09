@@ -66,7 +66,7 @@ void test("D3/D5: any active meal counts at the inclusive cutoff, hidden meals a
     {
       process: "DELIVERY_RECEIPT_BATCH_2",
       message:
-        "Cần ít nhất một bữa đang hoạt động có giờ bắt đầu từ 10:30 (giờ nhận hàng đợt 2) trở đi.",
+        "Cần ít nhất một bữa đang hoạt động có giờ bắt đầu chế biến từ 10:30 (giờ nhận hàng đợt 2) trở đi.",
     },
   ]);
   const without = (process: string) =>
@@ -92,15 +92,15 @@ void test("D2: messages distinguish the edited meal, another meal and the receip
   };
   assert.equal(
     earlyCookPointMessage(violation, "currentMeal"),
-    "Giờ bắt đầu 06:45 sớm hơn giờ nhận hàng đợt 1 (07:00).",
+    "Giờ bắt đầu chế biến 06:45 sớm hơn giờ nhận hàng đợt 1 (07:00).",
   );
   assert.equal(
     earlyCookPointMessage(violation, "otherMeal"),
-    'Cần sửa trước: bữa "Bữa thử" có giờ bắt đầu 06:45 sớm hơn giờ nhận hàng đợt 1 (07:00).',
+    'Cần sửa trước: bữa "Bữa thử" có giờ bắt đầu chế biến 06:45 sớm hơn giờ nhận hàng đợt 1 (07:00).',
   );
   assert.equal(
     earlyCookPointMessage(violation, "windows"),
-    'Bữa "Bữa thử" có giờ bắt đầu 06:45 sớm hơn giờ nhận hàng đợt 1 (07:00).',
+    'Bữa "Bữa thử" có giờ bắt đầu chế biến 06:45 sớm hơn giờ nhận hàng đợt 1 (07:00).',
   );
 });
 

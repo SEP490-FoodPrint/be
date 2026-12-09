@@ -20,20 +20,20 @@ if [ ! -e .env ]; then cp .env.example .env; fi
 
 Điền cấu hình riêng trong `.env`:
 
-| Biến                                     | Ý nghĩa                                                                                           |
-| ---------------------------------------- | ------------------------------------------------------------------------------------------------- |
-| `DATABASE_URL`                           | URL PostgreSQL của chính máy mình, chứa user/password, host, port và database thật                |
-| `PORT`                                   | Cổng API, mặc định `5000`                                                                         |
-| `NODE_ENV`                               | `development` khi code local                                                                      |
-| `CLIENT_URL`                             | Origin frontend local, mặc định `http://localhost:3001`                                           |
-| `PUBLIC_TRACE_ORIGIN`                    | Origin HTTP/HTTPS cố định sinh URL tem QR; giữ ổn định hostname đã in, không lấy từ header `Host` |
-| `JWT_SECRET`                             | Secret ngẫu nhiên riêng để ký JWT; thay placeholder trong mẫu                                     |
-| `BUSINESS_CODE_KEY`                      | 64 ký tự hex (32 byte) làm khóa Feistel cho hậu tố mã `FP-XX-NNNNN`; không đổi sau khi đã cấp mã  |
-| `AUTH_ACCESS_TTL_SECONDS`                | Access token: mặc định 900 giây, cho phép 60–3600 giây                                            |
-| `AUTH_REFRESH_TTL_SECONDS`               | Phiên refresh: mặc định 604800 giây, tối đa 30 ngày và phải dài hơn access token                  |
-| `RESEND_API_KEY`, `RESEND_FROM`          | API key Resend và sender thuộc domain đã verify để gửi mã xác minh email và khôi phục mật khẩu    |
-| `REDIS_URL`, `REDIS_PORT`                | URL Redis local và cổng Docker, mặc định `redis://127.0.0.1:6379/0`, `6379`                       |
-| `RATE_LIMIT_WINDOW_MS`, `RATE_LIMIT_MAX` | Cửa sổ đếm theo milliseconds và số request/IP, mặc định `60000`, `300`                            |
+| Biến                                     | Ý nghĩa                                                                                                  |
+| ---------------------------------------- | -------------------------------------------------------------------------------------------------------- |
+| `DATABASE_URL`                           | URL PostgreSQL của chính máy mình, chứa user/password, host, port và database thật                       |
+| `PORT`                                   | Cổng API, mặc định `5000`                                                                                |
+| `NODE_ENV`                               | `development` khi code local                                                                             |
+| `CLIENT_URL`                             | Origin frontend (cổng FE đang chạy), mặc định `http://localhost:3001`; cũng là đích nút/link trong email |
+| `PUBLIC_TRACE_ORIGIN`                    | Origin HTTP/HTTPS cố định sinh URL tem QR; giữ ổn định hostname đã in, không lấy từ header `Host`        |
+| `JWT_SECRET`                             | Secret ngẫu nhiên riêng để ký JWT; thay placeholder trong mẫu                                            |
+| `BUSINESS_CODE_KEY`                      | 64 ký tự hex (32 byte) làm khóa Feistel cho hậu tố mã `FP-XX-NNNNN`; không đổi sau khi đã cấp mã         |
+| `AUTH_ACCESS_TTL_SECONDS`                | Access token: mặc định 900 giây, cho phép 60–3600 giây                                                   |
+| `AUTH_REFRESH_TTL_SECONDS`               | Phiên refresh: mặc định 604800 giây, tối đa 30 ngày và phải dài hơn access token                         |
+| `RESEND_API_KEY`, `RESEND_FROM`          | API key Resend và sender thuộc domain đã verify để gửi mã xác minh email và khôi phục mật khẩu           |
+| `REDIS_URL`, `REDIS_PORT`                | URL Redis local và cổng Docker, mặc định `redis://127.0.0.1:6379/0`, `6379`                              |
+| `RATE_LIMIT_WINDOW_MS`, `RATE_LIMIT_MAX` | Cửa sổ đếm theo milliseconds và số request/IP, mặc định `60000`, `300`                                   |
 
 Ví dụ cấu trúc URL, cần thay user/password/database/port cho đúng máy:
 

@@ -1039,7 +1039,8 @@ void test("TC4: lập mẻ quá giờ trả 409 và xem trước vẫn dùng đ�
   const input = validateKitchenPlan(meal);
   await assert.rejects(f.service.plan(input, principal), {
     statusCode: 409,
-    message: "Đã qua giờ kết thúc Bữa trưa (12:00). Không tạo/bắt đầu mẻ mới",
+    message:
+      "Đã qua giờ hoàn thành phân bổ Bữa trưa (12:00). Không tạo/bắt đầu mẻ mới",
   });
   await f.service.preview(input, principal);
   assert.equal(f.groups.length, 0);
@@ -1052,7 +1053,8 @@ void test("TC5: lập mẻ thiếu serving_start hoặc serving_end trả 409", 
     f.schoolMeals[0][missing] = null;
     await assert.rejects(f.service.plan(validateKitchenPlan(meal), principal), {
       statusCode: 409,
-      message: "BGH cần cấu hình giờ phát của Bữa trưa trước",
+      message:
+        "BGH cần cấu hình giờ bắt đầu chế biến và giờ hoàn thành phân bổ của Bữa trưa trước",
     });
     assert.equal(f.groups.length, 0);
     assert.equal(f.children.length, 0);

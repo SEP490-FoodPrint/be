@@ -87,6 +87,8 @@ export interface SupplierOrderListResponseDTO {
 
 export interface SupplierOrderDetailResponseDTO extends SupplierOrderListItemResponseDTO {
   requiresSampleStep: boolean;
+  /** Giờ giao xong BGH cấu hình cho đơn Đợt 1/2 (NCC không sửa); null nếu không áp dụng. */
+  dispatchDueAt: string | null;
   note: string | null;
   acceptedByUserId: string | null;
   items: {

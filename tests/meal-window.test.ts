@@ -64,7 +64,7 @@ void test("TC3/TC8: bữa trưa mở đến hết mốc kết thúc, bữa xế 
   const servedMeals = [servedLunch, afternoon, extra];
   assert.equal(
     mealWindowError(servedMeals, afternoon.code, date, vn("11:30:00")),
-    "Bữa B mở sau 11:30 (giờ kết thúc Bữa A)",
+    "Bữa B mở sau 11:30 (giờ hoàn thành phân bổ Bữa A)",
   );
   assert.equal(
     mealWindowError(servedMeals, afternoon.code, date, vn("11:30:01")),
@@ -115,15 +115,15 @@ void test("TC4: mỗi bữa chặn tạo mẻ sau serving_end của chính bữa
   const meals = [lunch, afternoon, extra];
   assert.equal(
     mealWindowError(meals, lunch.code, date, vn("11:30:01")),
-    "Đã qua giờ kết thúc Bữa A (11:30). Không tạo/bắt đầu mẻ mới",
+    "Đã qua giờ hoàn thành phân bổ Bữa A (11:30). Không tạo/bắt đầu mẻ mới",
   );
   assert.equal(
     mealWindowError(meals, afternoon.code, date, vn("14:31:00")),
-    "Đã qua giờ kết thúc Bữa B (14:30). Không tạo/bắt đầu mẻ mới",
+    "Đã qua giờ hoàn thành phân bổ Bữa B (14:30). Không tạo/bắt đầu mẻ mới",
   );
   assert.equal(
     mealWindowError(meals, extra.code, date, vn("16:31:00")),
-    "Đã qua giờ kết thúc Bữa C (16:30). Không tạo/bắt đầu mẻ mới",
+    "Đã qua giờ hoàn thành phân bổ Bữa C (16:30). Không tạo/bắt đầu mẻ mới",
   );
 });
 
@@ -139,7 +139,7 @@ void test("TC5: bữa thiếu một trong hai giờ cần BGH cấu hình; khôn
         date,
         vn("23:59:00"),
       ),
-      "BGH cần cấu hình giờ phát của Bữa C trước",
+      "BGH cần cấu hình giờ bắt đầu chế biến và giờ hoàn thành phân bổ của Bữa C trước",
     );
   }
   assert.equal(
@@ -149,6 +149,6 @@ void test("TC5: bữa thiếu một trong hai giờ cần BGH cấu hình; khôn
       date,
       vn("12:00:00"),
     ),
-    "BGH cần cấu hình giờ phát của Bữa A trước",
+    "BGH cần cấu hình giờ bắt đầu chế biến và giờ hoàn thành phân bổ của Bữa A trước",
   );
 });

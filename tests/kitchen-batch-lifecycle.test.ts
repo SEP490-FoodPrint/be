@@ -517,7 +517,7 @@ const foreign = {
 };
 const conflict = (message: string) => ({ statusCode: 409, message });
 const lunchClosed = conflict(
-  "Đã qua giờ kết thúc Bữa trưa (12:00). Không tạo/bắt đầu mẻ mới",
+  "Đã qua giờ hoàn thành phân bổ Bữa trưa (12:00). Không tạo/bắt đầu mẻ mới",
 );
 const changedPortions = conflict(
   "Chicken: số suất đã thay đổi (30 → 31). Kiểm tra lại mẻ.",
@@ -555,12 +555,18 @@ const confirmCases: ConfirmCase[] = [
   {
     name: "rejects an afternoon batch before its time window",
     options: { mealType: "AFTERNOON", clock: "11:45:00" },
-    reject: { error: conflict("Bữa xế mở sau 12:00 (giờ kết thúc Bữa trưa)") },
+    reject: {
+      error: conflict("Bữa xế mở sau 12:00 (giờ hoàn thành phân bổ Bữa trưa)"),
+    },
   },
   {
     name: "blocks an afternoon batch when the previous meal has no serving_end",
     options: { mealType: "AFTERNOON", noLunchCutoff: true },
-    reject: { error: conflict("BGH cần cấu hình giờ phát của Bữa trưa trước") },
+    reject: {
+      error: conflict(
+        "BGH cần cấu hình giờ bắt đầu chế biến và giờ hoàn thành phân bổ của Bữa trưa trước",
+      ),
+    },
   },
   {
     name: "rejects an actor without confirmation permission",

@@ -8,6 +8,10 @@ import {
   type PrismaClient,
 } from "../../generated/prisma/client";
 import { getPrisma } from "../../utils/database";
+import {
+  resolveDeliveryDueAt,
+  standaloneDueAtBySchool,
+} from "../school-time-window/delivery-due";
 import { recordSealProofsSelect } from "../blockchain-proof/blockchain-proof.repository";
 import {
   TOP_UP_APPROVED_STATUSES,
@@ -33,13 +37,21 @@ export const supplierOrderSummarySelect = {
   arrivedAt: true,
   receivedAt: true,
   vehiclePlate: true,
+  driverName: true,
+  driverPhone: true,
   note: true,
   createdByUserId: true,
   createdAt: true,
   updatedAt: true,
   School: { select: { name: true } },
   SupplyRequest: {
-    select: { requestNo: true, status: true, orderType: true, batchNo: true },
+    select: {
+      requestNo: true,
+      status: true,
+      orderType: true,
+      batchNo: true,
+      week: { select: { driverName: true, driverPhone: true } },
+    },
   },
 } satisfies Prisma.DeliverySelect;
 
@@ -367,6 +379,8 @@ export interface DispatchSupplierOrderCommand {
   deliveryId: string;
   expectedArrivalAt: Date;
   vehiclePlate: string;
+  driverName?: string;
+  driverPhone?: string;
 }
 
 export interface SupplierOrderListCommand {
@@ -466,6 +480,21 @@ export interface SupplierOrderRepository {
     db: SupplierOrderDb,
     command: SupplierOrderLabelListCommand,
   ): Promise<SupplierOrderLabelItemRecord[]>;
+  /**
+   * Giờ giao xong BGH cấu hình ("Nhận đơn hàng đợt N") của chuyến: yêu cầu Đợt 1/2 theo mốc của đợt, đơn thủ công
+   * theo mốc chưa qua gần nhất hôm nay. Null nếu không áp dụng hoặc trường chưa cấu hình. NCC không sửa giờ này.
+   */
+  findDispatchDueAt(
+    db: SupplierOrderDb,
+    deliveryId: string,
+    now: Date,
+  ): Promise<Date | null>;
+  /** Giờ giao xong hôm nay của đơn thủ công cho từng trường (form "Tạo đơn thủ công"). */
+  listDispatchDueAtBySchool(
+    db: SupplierOrderDb,
+    schoolIds: string[],
+    now: Date,
+  ): Promise<Map<string, Date>>;
   dispatchDelivery(
     db: SupplierOrderDb,
     command: DispatchSupplierOrderCommand,
@@ -764,6 +793,31 @@ export const supplierOrderRepository: SupplierOrderRepository = {
     });
   },
 
+  async findDispatchDueAt(db, deliveryId, now) {
+    const delivery = await db.delivery.findFirst({
+      where: { id: deliveryId },
+      select: {
+        schoolId: true,
+        supplyRequestId: true,
+        SupplyRequest: {
+          select: { batchNo: true, requestedDeliveryDate: true },
+        },
+      },
+    });
+    if (!delivery) return null;
+    return resolveDeliveryDueAt(db, {
+      schoolId: delivery.schoolId,
+      batchNo: delivery.SupplyRequest?.batchNo ?? null,
+      deliveryDate: delivery.SupplyRequest?.requestedDeliveryDate ?? null,
+      standalone: delivery.supplyRequestId === null,
+      now,
+    });
+  },
+
+  listDispatchDueAtBySchool(db, schoolIds, now) {
+    return standaloneDueAtBySchool(db, schoolIds, now);
+  },
+
   async dispatchDelivery(db, command) {
     const result = await db.delivery.updateMany({
       where: {
@@ -787,6 +841,8 @@ export const supplierOrderRepository: SupplierOrderRepository = {
         status: "IN_TRANSIT",
         expectedArrivalAt: command.expectedArrivalAt,
         vehiclePlate: command.vehiclePlate,
+        ...(command.driverName ? { driverName: command.driverName } : {}),
+        ...(command.driverPhone ? { driverPhone: command.driverPhone } : {}),
       },
     });
     return result.count;

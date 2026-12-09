@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { Prisma, type PrismaClient } from "../../generated/prisma/client";
-import { readPublicTraceOrigin } from "../../config/env";
+import { readClientOrigin } from "../../config/env";
 import { getPrisma } from "../../utils/database";
 import { formatDateDMY } from "../../utils/date-time";
 import { sendMail, type MailOptions } from "../../utils/mailer";
@@ -43,7 +43,7 @@ const shortHash = (value: string) =>
 
 function appLink(path: string): string | undefined {
   try {
-    return `${readPublicTraceOrigin()}${path}`;
+    return `${readClientOrigin()}${path}`;
   } catch {
     return undefined;
   }
