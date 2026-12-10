@@ -371,15 +371,7 @@ export const INITIAL_PERMISSIONS = [
     module: "ingredient_waste_rate",
     action: "manage",
     description:
-      "Xem tỷ lệ hao hụt, gửi hoặc huỷ đề xuất thay đổi để BGH duyệt và xem lịch sử.",
-  },
-  {
-    code: "ingredient_waste_rate.approve",
-    name: "Duyệt đề xuất tỷ lệ hao hụt",
-    module: "ingredient_waste_rate",
-    action: "approve",
-    description:
-      "Xem, duyệt hoặc từ chối đề xuất đổi tỷ lệ hao hụt của bếp và xem lịch sử thay đổi.",
+      "Xem, lưu thay đổi tỷ lệ hao hụt nguyên liệu và xem lịch sử (Bếp tự quản lý, không cần BGH duyệt).",
   },
   {
     code: "inventory.view",
@@ -900,7 +892,6 @@ export const INITIAL_ROLE_PERMISSIONS = [
   ["SCHOOL_MANAGEMENT_BOARD", "school_time_windows.view"],
   ["SCHOOL_MANAGEMENT_BOARD", "school_time_windows.manage"],
   ["SCHOOL_MANAGEMENT_BOARD", "school_meal.manage"],
-  ["SCHOOL_MANAGEMENT_BOARD", "ingredient_waste_rate.approve"],
   ["SCHOOL_KITCHEN_STAFF", "dashboard.view"],
   ["SCHOOL_KITCHEN_STAFF", "menu.view"],
   ["SCHOOL_KITCHEN_STAFF", "cooking_batch.view"],

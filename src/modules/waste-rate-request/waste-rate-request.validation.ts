@@ -31,7 +31,8 @@ const note = (label: string) =>
     .max(500, { error: `${label} tối đa 500 ký tự` });
 
 export const wasteRateRequestCreateSchema = z.strictObject({
-  reason: note("Lý do").min(1, { error: "Vui lòng nhập lý do đề xuất" }),
+  /** Không bắt buộc: bỏ trống thì lưu lý do mặc định. */
+  reason: note("Lý do").optional(),
   items: z
     .array(
       z.strictObject({
@@ -40,24 +41,14 @@ export const wasteRateRequestCreateSchema = z.strictObject({
       }),
       { error: "Danh sách nguyên liệu không hợp lệ" },
     )
-    .min(1, { error: "Đề xuất cần ít nhất một nguyên liệu" })
-    .max(500, { error: "Đề xuất tối đa 500 nguyên liệu" })
+    .min(1, { error: "Cần ít nhất một nguyên liệu" })
+    .max(500, { error: "Tối đa 500 nguyên liệu mỗi lần lưu" })
     .refine(
       (items) =>
         new Set(items.map((item) => item.ingredientEntryId)).size ===
         items.length,
-      { error: "Mỗi nguyên liệu chỉ xuất hiện một lần trong đề xuất" },
+      { error: "Mỗi nguyên liệu chỉ xuất hiện một lần" },
     ),
-});
-
-export const wasteRateRequestApproveSchema = z.strictObject({
-  note: note("Ghi chú").optional(),
-});
-
-export const wasteRateRequestRejectSchema = z.strictObject({
-  note: note("Lý do từ chối").min(1, {
-    error: "Vui lòng nhập lý do từ chối",
-  }),
 });
 
 export const wasteRateRequestParamsSchema = z.strictObject({
@@ -83,10 +74,6 @@ export const wasteRateRequestListQuerySchema = z.strictObject({
 
 export const validateWasteRateRequestCreate = (value: unknown) =>
   parseRequest(wasteRateRequestCreateSchema, value);
-export const validateWasteRateRequestApprove = (value: unknown) =>
-  parseRequest(wasteRateRequestApproveSchema, value ?? {});
-export const validateWasteRateRequestReject = (value: unknown) =>
-  parseRequest(wasteRateRequestRejectSchema, value);
 export const validateWasteRateRequestParams = (value: unknown) =>
   parseRequest(wasteRateRequestParamsSchema, value);
 export const validateWasteRateRequestListQuery = (value: unknown) =>
