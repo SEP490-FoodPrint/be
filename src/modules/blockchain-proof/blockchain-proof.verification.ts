@@ -302,6 +302,29 @@ export function unverifiable(reason: string): DataVerification {
   };
 }
 
+/**
+ * Why a sealed step of a chain has no proof (specs/blockchain-policy-coverage, BC-08):
+ * the school had blockchain off for that business day, it was on and the proof is
+ * simply missing, or there is no policy history for that day (before BC-08).
+ */
+export type ChainGapReason = "POLICY_OFF" | "MISSING" | "UNKNOWN";
+
+export interface ChainGap {
+  kind: "deliveries" | "cooking-batches" | "retained-samples";
+  recordId: string;
+  reason: ChainGapReason;
+  /** Vietnamese sentence for the UI. */
+  message: string;
+}
+
+export const GAP_MESSAGES: Record<ChainGapReason, string> = {
+  POLICY_OFF:
+    "Trường không ghi blockchain giai đoạn này theo chính sách của trường",
+  MISSING: "Trường đang bật blockchain nhưng công đoạn này chưa có bằng chứng",
+  UNKNOWN:
+    "Không có bằng chứng; chưa đủ thông tin chính sách của giai đoạn này",
+};
+
 /** Where a whole chain stands, once every proof on it has been judged. */
 export type ChainResult =
   "VERIFIED" | "PARTIALLY_VERIFIED" | "UNVERIFIABLE" | "INTEGRITY_VIOLATION";
@@ -349,6 +372,8 @@ export interface ChainSummary {
     pending: string[];
     /** Steps whose proof will never arrive, by event type. */
     missing: string[];
+    /** Sealed steps with no proof at all, and why (BC-08). */
+    gaps: ChainGap[];
   };
   /** Records carrying a corrected version; this never lowers the chain's result. */
   corrections: { kind: string; recordId: string | null; version: number }[];
@@ -373,7 +398,10 @@ const COUNTER_OF: Partial<
  * An empty chain is `UNVERIFIABLE`, never `VERIFIED`: `every` over no nodes is
  * vacuously true, which is how a fully deleted chain once read as intact (BC-01 R2).
  */
-export function summariseChain(nodes: ChainNodeView[]): ChainSummary {
+export function summariseChain(
+  nodes: ChainNodeView[],
+  gaps: ChainGap[] = [],
+): ChainSummary {
   const dataIntegrity = {
     match: 0,
     mismatch: 0,
@@ -388,6 +416,7 @@ export function summariseChain(nodes: ChainNodeView[]): ChainSummary {
     anchored: 0,
     pending: [],
     missing: [],
+    gaps,
   };
   const corrections: ChainSummary["corrections"] = [];
 
@@ -437,18 +466,32 @@ export function summariseChain(nodes: ChainNodeView[]): ChainSummary {
         ? "Liên kết giữa các công đoạn không khớp blockchain"
         : "Có công đoạn không khớp bản ghi trên blockchain",
     );
+  const policyOff = gaps.some((gap) => gap.reason === "POLICY_OFF");
   if (nodes.length === 0)
-    return of("UNVERIFIABLE", "Chuỗi không có bằng chứng nào để kiểm chứng");
+    return of(
+      "UNVERIFIABLE",
+      gaps.length > 0 && gaps.every((gap) => gap.reason === "POLICY_OFF")
+        ? "Trường không ghi blockchain cho bữa ăn này theo chính sách của trường"
+        : "Chuỗi không có bằng chứng nào để kiểm chứng",
+    );
   if (dataIntegrity.match === 0)
     return of("UNVERIFIABLE", "Chưa kiểm chứng trực tiếp với blockchain");
   // No violation and something proved; what is left decides how far it got.
-  if (
+  const allMatched =
     dataIntegrity.match === nodes.length &&
     linkIntegrity.broken === 0 &&
     linkIntegrity.notLinked === 0 &&
-    linkIntegrity.unverifiable === 0
-  )
+    linkIntegrity.unverifiable === 0;
+  // A step with no proof never lets the chain read as fully verified (BC-08, AC21).
+  if (allMatched && gaps.length === 0)
     return of("VERIFIED", "Mọi công đoạn khớp bản ghi trên blockchain");
+  if (allMatched)
+    return of(
+      "PARTIALLY_VERIFIED",
+      policyOff
+        ? "Các công đoạn có bằng chứng đều khớp blockchain; một số công đoạn không ghi blockchain theo chính sách của trường"
+        : "Các công đoạn có bằng chứng đều khớp blockchain; một số công đoạn chưa có bằng chứng",
+    );
   return of(
     "PARTIALLY_VERIFIED",
     "Một phần công đoạn đã khớp blockchain, phần còn lại chưa kiểm chứng được",

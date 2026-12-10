@@ -41,10 +41,14 @@ export function createSchoolBlockchainPolicyRepository() {
       db: Db,
       schoolId: string,
       day: Date,
-    ): Promise<{ id: string; blockchainEnabled: boolean } | null> {
+    ): Promise<{
+      id: string;
+      blockchainEnabled: boolean;
+      effectiveFrom: Date;
+    } | null> {
       return db.schoolBlockchainPolicy.findFirst({
         where: { schoolId, cancelledAt: null, effectiveFrom: { lte: day } },
-        select: { id: true, blockchainEnabled: true },
+        select: { id: true, blockchainEnabled: true, effectiveFrom: true },
         orderBy: { effectiveFrom: "desc" },
       });
     },

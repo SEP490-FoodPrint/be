@@ -52,6 +52,15 @@ export interface ProofPolicyGate {
     tx: Prisma.TransactionClient,
     subject: PolicySubject,
   ): Promise<PolicyDecision>;
+  /**
+   * Trường bật hay tắt ở ngày nghiệp vụ `day`, để giải thích vì sao một khâu không có
+   * bằng chứng. UNKNOWN: không có lần đổi nào phủ ngày đó (trước BC-08).
+   */
+  stateAt(
+    db: Prisma.TransactionClient,
+    schoolId: string,
+    day: Date,
+  ): Promise<"ON" | "OFF" | "UNKNOWN">;
 }
 
 /** Thứ Hai kế tiếp sau `today` (ngày @db.Date theo giờ Việt Nam). */
@@ -300,6 +309,16 @@ export function createSchoolBlockchainPolicyService(
           return state(tx, schoolId, actor);
         },
       );
+    },
+
+    async stateAt(
+      db: Prisma.TransactionClient,
+      schoolId: string,
+      day: Date,
+    ): Promise<"ON" | "OFF" | "UNKNOWN"> {
+      const policy = await repository.at(db, schoolId, day);
+      if (!policy) return "UNKNOWN";
+      return policy.blockchainEnabled ? "ON" : "OFF";
     },
 
     /** Cổng cho bên blockchain (ProofPolicyGate). */

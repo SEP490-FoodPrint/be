@@ -3,6 +3,7 @@ import test from "node:test";
 
 import {
   ChainReadCache,
+  GAP_MESSAGES,
   classifyData,
   classifyLink,
   classifyTransaction,
@@ -17,6 +18,7 @@ import {
   worstDataResult,
 } from "../src/modules/blockchain-proof/blockchain-proof.verification";
 import type {
+  ChainGap,
   ChainNodeView,
   DataResult,
   LinkInput,
@@ -300,6 +302,49 @@ void test("TC11b mọi công đoạn khớp và mọi liên kết khớp thì ch
   assert.equal(summary.dataIntegrity.match, 2);
   assert.equal(summary.linkIntegrity.ok, 2);
   assert.equal(summary.coverage.anchored, 2);
+});
+
+const gap = (reason: ChainGap["reason"], recordId = "batch-1"): ChainGap => ({
+  kind: "cooking-batches",
+  recordId,
+  reason,
+  message: GAP_MESSAGES[reason],
+});
+
+void test("BC-08: khâu không ghi theo chính sách làm chuỗi thành PARTIALLY_VERIFIED, không phải VERIFIED", () => {
+  const summary = summariseChain(
+    [verified({ links: [{ status: "MATCH" }] })],
+    [gap("POLICY_OFF")],
+  );
+  assert.equal(summary.chainResult, "PARTIALLY_VERIFIED");
+  assert.match(summary.reason, /không ghi blockchain theo chính sách/);
+  assert.deepEqual(
+    summary.coverage.gaps.map((item) => item.reason),
+    ["POLICY_OFF"],
+  );
+  const missing = summariseChain(
+    [verified({ links: [{ status: "MATCH" }] })],
+    [gap("MISSING")],
+  );
+  assert.equal(missing.chainResult, "PARTIALLY_VERIFIED");
+  assert.match(missing.reason, /chưa có bằng chứng/);
+});
+
+void test("BC-08: khâu thiếu không che sai lệch; chuỗi toàn khâu tắt thì nói rõ là theo chính sách", () => {
+  assert.equal(
+    summariseChain([mismatched()], [gap("POLICY_OFF")]).chainResult,
+    "INTEGRITY_VIOLATION",
+  );
+  const allOff = summariseChain(
+    [],
+    [gap("POLICY_OFF"), gap("POLICY_OFF", "batch-2")],
+  );
+  assert.equal(allOff.chainResult, "UNVERIFIABLE");
+  assert.match(allOff.reason, /không ghi blockchain cho bữa ăn này/);
+  assert.match(
+    summariseChain([], [gap("UNKNOWN")]).reason,
+    /không có bằng chứng nào/,
+  );
 });
 
 void test("TC12 một công đoạn lệch làm cả chuỗi thành INTEGRITY_VIOLATION", () => {
