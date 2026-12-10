@@ -1,4 +1,9 @@
 import { randomUUID } from "node:crypto";
+import {
+  proofPolicyGate,
+  type PolicySubject,
+  type ProofPolicyGate,
+} from "../school-blockchain-policy/school-blockchain-policy.service";
 import { id as keccakId, type ContractTransactionResponse } from "ethers";
 import type { PrismaClient, Prisma } from "../../generated/prisma/client";
 import type { AuthPrincipal } from "../../types/auth";
@@ -454,6 +459,8 @@ export type BlockchainProofOptions = {
   repository?: BlockchainProofRepository;
   chain?: ProofChain;
   enabled?: () => boolean;
+  /** Chính sách bật/tắt theo trường (specs/school-blockchain-policy, BC-08). */
+  policy?: ProofPolicyGate;
   network?: () => string;
   now?: () => Date;
   warn?: (message: string) => void;
@@ -468,6 +475,10 @@ export function createBlockchainProofService(
   const chain = options.chain ?? defaultChain;
   const enabled =
     options.enabled ?? (() => process.env.BLOCKCHAIN_ENABLED === "true");
+  const policy = options.policy ?? proofPolicyGate;
+  // Kiểm chứng đọc chuỗi khi có hợp đồng để đọc, kể cả lúc hệ thống không ghi bằng chứng mới
+  // (BC-08, D3): tắt ghi không được làm bằng chứng cũ thành "không kiểm chứng được".
+  const readable = () => chain.contractAddress() !== null;
   const network =
     options.network ??
     (() => process.env.BLOCKCHAIN_NETWORK?.trim() || "localhost");
@@ -511,6 +522,7 @@ export function createBlockchainProofService(
       networkName: network(),
       contractAddress: chain.contractAddress(),
       createdByUserId: actorId,
+      policyId: null,
     };
   }
 
@@ -912,7 +924,7 @@ export function createBlockchainProofService(
       };
     const configured = chain.contractAddress();
     if (
-      !enabled() ||
+      !readable() ||
       row.networkName !== network() ||
       (row.contractAddress &&
         configured &&
@@ -1275,6 +1287,18 @@ export function createBlockchainProofService(
   function requireEnabled() {
     if (!enabled()) throw new HttpError(409, "Chức năng blockchain đang tắt");
   }
+  function requireReadable() {
+    if (!readable())
+      throw new HttpError(
+        409,
+        "Chưa cấu hình hợp đồng blockchain để kiểm chứng",
+      );
+  }
+  /** Tạo bằng chứng mới cho bản ghi này không, theo chính sách của trường (BC-08). */
+  async function allowed(tx: Tx, subject: PolicySubject) {
+    const decision = await policy.decide(tx, subject);
+    return decision.record ? { policyId: decision.policyId } : null;
+  }
 
   const service = {
     async prepareDeliveryInspected(
@@ -1284,19 +1308,24 @@ export function createBlockchainProofService(
     ): Promise<ProofRef | null> {
       if (!enabled() || (await repo.hasDeliveryVersion(tx, deliveryId)))
         return null;
+      const gate = await allowed(tx, { kind: "delivery", deliveryId });
+      if (!gate) return null;
       const delivery = await repo.readDelivery(tx, deliveryId);
       if (!delivery) return null;
       const declaration = await repo.declarationHash(tx, deliveryId);
       const id = await repo.createVersion(
         tx,
         { kind: "deliveries", deliveryId },
-        newVersion(
-          "INSPECTED",
-          deliveryPayload(delivery, declaration?.hash ?? null, {
-            declarationProofId: declaration?.proofId ?? null,
-          }),
-          actorId,
-        ),
+        {
+          ...newVersion(
+            "INSPECTED",
+            deliveryPayload(delivery, declaration?.hash ?? null, {
+              declarationProofId: declaration?.proofId ?? null,
+            }),
+            actorId,
+          ),
+          ...gate,
+        },
       );
       return { kind: "deliveries", id };
     },
@@ -1308,16 +1337,22 @@ export function createBlockchainProofService(
     ): Promise<ProofRef | null> {
       if (!enabled() || (await repo.hasDeclarationVersion(tx, deliveryId)))
         return null;
+      // Theo trường nhận hàng và ngày giao, không theo lúc NCC bấm (D13, D18).
+      const gate = await allowed(tx, { kind: "delivery", deliveryId });
+      if (!gate) return null;
       const delivery = await repo.readDelivery(tx, deliveryId);
       if (!delivery) return null;
       const id = await repo.createVersion(
         tx,
         { kind: "delivery-declarations", deliveryId },
-        newVersion(
-          "DECLARED",
-          declaredPayload(delivery, actorId, iso(now())),
-          actorId,
-        ),
+        {
+          ...newVersion(
+            "DECLARED",
+            declaredPayload(delivery, actorId, iso(now())),
+            actorId,
+          ),
+          ...gate,
+        },
       );
       return { kind: "delivery-declarations", id };
     },
@@ -1361,6 +1396,12 @@ export function createBlockchainProofService(
     ): Promise<ProofRef | null> {
       if (!enabled()) return null;
       const latest = await repo.latestDistributionVersion(tx, schoolId, date);
+      // Ngày đã có bằng chứng phát suất thì các đợt sau nối tiếp chuỗi đó (giống điều chỉnh, D15);
+      // ngày chưa có thì theo chính sách của trường.
+      const gate = latest
+        ? { policyId: latest.policyId ?? null }
+        : await allowed(tx, { kind: "school-day", schoolId, date });
+      if (!gate) return null;
       const payload = await distributedPayload(tx, schoolId, date, null, null, {
         proofId: latest?.id ?? null,
         hash: latest?.dataHash ?? null,
@@ -1374,13 +1415,16 @@ export function createBlockchainProofService(
       const id = await repo.createVersion(
         tx,
         { kind: "meal-distributions", schoolId, date },
-        newVersion(
-          "DISTRIBUTED",
-          payload,
-          actorId,
-          latest ? latest.version + 1 : 1,
-          latest?.id ?? null,
-        ),
+        {
+          ...newVersion(
+            "DISTRIBUTED",
+            payload,
+            actorId,
+            latest ? latest.version + 1 : 1,
+            latest?.id ?? null,
+          ),
+          ...gate,
+        },
       );
       return { kind: "meal-distributions", id };
     },
@@ -1391,6 +1435,8 @@ export function createBlockchainProofService(
     ): Promise<ProofRef | null> {
       if (!enabled() || (await repo.hasCookingBatchVersion(tx, cookingBatchId)))
         return null;
+      const gate = await allowed(tx, { kind: "cooking-batch", cookingBatchId });
+      if (!gate) return null;
       const batch = await repo.readCookingBatch(tx, cookingBatchId);
       if (!batch) return null;
       const hashes = await repo.latestDeliveryHashes(
@@ -1402,19 +1448,22 @@ export function createBlockchainProofService(
       const id = await repo.createVersion(
         tx,
         { kind: "cooking-batches", cookingBatchId },
-        newVersion(
-          "COMPLETED",
-          batchPayload(
-            batch,
-            (lot) =>
-              hashes.get(lot.IngredientLot.DeliveryItem.deliveryId)?.hash ??
-              null,
-            (lot) =>
-              hashes.get(lot.IngredientLot.DeliveryItem.deliveryId)?.proofId ??
-              null,
+        {
+          ...newVersion(
+            "COMPLETED",
+            batchPayload(
+              batch,
+              (lot) =>
+                hashes.get(lot.IngredientLot.DeliveryItem.deliveryId)?.hash ??
+                null,
+              (lot) =>
+                hashes.get(lot.IngredientLot.DeliveryItem.deliveryId)
+                  ?.proofId ?? null,
+            ),
+            actorId,
           ),
-          actorId,
-        ),
+          ...gate,
+        },
       );
       return { kind: "cooking-batches", id };
     },
@@ -1494,6 +1543,8 @@ export function createBlockchainProofService(
     ): Promise<ProofRef | null> {
       if (!enabled() || (await repo.findSampleVersion(tx, sampleId, "STORED")))
         return null;
+      const gate = await allowed(tx, { kind: "sample", sampleId });
+      if (!gate) return null;
       const sample = await repo.readSample(tx, sampleId);
       if (!sample) return null;
       const cooking = await repo.latestCookingBatchHash(
@@ -1503,13 +1554,16 @@ export function createBlockchainProofService(
       const id = await repo.createVersion(
         tx,
         { kind: "retained-samples", retainedFoodSampleId: sampleId },
-        newVersion(
-          "STORED",
-          storedPayload(sample, cooking?.hash ?? null, {
-            cookingCompletedProofId: cooking?.proofId ?? null,
-          }),
-          actorId,
-        ),
+        {
+          ...newVersion(
+            "STORED",
+            storedPayload(sample, cooking?.hash ?? null, {
+              cookingCompletedProofId: cooking?.proofId ?? null,
+            }),
+            actorId,
+          ),
+          ...gate,
+        },
       );
       return { kind: "retained-samples", id };
     },
@@ -1729,7 +1783,7 @@ export function createBlockchainProofService(
       params: BlockchainProofVersionParamsDTO,
       principal: AuthPrincipal,
     ): Promise<BlockchainProofVersionResponseDTO> {
-      requireEnabled();
+      requireReadable();
       const { db, row } = await scopedVersion(params, principal, "verify");
       return verifyRow(db, row);
     },
@@ -2063,7 +2117,7 @@ export function createBlockchainProofService(
       const verifiedById = new Map<string, BlockchainProofVersionResponseDTO>();
       const checkedLinks = new Map<string, ProofLinkCheckDTO[]>();
       if (query.verify) {
-        requireEnabled();
+        requireReadable();
         const confirmed = proofRows.filter(
           (row) => row.transactionStatus === "CONFIRMED",
         );
@@ -2163,7 +2217,7 @@ export function createBlockchainProofService(
       // Classes without a grade exist in every school; pick one first.
       if (params.gradeId === null && schoolId === null)
         throw new HttpError(400, "Cần chọn trường để xem lớp chưa xếp khối");
-      if (query.verify) requireEnabled();
+      if (query.verify) requireReadable();
       const db = await connect();
       const subjects = await repo.gradeChainSubjects(db, {
         schoolId,
@@ -2197,7 +2251,7 @@ export function createBlockchainProofService(
       params: BlockchainProofPublicGradeParamsDTO,
       query: BlockchainProofPublicGradeChainQueryDTO,
     ): Promise<BlockchainProofChainResponseDTO> {
-      if (query.verify) requireEnabled();
+      if (query.verify) requireReadable();
       const db = await connect();
       const school = await publicSchool(db, params.schoolCode);
       const subjects = await repo.gradeChainSubjects(db, {
@@ -2221,7 +2275,7 @@ export function createBlockchainProofService(
       verify = false,
       options: { showOperational?: boolean } = {},
     ): Promise<BlockchainProofChainResponseDTO> {
-      if (verify) requireEnabled();
+      if (verify) requireReadable();
       const db = await connect();
       const subjects = await repo.chainSubjects(db, mealAllocationId, null);
       const chain = await buildChain(db, subjects, mealAllocationId, {
@@ -2252,7 +2306,7 @@ export function createBlockchainProofService(
       },
       verify = false,
     ): Promise<BlockchainProofChainResponseDTO> {
-      if (verify) requireEnabled();
+      if (verify) requireReadable();
       const db = await connect();
       const baseSubjects = await repo.gradeChainSubjects(db, query);
       const extra = query.extraSubjects;
@@ -2341,7 +2395,7 @@ export function createBlockchainProofService(
         query.verify ? "traceability.verify" : "traceability.view",
       );
       const schoolId = blockchainProofScope(principal);
-      if (query.verify) requireEnabled();
+      if (query.verify) requireReadable();
       const db = await connect();
       const subjects = await repo.chainSubjects(
         db,
@@ -2463,7 +2517,7 @@ export function createBlockchainProofService(
       return unreadableResult(row.transactionStatus);
     const configured = chain.contractAddress();
     if (
-      !enabled() ||
+      !readable() ||
       row.networkName !== network() ||
       (row.contractAddress &&
         configured &&

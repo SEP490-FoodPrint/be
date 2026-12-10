@@ -516,6 +516,8 @@ export type NewVersion = {
   networkName: string;
   contractAddress: string | null;
   createdByUserId: string;
+  /** Lần đổi chính sách của trường đã cho phép tạo bằng chứng này (BC-08). */
+  policyId: string | null;
 };
 
 function subjectData(subject: ProofSubject) {
@@ -1008,7 +1010,13 @@ export function createBlockchainProofRepository() {
           schoolId,
           subjectDate: new Date(`${date}T00:00:00.000Z`),
         },
-        select: { id: true, version: true, dataHash: true, snapshot: true },
+        select: {
+          id: true,
+          version: true,
+          dataHash: true,
+          snapshot: true,
+          policyId: true,
+        },
         orderBy: { version: "desc" },
       });
     },
