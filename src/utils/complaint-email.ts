@@ -16,6 +16,22 @@ export interface ComplaintEmailInput {
   comment?: { authorName: string; createdAt: Date; content: string } | null;
   /** Liên kết mở FoodPrint (origin giao diện); không có thì bỏ nút. */
   appUrl?: string | null;
+  /** Mã đơn trong hệ thống: có thì nút mở thẳng trang đơn của người gửi. */
+  complaintId?: string;
+}
+
+/** Đường dẫn trang đơn của người gửi theo loại đơn (đơn hệ thống đã bỏ nên về trang chủ). */
+export function complaintPagePath(
+  kind: ComplaintEmailKind,
+  complaintId?: string,
+): string {
+  if (!complaintId) return "/";
+  if (kind === "MEAL") return `/school/meal-complaints/${complaintId}`;
+  if (kind === "AUTHORITY")
+    return `/school/authority-complaints/${complaintId}`;
+  if (kind === "INGREDIENT")
+    return `/school/ingredient-feedback/${complaintId}`;
+  return "/";
 }
 
 /** Bên xử lý theo loại đơn, dạng viết giữa câu (đầu câu viết hoa chữ đầu). */
@@ -60,8 +76,17 @@ function contentOf(input: ComplaintEmailInput): LetterEmail {
     { label: "Mã đơn", value: input.code },
     { label: "Tiêu đề", value: input.title },
   ];
-  const action = (label: string) =>
-    input.appUrl ? { action: { label, url: input.appUrl } } : {};
+  const action = (label: string) => ({
+    action: input.appUrl
+      ? {
+          label,
+          url: new URL(
+            complaintPagePath(input.kind, input.complaintId),
+            input.appUrl,
+          ).toString(),
+        }
+      : null,
+  });
   const commentField = (label: string) =>
     input.comment
       ? [

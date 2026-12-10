@@ -13,7 +13,7 @@ import { applyWaitingWasteRates } from "../waste-rate-request/waste-rate-apply";
  */
 import { createHash } from "node:crypto";
 import type { Prisma, PrismaClient } from "../../generated/prisma/client";
-import { renderLetterEmail } from "../../utils/branded-email";
+import { appAction, renderLetterEmail } from "../../utils/branded-email";
 import { getPrisma } from "../../utils/database";
 import { formatDateDMY } from "../../utils/date-time";
 import { HttpError } from "../../utils/http-error";
@@ -200,6 +200,7 @@ export function createAutoSendService(
           { label: "Đợt", value: batch },
           { label: "Ngày giao", value: day },
         ],
+        action: appAction("Mở màn Đồ tươi", "/school/ingredient-orders"),
         outro: ["Email này được gửi tự động từ FoodPrint."],
       });
       const recipientKey = createHash("sha256")
@@ -252,6 +253,7 @@ export function createAutoSendService(
         ],
         bullets: missing,
         fields: [{ label: "Trường", value: school.name }],
+        action: appAction("Đặt mốc thời gian", "/school/meal-serving-times"),
         outro: ["Email này được gửi tự động từ FoodPrint."],
       });
       const recipientKey = createHash("sha256")
