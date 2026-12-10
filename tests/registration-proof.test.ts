@@ -19,6 +19,7 @@ import { testAdmin, testStaff } from "./helpers/authorization";
 /** Cổng chính sách BC-08 cho test: trường luôn ghi bằng chứng, chưa đổi chính sách lần nào. */
 const alwaysRecord = {
   decide: () => Promise.resolve({ record: true, policyId: null }),
+  stateAt: () => Promise.resolve("UNKNOWN" as const),
 };
 
 const APPLICANT = "11111111-1111-4111-8111-111111111111";

@@ -56,6 +56,7 @@ import { testStaff } from "./helpers/authorization";
 /** Cổng chính sách BC-08 cho test: trường luôn ghi bằng chứng, chưa đổi chính sách lần nào. */
 const alwaysRecord = {
   decide: () => Promise.resolve({ record: true, policyId: null }),
+  stateAt: () => Promise.resolve("UNKNOWN" as const),
 };
 
 const A = "11111111-1111-4111-8111-111111111111";
@@ -933,6 +934,7 @@ void test("BC-08: trường tắt blockchain thì không tạo bằng chứng m�
         subjects.push(subject.kind);
         return Promise.resolve({ record: false, policyId });
       },
+      stateAt: () => Promise.resolve("OFF" as const),
     },
   });
   assert.equal(await offGate.service.prepareDeliveryInspected(tx, A, B), null);
@@ -950,6 +952,7 @@ void test("BC-08: trường tắt blockchain thì không tạo bằng chứng m�
   const onGate = proofHarness({
     policy: {
       decide: () => Promise.resolve({ record: true, policyId }),
+      stateAt: () => Promise.resolve("ON" as const),
     },
   });
   await onGate.service.prepareDeliveryInspected(tx, A, B);
@@ -2633,6 +2636,95 @@ void test("a chain with no proof at all is not reported as intact", async () => 
   );
   assert.deepEqual(chain.nodes, []);
   assert.equal(chain.intact, false);
+});
+
+void test("BC-08: sealed steps without a proof say why, from the school's policy of that day", async () => {
+  const days: string[] = [];
+  const subjects = {
+    schoolId: C,
+    date: "2026-12-15",
+    cookingBatchIds: [B],
+    sampleIds: [],
+    deliveryIds: [A],
+    lotDeliveries: new Map(),
+    batchLots: new Map<string, Set<string>>(),
+    meal: {
+      gradeId: A,
+      gradeName: "Khối 3",
+      mealType: "LUNCH",
+      mealName: null,
+      portions: 30,
+      status: "DISTRIBUTED",
+      distributedAt: null,
+      classes: [],
+    },
+    steps: {
+      deliveries: [
+        {
+          id: A,
+          deliveryNo: "PG-1",
+          supplierName: "NCC",
+          status: "RECEIVED",
+          vehiclePlate: null,
+          // 23:00 UTC ngày 11/12 là sáng thứ Sáu 12/12 giờ Việt Nam: tuần còn bật.
+          expectedArrivalAt: "2026-12-11T23:00:00.000Z",
+          receivedAt: "2026-12-12T01:00:00.000Z",
+        },
+      ],
+      cookingBatches: [
+        {
+          id: B,
+          batchCode: "MN-1",
+          status: "COMPLETED",
+          dishes: ["Cơm"],
+          plannedPortions: 30,
+          allocatedPortions: 30,
+          completedAt: "2026-12-15T04:00:00.000Z",
+        },
+        {
+          id: C,
+          batchCode: "MN-2",
+          status: "COOKING",
+          dishes: ["Canh"],
+          plannedPortions: 30,
+          allocatedPortions: 30,
+          completedAt: null,
+        },
+      ],
+      retainedSamples: [],
+      distribution: { recordId: `${C}:2026-12-15`, date: "2026-12-15" },
+    },
+  };
+  const service = createBlockchainProofService({
+    policy: {
+      decide: () => Promise.resolve({ record: true, policyId: null }),
+      stateAt: (_db, school, day) => {
+        assert.equal(school, C);
+        days.push(day.toISOString().slice(0, 10));
+        // Trường tắt từ thứ Hai 14/12.
+        return Promise.resolve(day >= new Date("2026-12-14") ? "OFF" : "ON");
+      },
+    },
+    connect: () => Promise.resolve({} as never),
+    repository: {
+      chainSubjects: () => Promise.resolve(subjects),
+      listChain: () => Promise.resolve([]),
+    } as never,
+  });
+  const chain = await service.chain(
+    { mealAllocationId: A },
+    { verify: false },
+    verifier,
+  );
+  // The batch still cooking is not sealed, so it is not a gap.
+  assert.deepEqual(
+    chain.verification.coverage.gaps.map((gap) => [gap.kind, gap.reason]),
+    [
+      ["deliveries", "MISSING"],
+      ["cooking-batches", "POLICY_OFF"],
+    ],
+  );
+  assert.deepEqual(days.sort(), ["2026-12-12", "2026-12-15"]);
 });
 
 void test("grade meals keep a school to its own grades", async () => {
