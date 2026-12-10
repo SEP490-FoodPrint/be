@@ -13,7 +13,7 @@ import {
   authorizationTransaction,
   databaseOperation,
 } from "../../utils/authorization";
-import { renderLetterEmail } from "../../utils/branded-email";
+import { appAction, renderLetterEmail } from "../../utils/branded-email";
 import { getPrisma } from "../../utils/database";
 import { HttpError } from "../../utils/http-error";
 import { vietnamDate } from "../school-time-window/batch1-meal";
@@ -131,6 +131,7 @@ export function createMealPauseService(
     key: string,
     texts: PauseTexts,
     fields: { label: string; value: string }[],
+    action: { label: string; url: string } | null,
   ) {
     for (const recipient of recipients) {
       if (!recipient.email) continue;
@@ -140,6 +141,7 @@ export function createMealPauseService(
         greeting: `Kính gửi ${recipient.fullName},`,
         intro: texts.intro,
         fields,
+        action,
         outro: ["Email này được gửi tự động từ FoodPrint."],
       });
       const recipientKey = createHash("sha256")
@@ -174,6 +176,8 @@ export function createMealPauseService(
       `${row.id}:${key}:supplier`,
       supplier,
       fields,
+      // Trang đầu của NCC (danh mục nguyên liệu) có cảnh báo tạm dừng / trở lại bán trú.
+      appAction("Xem thông báo của trường", "/supplier/ingredient-catalog"),
     );
     await queue(
       db,
@@ -181,6 +185,8 @@ export function createMealPauseService(
       `${row.id}:${key}:parent`,
       parent,
       fields,
+      // Trang đầu của phụ huynh (tổng quan trường) có cảnh báo tạm dừng / trở lại bán trú.
+      appAction("Xem thông báo của trường", "/school/overview"),
     );
   }
 

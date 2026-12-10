@@ -19,7 +19,7 @@ import {
   databaseOperation,
   loadPrincipal,
 } from "../../utils/authorization";
-import { renderLetterEmail } from "../../utils/branded-email";
+import { appAction, renderLetterEmail } from "../../utils/branded-email";
 import { getPrisma } from "../../utils/database";
 import { HttpError } from "../../utils/http-error";
 import {
@@ -71,6 +71,15 @@ type Db = PrismaClient | Tx;
 export type Party =
   | { side: "SCHOOL"; schoolId: string }
   | { side: "SUPPLIER"; supplierId: string };
+
+/** Nút trong email tới yêu cầu chấm dứt hợp đồng, đúng màn của bên nhận (trường hoặc NCC). */
+const termLink = (label: string, side: TerminationSide, id: string) =>
+  appAction(
+    label,
+    side === "SCHOOL"
+      ? `/school/contract-terminations/${id}`
+      : `/supplier/contract-terminations/${id}`,
+  );
 
 const SIDE_LABEL: Record<TerminationSide, string> = {
   SCHOOL: "Nhà trường",
@@ -311,6 +320,8 @@ export function createContractTerminationService(
     key: string,
     message: {
       subject: string;
+      /** Nút dẫn tới màn chi tiết của bên nhận thư (trường hoặc NCC). */
+      action?: { label: string; url: string } | null;
       intro: string[];
       fields?: { label: string; value: string }[];
       bullets?: string[];
@@ -320,6 +331,7 @@ export function createContractTerminationService(
       if (!recipient.email) continue;
       const { html, text } = renderLetterEmail({
         title: message.subject,
+        action: message.action,
         preheader: message.intro[0] ?? message.subject,
         greeting: `Kính gửi ${recipient.fullName},`,
         intro: message.intro,
@@ -381,6 +393,7 @@ export function createContractTerminationService(
     const fields = baseFields(row);
 
     await email(db, await recipientsOf(db, other, row), `${id}:requested`, {
+      action: termLink("Xem yêu cầu chấm dứt hợp đồng", other, id),
       subject: row.urgent
         ? `[FoodPrint] ${school} chấm dứt khẩn hợp đồng với ${supplier}`
         : `[FoodPrint] ${SIDE_LABEL[side]} đề nghị hủy liên kết giữa ${school} và ${supplier}`,
@@ -405,6 +418,7 @@ export function createContractTerminationService(
       await repo.schoolRecipients(db, row.schoolId),
       `${id}:replace`,
       {
+        action: termLink("Xem yêu cầu chấm dứt hợp đồng", "SCHOOL", id),
         subject: row.urgent
           ? `[FoodPrint] Chấm dứt khẩn với ${supplier}: cần nhà cung cấp khác cho ${names.length} nguyên liệu`
           : `[FoodPrint] Hủy liên kết với ${supplier}: cần nhà cung cấp khác cho ${names.length} nguyên liệu`,
@@ -427,6 +441,7 @@ export function createContractTerminationService(
       await repo.nutritionRecipients(db, row.schoolId),
       `${id}:nutrition`,
       {
+        action: termLink("Chọn nguyên liệu thay thế", "SCHOOL", id),
         subject: `[FoodPrint] Cần chọn nguyên liệu thay thế: hợp đồng với ${supplier} ${row.urgent ? "chấm dứt hôm nay" : "sắp kết thúc"}`,
         intro: [
           when,
@@ -772,6 +787,7 @@ export function createContractTerminationService(
         await recipientsOf(db, other, current),
         `${id}:withdrawn`,
         {
+          action: termLink("Xem yêu cầu chấm dứt hợp đồng", other, id),
           subject:
             `[FoodPrint] Đã rút yêu cầu chấm dứt hợp đồng ${current.contract.number ?? ""}`.trim(),
           intro: [
@@ -815,6 +831,7 @@ export function createContractTerminationService(
           await recipientsOf(db, side, current),
           `${id}:acknowledged`,
           {
+            action: termLink("Xem yêu cầu chấm dứt hợp đồng", side, id),
             subject: `[FoodPrint] ${SIDE_LABEL[otherSide(side)]} đã xác nhận yêu cầu chấm dứt hợp đồng`,
             intro: [
               `${SIDE_LABEL[otherSide(side)]} đã xác nhận nhận được yêu cầu chấm dứt hợp đồng.`,
@@ -1257,6 +1274,7 @@ export function createContractTerminationService(
       await repo.supplierRecipients(db, row.supplierId),
       `${id}:completed`,
       {
+        action: termLink("Xem hợp đồng đã kết thúc", "SUPPLIER", id),
         subject: `[FoodPrint] Hợp đồng với ${school} đã kết thúc`,
         intro: [
           ended,
@@ -1282,6 +1300,7 @@ export function createContractTerminationService(
       await repo.schoolRecipients(db, row.schoolId),
       `${id}:completed-school`,
       {
+        action: termLink("Xem kết quả chấm dứt hợp đồng", "SCHOOL", id),
         subject: `[FoodPrint] Hợp đồng với ${supplier} đã kết thúc`,
         intro: [
           ended,
@@ -1298,6 +1317,7 @@ export function createContractTerminationService(
         await repo.nutritionRecipients(db, row.schoolId),
         `${id}:completed-nutrition`,
         {
+          action: termLink("Chọn lại món", "SCHOOL", id),
           subject: `[FoodPrint] Cần chọn lại món: hợp đồng với ${supplier} đã kết thúc`,
           intro: [
             ended,
@@ -1373,6 +1393,11 @@ export function createContractTerminationService(
           ],
           `${pause.id}:resume:${dayKey}`,
           {
+            action: termLink(
+              "Xem việc cần hoàn tất",
+              "SCHOOL",
+              pause.terminationId,
+            ),
             subject: `[FoodPrint] Sắp bán trú trở lại (${warning.day}) nhưng còn việc chưa xong`,
             intro: [
               `Nhà trường sẽ ăn bán trú trở lại bình thường vào ${warning.day}. Hiện còn những việc dưới đây chưa xong, vui lòng hoàn tất trước ngày này để bữa ăn không bị gián đoạn.`,
@@ -1528,6 +1553,7 @@ export function createContractTerminationService(
             await recipientsOf(db, other, row),
             `${row.id}:ack:${day}`,
             {
+              action: termLink("Mở và bấm Đã nhận thông báo", other, row.id),
               subject: `[FoodPrint] Nhắc: chưa bấm "Đã nhận thông báo" về việc chấm dứt hợp đồng giữa ${row.contract.school.name} và ${row.contract.supplier.name}`,
               intro: [
                 `${SIDE_LABEL[side]} đã đề nghị hủy liên kết. Hợp đồng vẫn dùng được đến hết ngày ${formatDay(row.effectiveOn)}.`,
@@ -1566,6 +1592,7 @@ export function createContractTerminationService(
             ],
             `${row.id}:replace:${day}`,
             {
+              action: termLink("Chọn nguyên liệu thay thế", "SCHOOL", row.id),
               subject: `[FoodPrint] Nhắc: còn ${missing.length} nguyên liệu chưa có nguyên liệu thay thế`,
               intro: [
                 `Hợp đồng với ${row.contract.supplier.name} kết thúc sau ngày ${formatDay(row.effectiveOn)}. Các nguyên liệu dưới đây chưa có nguyên liệu thay thế.`,

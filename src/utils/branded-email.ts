@@ -99,6 +99,27 @@ export function readEmailAppUrl(): string | null {
   }
 }
 
+/**
+ * Link tới một màn của web FoodPrint (gốc `CLIENT_URL` + đường dẫn FE, ví dụ `/school/menu-approval`);
+ * cấu hình `CLIENT_URL` sai thì `null` (email bỏ nút).
+ */
+export function appLink(path: string): string | null {
+  try {
+    return `${readClientOrigin()}${path.startsWith("/") ? path : `/${path}`}`;
+  } catch {
+    return null;
+  }
+}
+
+/** Nút đích tới màn `path` (mặc định trang chủ); thiếu `CLIENT_URL` hợp lệ thì `null` (email không có nút). */
+export function appAction(
+  label: string,
+  path = "/",
+): { label: string; url: string } | null {
+  const url = appLink(path);
+  return url ? { label, url } : null;
+}
+
 /** Một trường thông tin trong thư: nhãn in đậm; `block` đặt giá trị xuống dòng (nội dung dài). */
 export interface LetterField {
   label: string;
@@ -122,7 +143,11 @@ export interface LetterEmail {
   outro?: string[];
   /** Dòng phụ nhỏ, màu nhạt, ngay trên nút. */
   note?: string;
-  action?: { label: string; url: string };
+  /**
+   * Nút dẫn vào web. Bỏ trống: tự thêm nút "Mở FoodPrint" tới trang chủ web (`CLIENT_URL`) để mọi email đều có đường vào
+   * web; `null`: không có nút. Nên truyền `appLink(...)` tới đúng màn liên quan.
+   */
+  action?: { label: string; url: string } | null;
 }
 
 export function renderLetterEmail(
@@ -130,7 +155,14 @@ export function renderLetterEmail(
   options: { logoUrl?: string | null; year?: number } = {},
 ): { html: string; text: string } {
   const year = options.year ?? new Date().getFullYear();
-  const actionUrl = safeUrl(email.action?.url);
+  const action =
+    email.action === undefined
+      ? (() => {
+          const url = readEmailAppUrl();
+          return url ? { label: "Mở FoodPrint", url } : null;
+        })()
+      : email.action;
+  const actionUrl = safeUrl(action?.url);
   // Link logo (Cloudinary / `EMAIL_LOGO_URL`) từ `readEmailLogoUrl`; không có thì nhúng inline (`cid:`, mailer đính kèm).
   const logoSrc = options.logoUrl
     ? escapeHtml(options.logoUrl)
@@ -157,12 +189,12 @@ export function renderLetterEmail(
     ? `<ul class="fp-p" style="margin:0 0 16px;padding-left:22px;font-size:16px;line-height:1.65;color:${BRAND.text};">${email.bullets.map((item) => `<li>${escapeHtml(item)}</li>`).join("")}</ul>`
     : "";
   const actionHtml =
-    actionUrl && email.action
+    actionUrl && action
       ? `<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="margin:8px 0 22px;">
             <tr><td align="center">
               <table role="presentation" class="fp-btn-table" cellpadding="0" cellspacing="0" style="margin:0 auto;">
                 <tr><td align="center" bgcolor="${BRAND.primary}" style="border-radius:12px;background:${BRAND.primary};">
-                  <a class="fp-btn" href="${escapeHtml(actionUrl)}" target="_blank" rel="noopener" style="display:inline-block;min-width:260px;padding:15px 32px;font-size:16px;font-weight:700;line-height:1.4;color:#ffffff;text-decoration:none;border-radius:12px;text-align:center;">${escapeHtml(email.action.label)}</a>
+                  <a class="fp-btn" href="${escapeHtml(actionUrl)}" target="_blank" rel="noopener" style="display:inline-block;min-width:260px;padding:15px 32px;font-size:16px;font-weight:700;line-height:1.4;color:#ffffff;text-decoration:none;border-radius:12px;text-align:center;">${escapeHtml(action.label)}</a>
                 </td></tr>
               </table>
             </td></tr>
@@ -233,9 +265,7 @@ export function renderLetterEmail(
       : []),
     ...(email.outro ?? []).flatMap((item) => [item, ""]),
     ...(email.note ? [email.note, ""] : []),
-    ...(actionUrl && email.action
-      ? [`${email.action.label}: ${actionUrl}`, ""]
-      : []),
+    ...(actionUrl && action ? [`${action.label}: ${actionUrl}`, ""] : []),
     "Trân trọng,",
     `${BRAND.name}.`,
     "",
