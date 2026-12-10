@@ -48,3 +48,7 @@ Gom chung nhánh này theo yêu cầu của chủ dự án. NCC đổi nguyên l
 - L3: là gia vị chung của bữa từ hôm nay trở đi.
 
 Hợp đồng `DRAFT`, `CLOSED` hoặc đã quá hạn không khóa. Lô gia vị và đồ khô còn trong kho không tính là liên kết. Khóa cũ theo đơn hàng và chuyến giao chạy trước. Mở lại nguyên liệu và đổi đơn vị chuẩn không đổi. Thông báo nêu tối đa 3 tên trường; muốn ngừng cung cấp thì chấm dứt hợp đồng trước.
+
+## Sửa lỗi BUG-7 (đổi món trong thực đơn nháp có gia vị)
+
+Khi sửa món đã dùng (tạo phiên bản mới) mà thực đơn nháp chứa món có bữa còn gia vị, việc đổi sang bản mới phải ghi lại gia vị của bữa thành công. Trước đây API trả 503 vì dữ liệu gia vị tính lại từ công thức còn kèm tên gia vị, trong khi bảng `menu_meal_seasonings` không có cột này. Hành vi, API và schema khác không đổi.

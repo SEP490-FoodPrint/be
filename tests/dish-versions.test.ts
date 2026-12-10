@@ -795,8 +795,7 @@ void test("6. replaceDishInEditableMenus updates only editable days, keeps appro
   ];
   const recipeCalls: { dishIds: string[]; gradeIds: readonly string[] }[] = [];
   const writtenIngredients: { menuDayId: string; dishId: string }[] = [];
-  const writtenSeasonings: { menuDayId: string; ingredientEntryId: string }[] =
-    [];
+  const writtenSeasonings: Record<string, unknown>[] = [];
 
   const tx = {
     menuDay: {
@@ -905,17 +904,9 @@ void test("6. replaceDishInEditableMenus updates only editable days, keeps appro
     },
     menuMealSeasoning: {
       deleteMany: () => Promise.resolve({ count: 1 }),
-      createMany: ({
-        data,
-      }: {
-        data: { menuDayId: string; ingredientEntryId: string }[];
-      }) => {
-        writtenSeasonings.push(
-          ...data.map((r) => ({
-            menuDayId: r.menuDayId,
-            ingredientEntryId: r.ingredientEntryId,
-          })),
-        );
+      createMany: ({ data }: { data: Record<string, unknown>[] }) => {
+        // Ghi lại nguyên dòng để bắt field không thuộc bảng (BUG-7: `name`).
+        writtenSeasonings.push(...data);
         return Promise.resolve({ count: data.length });
       },
     },
@@ -1001,6 +992,15 @@ void test("6. replaceDishInEditableMenus updates only editable days, keeps appro
   ]);
   assert.equal(writtenIngredients.length, 2);
   assert.equal(writtenSeasonings.length, 2);
+  // Chỉ đúng cột của menu_meal_seasonings; `name` từ công thức không được ghi.
+  for (const row of writtenSeasonings)
+    assert.deepEqual(row, {
+      menuDayId: row.menuDayId,
+      schoolMealId: lunchId,
+      ingredientEntryId: id(9),
+      quantityPerPortion: "2",
+      unit: "g",
+    });
   void otherDishId;
 });
 
