@@ -16,6 +16,12 @@ import {
 import type { VersionRow } from "../src/modules/blockchain-proof/blockchain-proof.repository";
 import { testAdmin, testStaff } from "./helpers/authorization";
 
+/** Cổng chính sách BC-08 cho test: trường luôn ghi bằng chứng, chưa đổi chính sách lần nào. */
+const alwaysRecord = {
+  decide: () => Promise.resolve({ record: true, policyId: null }),
+  stateAt: () => Promise.resolve("UNKNOWN" as const),
+};
+
 const APPLICANT = "11111111-1111-4111-8111-111111111111";
 const REQUEST = "22222222-2222-4222-8222-222222222222";
 const ADMIN = "33333333-3333-4333-8333-333333333333";
@@ -169,6 +175,7 @@ function harness(options: { enabled?: boolean } = {}) {
       Promise.resolve(txStates.get(txHash) ?? { state: "missing" }),
   };
   const service = createBlockchainProofService({
+    policy: alwaysRecord,
     connect: () => Promise.resolve({} as never),
     repository: repository as never,
     chain,

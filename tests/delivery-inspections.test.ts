@@ -558,6 +558,8 @@ function decisionFixture(
     ingredientEntry: { findMany: () => Promise.resolve([]) },
     schoolDeliveryInspectionRole: { findMany: () => Promise.resolve([]) },
     deliveryInspectionRole: { createMany: () => Promise.resolve({ count: 4 }) },
+    // BC-08: trường chưa đổi chính sách blockchain lần nào (mặc định ghi).
+    schoolBlockchainPolicy: { findFirst: () => Promise.resolve(null) },
     blockchainProof: {
       count: () => Promise.resolve(0),
       findFirst: () => Promise.resolve(null),
@@ -1267,6 +1269,8 @@ void test("standalone deliveries list, inspect, attach IngredientEntry on final 
       school: {
         findUnique: () => Promise.resolve({ status: "ACTIVE" }),
       },
+      // BC-08: trường chưa đổi chính sách blockchain lần nào (mặc định ghi).
+      schoolBlockchainPolicy: { findFirst: () => Promise.resolve(null) },
       blockchainProof: {
         count: () => Promise.resolve(0),
         findFirst: () => Promise.resolve(null),
@@ -2211,6 +2215,8 @@ function v1InspectionFixture() {
         throw new Error("DeliveryItem not found");
       },
     },
+    // BC-08: trường chưa đổi chính sách blockchain lần nào (mặc định ghi).
+    schoolBlockchainPolicy: { findFirst: () => Promise.resolve(null) },
     blockchainProof: {
       count: () => Promise.resolve(0),
       findFirst: () => Promise.resolve(null),

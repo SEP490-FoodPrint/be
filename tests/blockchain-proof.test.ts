@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import type { ProofPolicyGate } from "../src/modules/school-blockchain-policy/school-blockchain-policy.service";
 import { test } from "node:test";
 import { id as keccakId } from "ethers";
 import { Prisma, type PrismaClient } from "../src/generated/prisma/client";
@@ -51,6 +52,12 @@ import {
   SEALED_MESSAGE,
 } from "../src/modules/blockchain-proof/sealed-record";
 import { testStaff } from "./helpers/authorization";
+
+/** Cổng chính sách BC-08 cho test: trường luôn ghi bằng chứng, chưa đổi chính sách lần nào. */
+const alwaysRecord = {
+  decide: () => Promise.resolve({ record: true, policyId: null }),
+  stateAt: () => Promise.resolve("UNKNOWN" as const),
+};
 
 const A = "11111111-1111-4111-8111-111111111111";
 const B = "22222222-2222-4222-8222-222222222222";
@@ -267,6 +274,10 @@ type Stored = VersionRow & { snapshot: Prisma.JsonValue };
 function proofHarness(
   options: {
     enabled?: boolean;
+    /** null: không có hợp đồng để đọc (chưa deploy). */
+    contract?: string | null;
+    /** Cổng chính sách BC-08; mặc định luôn ghi. */
+    policy?: ProofPolicyGate;
     onChain?: Map<string, string>;
     failRead?: boolean;
     failAnchor?: boolean;
@@ -823,7 +834,8 @@ function proofHarness(
     listChain: () => Promise.resolve(versions),
   };
   const chain: ProofChain = {
-    contractAddress: () => "0xRegistry",
+    contractAddress: () =>
+      options.contract === undefined ? "0xRegistry" : options.contract,
     read: (recordId) =>
       options.failRead
         ? Promise.reject(new Error("RPC down at https://rpc.example/key"))
@@ -853,6 +865,7 @@ function proofHarness(
       Promise.resolve(txStates.get(txHash) ?? { state: "missing" }),
   };
   const service = createBlockchainProofService({
+    policy: options.policy ?? alwaysRecord,
     connect: () => Promise.resolve({} as never),
     repository: repository as never,
     chain,
@@ -896,9 +909,56 @@ void test("disabled blockchain never touches the version repository", async () =
   assert.equal(await h.service.prepareSampleStored(tx, C, B), null);
   assert.equal(await h.service.prepareSampleDisposed(tx, C, B), null);
   assert.equal(h.versions.length, 0);
+  // BC-08 (D3): tắt ghi không chặn kiểm chứng; chỉ thiếu hợp đồng để đọc mới chặn.
   await assert.rejects(
     () => h.service.verify({ kind: "deliveries", versionId: A }, verifier),
-    { statusCode: 409, message: "Chức năng blockchain đang tắt" },
+    { statusCode: 404 },
+  );
+  const noContract = proofHarness({ contract: null });
+  await assert.rejects(
+    () =>
+      noContract.service.verify({ kind: "deliveries", versionId: A }, verifier),
+    {
+      statusCode: 409,
+      message: "Chưa cấu hình hợp đồng blockchain để kiểm chứng",
+    },
+  );
+});
+
+void test("BC-08: trường tắt blockchain thì không tạo bằng chứng mới; trường bật thì ghi lần đổi đã áp dụng", async () => {
+  const policyId = "00000000-0000-4000-8000-0000000000f0";
+  const subjects: string[] = [];
+  const offGate = proofHarness({
+    policy: {
+      decide: (_tx, subject) => {
+        subjects.push(subject.kind);
+        return Promise.resolve({ record: false, policyId });
+      },
+      stateAt: () => Promise.resolve("OFF" as const),
+    },
+  });
+  assert.equal(await offGate.service.prepareDeliveryInspected(tx, A, B), null);
+  assert.equal(await offGate.service.prepareDeliveryDeclared(tx, A, B), null);
+  assert.equal(await offGate.service.prepareCookingCompleted(tx, B, B), null);
+  assert.equal(await offGate.service.prepareSampleStored(tx, C, B), null);
+  assert.equal(offGate.versions.length, 0);
+  assert.deepEqual(subjects, [
+    "delivery",
+    "delivery",
+    "cooking-batch",
+    "sample",
+  ]);
+
+  const onGate = proofHarness({
+    policy: {
+      decide: () => Promise.resolve({ record: true, policyId }),
+      stateAt: () => Promise.resolve("ON" as const),
+    },
+  });
+  await onGate.service.prepareDeliveryInspected(tx, A, B);
+  assert.equal(
+    (onGate.versions[0] as unknown as { policyId: string | null }).policyId,
+    policyId,
   );
 });
 
@@ -1142,6 +1202,7 @@ void test("dueAnchors picks prepared, backed-off failed and stuck submitted proo
     },
   };
   const service = createBlockchainProofService({
+    policy: alwaysRecord,
     connect: () => Promise.resolve({} as never),
     repository: repository as never,
     enabled: () => true,
@@ -1167,6 +1228,7 @@ void test("dueAnchors picks prepared, backed-off failed and stuck submitted proo
   assert.deepEqual(await service.dueAnchors(now, 2).then((r) => r.length), 2);
 
   const off = createBlockchainProofService({
+    policy: alwaysRecord,
     repository: repository as never,
     enabled: () => false,
   });
@@ -1288,6 +1350,7 @@ void test("verify returns FAILED when the chain is unreachable", async () => {
   const ref = (await h.service.prepareDeliveryInspected(tx, A, B))!;
   await h.service.anchorVersion(ref);
   const down = createBlockchainProofService({
+    policy: alwaysRecord,
     connect: () => Promise.resolve({} as never),
     repository: {
       findVersion: () => Promise.resolve(h.versions[0]),
@@ -1430,6 +1493,7 @@ void test("a chain pass labels proofs that were never anchored instead of leavin
 
 void test("verify hides versions outside the school scope", async () => {
   const service = createBlockchainProofService({
+    policy: alwaysRecord,
     connect: () => Promise.resolve({} as never),
     repository: {
       findVersion: (_db: unknown, _k: string, _id: string, scope: unknown) => {
@@ -1438,6 +1502,9 @@ void test("verify hides versions outside the school scope", async () => {
       },
     } as never,
     enabled: () => true,
+    // Verification needs a readable contract; without one the 409 comes first and
+    // the test would depend on the machine's own blockchain settings.
+    chain: { contractAddress: () => "0xRegistry" } as never,
   });
   await assert.rejects(
     () => service.verify({ kind: "deliveries", versionId: A }, verifier),
@@ -2008,6 +2075,7 @@ void test("TC19-8 / TC19-42: grade meals preserve codes and resolve display name
     blockchainProof: { findMany: () => Promise.resolve([]) },
   } as unknown as PrismaClient;
   const service = createBlockchainProofService({
+    policy: alwaysRecord,
     connect: () => Promise.resolve(db),
     repository,
     enabled: () => false,
@@ -2383,6 +2451,7 @@ void test("a meal chain ignores other meals' batches in the school-day distribut
 void test("suppliers see only their own declarations and no other proof kind", async () => {
   const scopes: unknown[] = [];
   const service = createBlockchainProofService({
+    policy: alwaysRecord,
     connect: () => Promise.resolve({} as never),
     repository: {
       listVersions: (_db: unknown, _k: string, _r: string, scope: unknown) => {
@@ -2463,6 +2532,7 @@ void test("chain API lists a meal's proofs in scope and flags a broken link", as
   };
   const seen: unknown[] = [];
   const service = createBlockchainProofService({
+    policy: alwaysRecord,
     connect: () => Promise.resolve({} as never),
     repository: {
       chainSubjects: (_db: unknown, id: string, school: unknown) => {
@@ -2472,6 +2542,8 @@ void test("chain API lists a meal's proofs in scope and flags a broken link", as
       listChain: () => Promise.resolve(h.versions),
     } as never,
     enabled: () => false,
+    // Chưa có hợp đồng để đọc (BC-08: chỉ điều này chặn kiểm chứng, không phải công tắc ghi).
+    chain: { contractAddress: () => null } as never,
   });
   const chain = await service.chain(
     { mealAllocationId: A },
@@ -2503,7 +2575,7 @@ void test("chain API lists a meal's proofs in scope and flags a broken link", as
     () => service.chain({ mealAllocationId: B }, { verify: false }, verifier),
     { statusCode: 404 },
   );
-  // Verifying needs the chain switched on and the verify permission.
+  // Verifying needs a contract to read and the verify permission.
   await assert.rejects(
     () => service.chain({ mealAllocationId: A }, { verify: true }, verifier),
     { statusCode: 409 },
@@ -2548,6 +2620,7 @@ void test("a chain with no proof at all is not reported as intact", async () => 
     },
   };
   const service = createBlockchainProofService({
+    policy: alwaysRecord,
     connect: () => Promise.resolve({} as never),
     repository: {
       chainSubjects: (_db: unknown, id: string) =>
@@ -2565,9 +2638,99 @@ void test("a chain with no proof at all is not reported as intact", async () => 
   assert.equal(chain.intact, false);
 });
 
+void test("BC-08: sealed steps without a proof say why, from the school's policy of that day", async () => {
+  const days: string[] = [];
+  const subjects = {
+    schoolId: C,
+    date: "2026-12-15",
+    cookingBatchIds: [B],
+    sampleIds: [],
+    deliveryIds: [A],
+    lotDeliveries: new Map(),
+    batchLots: new Map<string, Set<string>>(),
+    meal: {
+      gradeId: A,
+      gradeName: "Khối 3",
+      mealType: "LUNCH",
+      mealName: null,
+      portions: 30,
+      status: "DISTRIBUTED",
+      distributedAt: null,
+      classes: [],
+    },
+    steps: {
+      deliveries: [
+        {
+          id: A,
+          deliveryNo: "PG-1",
+          supplierName: "NCC",
+          status: "RECEIVED",
+          vehiclePlate: null,
+          // 23:00 UTC ngày 11/12 là sáng thứ Sáu 12/12 giờ Việt Nam: tuần còn bật.
+          expectedArrivalAt: "2026-12-11T23:00:00.000Z",
+          receivedAt: "2026-12-12T01:00:00.000Z",
+        },
+      ],
+      cookingBatches: [
+        {
+          id: B,
+          batchCode: "MN-1",
+          status: "COMPLETED",
+          dishes: ["Cơm"],
+          plannedPortions: 30,
+          allocatedPortions: 30,
+          completedAt: "2026-12-15T04:00:00.000Z",
+        },
+        {
+          id: C,
+          batchCode: "MN-2",
+          status: "COOKING",
+          dishes: ["Canh"],
+          plannedPortions: 30,
+          allocatedPortions: 30,
+          completedAt: null,
+        },
+      ],
+      retainedSamples: [],
+      distribution: { recordId: `${C}:2026-12-15`, date: "2026-12-15" },
+    },
+  };
+  const service = createBlockchainProofService({
+    policy: {
+      decide: () => Promise.resolve({ record: true, policyId: null }),
+      stateAt: (_db, school, day) => {
+        assert.equal(school, C);
+        days.push(day.toISOString().slice(0, 10));
+        // Trường tắt từ thứ Hai 14/12.
+        return Promise.resolve(day >= new Date("2026-12-14") ? "OFF" : "ON");
+      },
+    },
+    connect: () => Promise.resolve({} as never),
+    repository: {
+      chainSubjects: () => Promise.resolve(subjects),
+      listChain: () => Promise.resolve([]),
+    } as never,
+  });
+  const chain = await service.chain(
+    { mealAllocationId: A },
+    { verify: false },
+    verifier,
+  );
+  // The batch still cooking is not sealed, so it is not a gap.
+  assert.deepEqual(
+    chain.verification.coverage.gaps.map((gap) => [gap.kind, gap.reason]),
+    [
+      ["deliveries", "MISSING"],
+      ["cooking-batches", "POLICY_OFF"],
+    ],
+  );
+  assert.deepEqual(days.sort(), ["2026-12-12", "2026-12-15"]);
+});
+
 void test("grade meals keep a school to its own grades", async () => {
   const queries: unknown[] = [];
   const service = createBlockchainProofService({
+    policy: alwaysRecord,
     connect: () => Promise.resolve({} as never),
     repository: {
       listGradeMeals: (_db: unknown, query: unknown) => {
@@ -2684,7 +2847,7 @@ void test("public journey hides operational details and never saves a check", as
       ),
     { statusCode: 404 },
   );
-  const disabled = proofHarness({ enabled: false });
+  const disabled = proofHarness({ contract: null });
   await assert.rejects(
     () =>
       disabled.service.publicGradeChain(
@@ -3138,7 +3301,7 @@ void test("trace verify re-hashes live business data for every confirmed proof i
   assert.equal(h.saved.length, 2);
 
   // Blockchain tắt: verify bị chặn 409, xem không verify vẫn hoạt động.
-  const off = proofHarness({ enabled: false });
+  const off = proofHarness({ contract: null });
   await assert.rejects(
     () =>
       off.service.trace(
