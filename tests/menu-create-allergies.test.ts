@@ -1444,6 +1444,32 @@ for (const existing of [false, true])
     assert.deepEqual(f.counts(), { committedWrites: 1, allergyReads: 1 });
   });
 
+void test("POST does not treat a substitute dish that still has the allergen as covered", async (t) => {
+  const f = fixture(t);
+  const original = f.menu.menuDays[0].menuDayDishes[0];
+  // Món thay thế vẫn dùng đúng nguyên liệu gây dị ứng của món gốc.
+  f.menu.menuDays[0].menuDayDishes.push({
+    ...original,
+    dishId: id(21),
+    Dish: { ...original.Dish, id: id(21), name: "Alternative" },
+  });
+  f.menu.menuDays[0].portionGroups = [
+    {
+      id: id(20),
+      schoolMeal: { code: "LUNCH" },
+      isDefault: false,
+      avoidances: [{ ingredientEntryId: id(10) }],
+      dishes: [{ dishId: id(21) }],
+    },
+  ] as (typeof f.menu.menuDays)[0]["portionGroups"];
+  const result = await f.service.create(f.input, f.principal);
+  assert.equal(result.hasUnresolvedAllergies, true);
+  assert.equal(
+    result.allergyChecks[0].conflicts[0].coveredBySeparateGroup,
+    false,
+  );
+});
+
 void test("POST keeps regular and substitute dishes and identifies an uncovered shared-seasoning allergy", async (t) => {
   const f = fixture(t);
   const original = f.menu.menuDays[0].menuDayDishes[0];

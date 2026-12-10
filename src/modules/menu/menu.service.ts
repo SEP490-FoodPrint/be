@@ -193,6 +193,8 @@ export async function reviewMenuAllergies(
           ingredientId: ingredient.id,
           ingredientEntryId: entryId,
           ingredientName: ingredient.name,
+          // Nhóm suất riêng chỉ "che" được xung đột khi chính các món của nhóm không còn chứa nguyên liệu đó
+          // (kể cả món thay thế có nguyên liệu trùng tên với dị ứng).
           coveredBySeparateGroup: day.portionGroups.some(
             (group) =>
               group.mealType === mealType &&
@@ -204,6 +206,21 @@ export async function reviewMenuAllergies(
                   allergenName: matches[0].IngredientEntry.Ingredient.name,
                 },
                 ingredient.name,
+              ) &&
+              !group.dishes.some(({ dishId }) =>
+                day.menuDayDishes.some(
+                  (dish) =>
+                    dish.dishId === dishId &&
+                    dish.mealType === mealType &&
+                    dish.ingredients.some(
+                      (line) =>
+                        line.ingredientId === ingredient.id ||
+                        allergenMatches(
+                          matches[0].IngredientEntry.Ingredient.name,
+                          line.ingredient.name,
+                        ),
+                    ),
+                ),
               ),
           ),
           affectedClasses: affectedStudentsByClass(matches),
