@@ -1701,9 +1701,10 @@ model School {
   cookingBatches              CookingBatch[]                  @relation("cooking_batches_school_id__schools")
   cookingBatchGroups          CookingBatchGroup[]             @relation("cooking_batch_groups_school_id__schools")
 
-  blockchainProofs  BlockchainProof[]  @relation("blockchain_proofs_school_id__schools")
-  recordCorrections RecordCorrection[]
-  auditLogs         AuditLog[]
+  blockchainProofs   BlockchainProof[]        @relation("blockchain_proofs_school_id__schools")
+  recordCorrections  RecordCorrection[]
+  auditLogs          AuditLog[]
+  blockchainPolicies SchoolBlockchainPolicy[]
 
   @@unique([code])
   @@index([locationId], map: "idx_schools_location_id")
@@ -2015,6 +2016,8 @@ model User {
   requestedRecordCorrections           RecordCorrection[]             @relation("record_corrections_requested_by")
   decidedRecordCorrections             RecordCorrection[]             @relation("record_corrections_decided_by")
   auditLogs                            AuditLog[]                     @relation("audit_logs_actor")
+  requestedBlockchainPolicies          SchoolBlockchainPolicy[]       @relation("school_blockchain_policies_requested_by")
+  cancelledBlockchainPolicies          SchoolBlockchainPolicy[]       @relation("school_blockchain_policies_cancelled_by")
 
   @@unique([username], map: "uq_users_non_staff_username", where: raw("((role_code)::text <> 'INGREDIENT_SUPPLIER_STAFF'::text)"))
   @@unique([supplierId, username], map: "uq_users_supplier_username", where: raw("supplier_id IS NOT NULL"))
@@ -3096,6 +3099,9 @@ model BlockchainProof {
   createdAt             DateTime                     @default(now()) @map("created_at") @db.Timestamptz(6)
   updatedAt             DateTime                     @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
   previousProof         BlockchainProof?             @relation("blockchain_proofs_previous", fields: [previousProofId], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  /// Chính sách của trường đã áp dụng khi tạo bằng chứng (specs/school-blockchain-policy, BC-08).
+  policyId              String?                      @map("policy_id") @db.Uuid
+  policy                SchoolBlockchainPolicy?      @relation(fields: [policyId], references: [id], onDelete: Restrict, onUpdate: NoAction, map: "fk_blockchain_proofs_policy")
   nextProofs            BlockchainProof[]            @relation("blockchain_proofs_previous")
   RegistrationRequest   RegistrationRequest?         @relation("blockchain_proofs_registration_request_id__registration_requests", fields: [registrationRequestId], references: [id], onDelete: Restrict, onUpdate: NoAction)
   Delivery              Delivery?                    @relation("blockchain_proofs_delivery_id__deliveries", fields: [deliveryId], references: [id], onDelete: Restrict, onUpdate: NoAction)
@@ -3115,6 +3121,7 @@ model BlockchainProof {
   @@unique([retainedFoodSampleId, eventType], map: "uq_blockchain_proofs_sample_event")
   @@unique([schoolId, subjectDate, version], map: "uq_blockchain_proofs_distribution_version")
   @@unique([transactionHash], map: "uq_blockchain_proofs_tx_hash", where: raw("transaction_hash IS NOT NULL"))
+  @@index([policyId], map: "idx_blockchain_proofs_policy")
   @@index([transactionStatus], map: "idx_blockchain_proofs_status")
   @@map("blockchain_proofs")
   @@schema("foodprint")
@@ -3601,5 +3608,29 @@ model AuditLog {
   @@index([schoolId, actorUserId, occurredAt(sort: Desc)], map: "idx_audit_logs_school_actor")
   @@index([schoolId, action, occurredAt(sort: Desc)], map: "idx_audit_logs_school_action")
   @@map("audit_logs")
+  @@schema("foodprint")
+}
+
+/// Lịch sử bật/tắt ghi bằng chứng blockchain của trường (specs/school-blockchain-policy, BC-08).
+/// Mỗi dòng có hiệu lực từ một Thứ Hai; dòng mới nhất không huỷ có effective_from <= ngày nghiệp vụ
+/// quyết định ngày đó có ghi hay không. Trigger chỉ cho huỷ, không cho sửa hay xoá.
+model SchoolBlockchainPolicy {
+  id                String            @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  schoolId          String            @map("school_id") @db.Uuid
+  blockchainEnabled Boolean           @map("blockchain_enabled")
+  effectiveFrom     DateTime          @map("effective_from") @db.Date
+  reason            String            @db.VarChar(500)
+  requestedByUserId String            @map("requested_by_user_id") @db.Uuid
+  requestedAt       DateTime          @default(now()) @map("requested_at") @db.Timestamptz(6)
+  cancelledByUserId String?           @map("cancelled_by_user_id") @db.Uuid
+  cancelledAt       DateTime?         @map("cancelled_at") @db.Timestamptz(6)
+  school            School            @relation(fields: [schoolId], references: [id], onDelete: Restrict, onUpdate: NoAction, map: "fk_school_blockchain_policies_school")
+  requestedBy       User              @relation("school_blockchain_policies_requested_by", fields: [requestedByUserId], references: [id], onDelete: Restrict, onUpdate: NoAction, map: "fk_school_blockchain_policies_requested_by")
+  cancelledBy       User?             @relation("school_blockchain_policies_cancelled_by", fields: [cancelledByUserId], references: [id], onDelete: Restrict, onUpdate: NoAction, map: "fk_school_blockchain_policies_cancelled_by")
+  proofs            BlockchainProof[]
+
+  @@unique([schoolId, effectiveFrom], map: "uq_school_blockchain_policies_week", where: raw("(cancelled_at IS NULL)"))
+  @@index([schoolId, effectiveFrom(sort: Desc)], map: "idx_school_blockchain_policies_school")
+  @@map("school_blockchain_policies")
   @@schema("foodprint")
 }

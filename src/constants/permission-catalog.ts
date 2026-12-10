@@ -522,6 +522,22 @@ export const INITIAL_PERMISSIONS = [
       "Duyệt hoặc từ chối yêu cầu điều chỉnh kiểm nhận và mẻ nấu đã niêm phong; duyệt tạo bằng chứng blockchain phiên bản mới.",
   },
   {
+    code: "school_blockchain_policy.manage",
+    name: "Bật/tắt blockchain của trường",
+    module: "school_blockchain_policy",
+    action: "manage",
+    description:
+      "Yêu cầu bật hoặc tắt ghi bằng chứng blockchain cho trường từ tuần sau, kèm lý do; huỷ yêu cầu chưa có hiệu lực.",
+  },
+  {
+    code: "school_blockchain_policy.view",
+    name: "Xem chính sách blockchain của trường",
+    module: "school_blockchain_policy",
+    action: "view",
+    description:
+      "Xem trường đang bật hay tắt ghi bằng chứng blockchain và lịch sử các lần đổi.",
+  },
+  {
     code: "audit_log.view",
     name: "Xem nhật ký thao tác",
     module: "audit_log",
@@ -839,7 +855,10 @@ export const INITIAL_ROLE_PERMISSIONS = [
   ["SCHOOL_ADMINISTRATION", "school_user.manage"],
   ["SCHOOL_ADMINISTRATION", "school_time_windows.view"],
   ["SCHOOL_ADMINISTRATION", "audit_log.view"],
+  ["SCHOOL_ADMINISTRATION", "school_blockchain_policy.manage"],
+  ["SCHOOL_ADMINISTRATION", "school_blockchain_policy.view"],
   ["SCHOOL_MANAGEMENT_BOARD", "dashboard.view"],
+  ["SCHOOL_MANAGEMENT_BOARD", "school_blockchain_policy.view"],
   ["SCHOOL_MANAGEMENT_BOARD", "menu.view"],
   ["SCHOOL_MANAGEMENT_BOARD", "menu.review"],
   ["SCHOOL_MANAGEMENT_BOARD", "menu.approve"],
