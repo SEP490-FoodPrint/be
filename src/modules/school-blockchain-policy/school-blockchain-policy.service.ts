@@ -63,6 +63,14 @@ export interface ProofPolicyGate {
   ): Promise<"ON" | "OFF" | "UNKNOWN">;
 }
 
+/**
+ * Thứ Hai đầu tiên một lần đổi có thể có hiệu lực, sau khi BC-08 phát hành
+ * (specs/blockchain-policy-coverage). Từ ngày này, trường chưa đổi lần nào được coi
+ * là đang bật, nên công đoạn thiếu bằng chứng là "thiếu" thật. Trước ngày này hệ
+ * thống chưa theo dõi chính sách, nên vẫn là "chưa xác định".
+ */
+export const POLICY_TRACKED_FROM = new Date("2026-12-14T00:00:00.000Z");
+
 /** Thứ Hai kế tiếp sau `today` (ngày @db.Date theo giờ Việt Nam). */
 export function nextMonday(today: Date): Date {
   return new Date(getSchoolMonday(today).getTime() + 7 * DAY_MS);
@@ -247,21 +255,6 @@ export function createSchoolBlockchainPolicyService(
             (await repository.countOpenIncidents(tx, schoolId)) > 0
           )
             throw new HttpError(409, OPEN_INCIDENT_MESSAGE);
-          if (scheduled) {
-            await repository.cancel(tx, {
-              id: scheduled.id,
-              schoolId,
-              after: today,
-              userId: actor.id,
-            });
-            await audit.record(tx, actor, schoolId, {
-              action: "WITHDRAW",
-              entityType: "BLOCKCHAIN_POLICY",
-              entityId: scheduled.id,
-              summary: `Huỷ lịch ${onOff(scheduled.blockchainEnabled).toLowerCase()} blockchain từ ${dmy(scheduled.effectiveFrom)} để đặt lịch mới`,
-              correlationId: scheduled.id,
-            });
-          }
           const row = await repository.create(tx, {
             schoolId,
             blockchainEnabled: input.enabled,
@@ -332,7 +325,8 @@ export function createSchoolBlockchainPolicyService(
       day: Date,
     ): Promise<"ON" | "OFF" | "UNKNOWN"> {
       const policy = await repository.at(db, schoolId, day);
-      if (!policy) return "UNKNOWN";
+      // Chưa đổi lần nào: mặc định là ghi, nhưng chỉ từ khi hệ thống theo dõi chính sách.
+      if (!policy) return day >= POLICY_TRACKED_FROM ? "ON" : "UNKNOWN";
       return policy.blockchainEnabled ? "ON" : "OFF";
     },
 
