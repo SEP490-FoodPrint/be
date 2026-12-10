@@ -29,7 +29,8 @@ Các câu D10–D22 chưa được trả lời từng câu. Ngày 10/12/2026 ch�
 - **Hiệu lực (D10, D11):**
   - Lần đổi luôn có hiệu lực từ Thứ Hai tuần sau, giờ Việt Nam. Không chọn được ngày trong quá khứ hay trong tuần hiện tại.
   - Mỗi tuần tối đa một lần đổi còn hiệu lực.
-  - Huỷ được lịch chưa tới ngày hiệu lực. Đặt lịch ngược chiều thì lịch mới thay lịch cũ; lịch cũ ghi là đã huỷ.
+  - Huỷ được lịch chưa tới ngày hiệu lực.
+  - Mỗi lúc chỉ có một lịch chờ. Đang có lịch chờ thì không đặt thêm lịch: đặt cùng chiều bị từ chối (409); đặt ngược chiều cũng bị từ chối (400) vì chỉ cần huỷ lịch chờ là trạng thái được giữ nguyên. Màn hình chỉ cho "Huỷ lịch" khi đang có lịch chờ.
 - **Đơn vị gắn chính sách (D12, D13, D18):** theo ngày nghiệp vụ của từng khâu, và theo trường sở hữu dữ liệu.
   - Phiếu giao, khai báo của NCC và kiểm nhận: theo ngày giao dự kiến của trường nhận hàng. Không theo lúc NCC bấm.
   - Mẻ nấu: theo ngày phục vụ (`service_date`). Mẫu lưu: theo ngày của mẻ nấu.

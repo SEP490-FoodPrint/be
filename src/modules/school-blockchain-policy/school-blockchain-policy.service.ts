@@ -247,21 +247,6 @@ export function createSchoolBlockchainPolicyService(
             (await repository.countOpenIncidents(tx, schoolId)) > 0
           )
             throw new HttpError(409, OPEN_INCIDENT_MESSAGE);
-          if (scheduled) {
-            await repository.cancel(tx, {
-              id: scheduled.id,
-              schoolId,
-              after: today,
-              userId: actor.id,
-            });
-            await audit.record(tx, actor, schoolId, {
-              action: "WITHDRAW",
-              entityType: "BLOCKCHAIN_POLICY",
-              entityId: scheduled.id,
-              summary: `Huỷ lịch ${onOff(scheduled.blockchainEnabled).toLowerCase()} blockchain từ ${dmy(scheduled.effectiveFrom)} để đặt lịch mới`,
-              correlationId: scheduled.id,
-            });
-          }
           const row = await repository.create(tx, {
             schoolId,
             blockchainEnabled: input.enabled,

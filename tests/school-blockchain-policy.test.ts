@@ -246,13 +246,18 @@ void test("chưa đổi lần nào thì mặc định bật; tắt có hiệu l�
   assert.equal(audit[0].reason, "Tạm dừng để bảo trì ví ký");
 });
 
-void test("đặt lịch ngược lại thay lịch cũ; lịch trùng hoặc không đổi gì thì bị chặn", async () => {
-  const { service, rows } = world("2026-12-10T03:00:00.000Z");
+void test("đang có lịch chờ thì không đặt thêm lịch nào; muốn đổi ý thì huỷ lịch", async () => {
+  const { service, rows, audit } = world("2026-12-10T03:00:00.000Z");
   await rejects(service.requestChange(on, admin), 400); // đang bật sẵn
   await service.requestChange(off, admin);
   await rejects(service.requestChange(off, admin), 409); // đã có lịch tắt
   await rejects(service.requestChange(on, admin), 400); // muốn giữ bật thì huỷ lịch
+  // Lịch chờ còn nguyên, không bị huỷ ngầm và không có dòng nhật ký nào thêm.
   assert.equal(rows.filter((row) => !row.cancelledAt).length, 1);
+  assert.deepEqual(
+    audit.map((entry) => entry.action),
+    ["CONFIGURATION_CHANGE"],
+  );
 });
 
 void test("huỷ lịch chưa có hiệu lực; lịch đã có hiệu lực thì không huỷ được", async () => {
