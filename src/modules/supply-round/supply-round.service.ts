@@ -1,3 +1,4 @@
+import { applySampleTopUp } from "../supplier-order/auto-top-up";
 import { kitchenRepository } from "../kitchen/kitchen.repository";
 import {
   isLegacyMealCode,
@@ -214,11 +215,11 @@ function waitingRequests(
 export function nextPreparationStage(
   states: readonly (string | undefined)[],
   roundStates: readonly (string | undefined)[],
-  hasTopUp: boolean,
 ): "PENDING_WAREHOUSE" | "TOP_UP_PENDING" | "READY_TO_DISPATCH" | null {
   const relevant = states.length ? states : roundStates;
+  // TASK-30: không còn bước NCC xác nhận lấy thêm; phần lưu mẫu được cộng tự động khi sẵn sàng giao.
   if (relevant.length && relevant.every((state) => state === "APPROVED"))
-    return hasTopUp ? "TOP_UP_PENDING" : "READY_TO_DISPATCH";
+    return "READY_TO_DISPATCH";
   return states.some(
     (state) => state === "PENDING_WAREHOUSE" || state === "APPROVED",
   )
@@ -301,12 +302,19 @@ async function refreshStages(
       const states = relevantDishes
         .filter(([dish]) => usesRequest(dish, request))
         .map(([dish]) => statusFor.get(dish.dishId));
-      const next = nextPreparationStage(
-        states,
-        roundStates,
-        topUpDeliveries.has(delivery.id),
-      );
+      const next = nextPreparationStage(states, roundStates);
       if (!next || next === delivery.preparationStage) continue;
+      if (next === "READY_TO_DISPATCH") {
+        // Chuyến cũ đang dừng ở TOP_UP_PENDING cũng đi qua đây và được cộng phần lưu mẫu.
+        if (await applySampleTopUp(tx, delivery.id, new Date()))
+          events?.stageChanges.push({
+            deliveryId: delivery.id,
+            from: delivery.preparationStage,
+            to: next,
+            topUp: topUpDeliveries.has(delivery.id),
+          });
+        continue;
+      }
       const changed = await repository.setStage(tx, delivery.id, next);
       if (changed.count)
         events?.stageChanges.push({
@@ -1070,6 +1078,8 @@ export const supplyRoundService = {
       const waitingFor = new Set<string>();
       let ready = true;
       let approved = true;
+      let failed = false;
+      let waitingSuppliers = false;
       for (const [dish] of dishes) {
         const plan = statusFor.get(dish.dishId);
         const status = plan?.status ?? "WAITING_SUPPLIERS";
@@ -1080,19 +1090,22 @@ export const supplyRoundService = {
           continue;
         }
         ready = false;
-        const pending = waitingRequests(dish, requests).map(
-          (row) => row.Supplier.name,
-        );
-        if (pending.length)
-          for (const name of pending)
-            waitingFor.add(`${name} khai báo lô cho món ${dish.Dish.name}`);
-        else waitingFor.add(`Trường xử lý kế hoạch món ${dish.Dish.name}`);
+        if (status === "PLAN_FAILED") failed = true;
+        // TASK-30 G2: không nêu tên nhà cung cấp khác với NCC đang xem.
+        if (waitingRequests(dish, requests).length) {
+          waitingSuppliers = true;
+          waitingFor.add(
+            `Nhà cung cấp khác khai báo lô cho món ${dish.Dish.name}`,
+          );
+        } else waitingFor.add(`Trường xử lý kế hoạch món ${dish.Dish.name}`);
       }
       return {
         ingredientEntryId,
         ingredientName,
         ready,
         approved: ready && approved,
+        failed,
+        waitingSuppliers,
         waitingFor: [...waitingFor],
       };
     });

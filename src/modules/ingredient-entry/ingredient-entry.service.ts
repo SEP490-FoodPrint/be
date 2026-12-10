@@ -2,12 +2,11 @@ import type { AuthPrincipal } from "../../types/auth";
 import { listScopes } from "../../utils/resource-access";
 import type { Prisma, PrismaClient } from "../../generated/prisma/client";
 import { getPrisma } from "../../utils/database";
-import {
-  assertPermission,
-  withSchoolTransaction,
-} from "../../utils/authorization";
+import { assertPermission } from "../../utils/authorization";
 import { HttpError } from "../../utils/http-error";
-import { assertWasteRateUnlocked } from "../supply-round/pipeline-lock";
+import { wasteRateLockedDay } from "../supply-round/pipeline-lock";
+import { formatDateDMY } from "../../utils/date-time";
+import { wasteRateRequestRepository } from "../waste-rate-request/waste-rate-request.repository";
 import { withReadTransaction } from "../../utils/read-transaction";
 import {
   listWindow,
@@ -19,15 +18,14 @@ import {
   type WasteRateRow,
 } from "./ingredient-entry.repository";
 import type {
-  IngredientWasteRateParamsRequest,
-  IngredientWasteRateUpdateRequest,
-} from "./ingredient-entry.request.dto";
-import type {
   IngredientWasteRateDTO,
   IngredientWasteRateListResponseDTO,
 } from "./ingredient-entry.response.dto";
 
-const WASTE_RATE_PERMISSION = "ingredient_waste_rate.manage";
+const WASTE_RATE_PERMISSIONS = [
+  "ingredient_waste_rate.manage",
+  "ingredient_waste_rate.approve",
+];
 
 const select = {
   id: true,
@@ -56,8 +54,15 @@ const readFromDatabase: ListReader = async (args) => {
   return prisma.ingredientEntry.findMany(args);
 };
 
-function toWasteRateDto(row: WasteRateRow): IngredientWasteRateDTO {
+function toWasteRateDto(
+  row: WasteRateRow,
+  extra: Pick<
+    IngredientWasteRateDTO,
+    "locked" | "lockedUntilDay" | "pendingRate" | "approvedWaitingRate"
+  >,
+): IngredientWasteRateDTO {
   return {
+    ...extra,
     id: row.id,
     ingredientId: row.ingredientId,
     ingredientName: row.Ingredient.name,
@@ -68,7 +73,7 @@ function toWasteRateDto(row: WasteRateRow): IngredientWasteRateDTO {
 }
 
 function requireSchoolScope(principal: AuthPrincipal): string {
-  assertPermission(principal, WASTE_RATE_PERMISSION);
+  assertPermission(principal, ...WASTE_RATE_PERMISSIONS);
   if (principal.orgType !== "SCHOOL" || !principal.schoolId)
     throw new HttpError(403, "Thao tác yêu cầu phạm vi trường đã xác thực");
   return principal.schoolId;
@@ -98,49 +103,33 @@ export function createIngredientEntryService(
       principal: AuthPrincipal,
     ): Promise<IngredientWasteRateListResponseDTO> {
       const schoolId = requireSchoolScope(principal);
-      const rows = await withReadTransaction(
-        (tx) => repository.listWasteRates(tx, schoolId),
-        connect,
-      );
-      return { items: rows.map(toWasteRateDto) };
-    },
-
-    /** Cập nhật tỷ lệ hao hụt; không lưu lịch sử thay đổi. */
-    async updateWasteRate(
-      params: IngredientWasteRateParamsRequest,
-      input: IngredientWasteRateUpdateRequest,
-      principal: AuthPrincipal,
-    ): Promise<IngredientWasteRateDTO> {
-      requireSchoolScope(principal);
-      const db = await connect();
-      return withSchoolTransaction(
-        db,
-        principal,
-        WASTE_RATE_PERMISSION,
-        async (tx, _actor, schoolId) => {
-          const entry = await repository.findActiveInSchool(
-            tx,
-            params.ingredientEntryId,
-            schoolId,
+      return withReadTransaction(async (tx) => {
+        const rows = await repository.listWasteRates(tx, schoolId);
+        const pending = new Map<string, string>();
+        const waiting = new Map<string, string>();
+        for (const item of await wasteRateRequestRepository.openItemsBySchool(
+          tx,
+          schoolId,
+        ))
+          (item.request.status === "PENDING" ? pending : waiting).set(
+            item.ingredientEntryId,
+            item.newRate.toFixed(4),
           );
-          if (!entry)
-            throw new HttpError(
-              404,
-              "Không tìm thấy nguyên liệu trong danh mục của trường",
-            );
-          if (entry.wasteRate.toFixed(4) === input.wasteRate)
-            return toWasteRateDto(entry);
-          await assertWasteRateUnlocked(
-            tx,
-            schoolId,
-            entry.id,
-            entry.Ingredient.name,
+        const doneCache = new Map<string, boolean>();
+        const items: IngredientWasteRateDTO[] = [];
+        for (const row of rows) {
+          const day = await wasteRateLockedDay(tx, schoolId, row.id, doneCache);
+          items.push(
+            toWasteRateDto(row, {
+              locked: Boolean(day),
+              lockedUntilDay: day ? formatDateDMY(day) : null,
+              pendingRate: pending.get(row.id) ?? null,
+              approvedWaitingRate: waiting.get(row.id) ?? null,
+            }),
           );
-          return toWasteRateDto(
-            await repository.updateWasteRate(tx, entry.id, input.wasteRate),
-          );
-        },
-      );
+        }
+        return { items };
+      }, connect);
     },
   };
 }

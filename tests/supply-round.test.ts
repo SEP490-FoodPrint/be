@@ -4,7 +4,8 @@ import { ROLES } from "../src/constants/roles";
 import { Prisma, type PrismaClient } from "../src/generated/prisma/client";
 import { currentAcademicYear } from "../src/modules/class/academic-year";
 import { readRunningMealDay } from "../src/modules/class/class-meal-lock";
-import { createIngredientEntryService } from "../src/modules/ingredient-entry/ingredient-entry.service";
+import { applyWaitingWasteRates } from "../src/modules/waste-rate-request/waste-rate-apply";
+import type { WasteRateRequestRepository } from "../src/modules/waste-rate-request/waste-rate-request.repository";
 import { createIngredientService } from "../src/modules/ingredient/ingredient.service";
 import { createMealAttendanceService } from "../src/modules/meal-attendance/meal-attendance.service";
 import { createOrganizationService } from "../src/modules/organization/organization.service";
@@ -443,12 +444,48 @@ function pipelineFixture(stage: PipelineStage, existingSampleCount?: string) {
         { sampleGrams: "100", sampleMilliliters: "150", sampleCountUnits },
         admin,
       ),
-    A3: () =>
-      createIngredientEntryService(undefined, connect(admin)).updateWasteRate(
-        { ingredientEntryId: entry.id },
-        { wasteRate: "0.2000" },
+    // TASK-30: tỷ lệ hao hụt chỉ đổi khi áp dụng đề xuất đã duyệt; nguyên liệu khoá thì dòng chờ.
+    A3: async () => {
+      const result = await applyWaitingWasteRates(
+        tx as unknown as Prisma.TransactionClient,
+        schoolId,
         admin,
-      ),
+        {
+          audit: { record: () => Promise.resolve() },
+          repository: {
+            waitingItems: () =>
+              Promise.resolve([
+                {
+                  id: "item",
+                  requestId: "request",
+                  ingredientEntryId: entry.id,
+                  oldRate: entry.wasteRate,
+                  newRate: new Prisma.Decimal("0.2"),
+                  IngredientEntry: {
+                    id: entry.id,
+                    status: "ACTIVE",
+                    wasteRate: entry.wasteRate,
+                    Ingredient: { name: "Thịt" },
+                  },
+                },
+              ]),
+            setWasteRate: (
+              db: Prisma.TransactionClient,
+              id: string,
+              wasteRate: Prisma.Decimal,
+            ) =>
+              db.ingredientEntry.update({ where: { id }, data: { wasteRate } }),
+            markApplied: () => Promise.resolve(),
+            markSuperseded: () => Promise.resolve(),
+          } as unknown as WasteRateRequestRepository,
+        },
+      );
+      if (result.waiting.length)
+        throw new HttpError(
+          409,
+          `Khoá đến ngày ${result.waiting[0].lockedDay}`,
+        );
+    },
     A5: () =>
       ingredients.changeStatus(
         { ingredientId: ingredient.id },
@@ -1029,33 +1066,28 @@ void test("không có lô Đợt 1 hoặc đã nhận đủ thì không cộng p
   );
 });
 
-void test("BUG-2: chuyến Đợt 2 nấu riêng chỉ dừng ở bước 3 khi có lượng lấy thêm", () => {
-  // Mọi món của chuyến đã duyệt: có lấy thêm → bước 3, không có → bước 4.
+void test("TASK-30: chuyến Đợt 2 nấu riêng sẵn sàng giao khi mọi món đã có mẻ (không còn bước xác nhận lấy thêm)", () => {
   assert.equal(
-    nextPreparationStage(["APPROVED", "APPROVED"], ["APPROVED"], true),
-    "TOP_UP_PENDING",
-  );
-  assert.equal(
-    nextPreparationStage(["APPROVED"], ["APPROVED"], false),
+    nextPreparationStage(["APPROVED", "APPROVED"], ["APPROVED"]),
     "READY_TO_DISPATCH",
   );
   // Còn món chờ kho duyệt.
   assert.equal(
-    nextPreparationStage(["APPROVED", "PENDING_WAREHOUSE"], [], true),
+    nextPreparationStage(["APPROVED", "PENDING_WAREHOUSE"], []),
     "PENDING_WAREHOUSE",
   );
   // Chưa có món nào lập xong: giữ nguyên.
-  assert.equal(nextPreparationStage(["WAITING_SUPPLIERS"], [], false), null);
+  assert.equal(nextPreparationStage(["WAITING_SUPPLIERS"], []), null);
   // Chuyến không gắn món nào không tự nhảy bước khi đợt còn món chưa duyệt.
   assert.equal(
-    nextPreparationStage([], ["APPROVED", "PENDING_WAREHOUSE"], false),
+    nextPreparationStage([], ["APPROVED", "PENDING_WAREHOUSE"]),
     null,
   );
   assert.equal(
-    nextPreparationStage([], ["APPROVED", "APPROVED"], false),
+    nextPreparationStage([], ["APPROVED", "APPROVED"]),
     "READY_TO_DISPATCH",
   );
-  assert.equal(nextPreparationStage([], [], false), null);
+  assert.equal(nextPreparationStage([], []), null);
 });
 
 void test("BUG-2: một định nghĩa lấy thêm dùng chung cho NCC, bước chuyển chuyến và tự duyệt món", () => {
@@ -1098,18 +1130,29 @@ void test("BUG-2: một định nghĩa lấy thêm dùng chung cho NCC, bước 
   );
 });
 
-void test("BUG-2 mail: chỉ báo NCC khi chuyến sang bước 3, hoặc sang bước 4 mà không qua bước 3", () => {
+void test("TASK-30 mail: báo NCC khi chuyến sẵn sàng giao, phân biệt có / không có phần lưu mẫu tự cộng", () => {
   const events = newRoundEvents();
   events.stageChanges.push(
     { deliveryId: "d1", from: "LOTS_DECLARED", to: "PENDING_WAREHOUSE" },
-    { deliveryId: "d1", from: "PENDING_WAREHOUSE", to: "TOP_UP_PENDING" },
+    {
+      deliveryId: "d1",
+      from: "PENDING_WAREHOUSE",
+      to: "READY_TO_DISPATCH",
+      topUp: true,
+    },
     { deliveryId: "d2", from: "PENDING_WAREHOUSE", to: "READY_TO_DISPATCH" },
     { deliveryId: "d3", from: "LOTS_DECLARED", to: "PENDING_WAREHOUSE" },
-    { deliveryId: "d4", from: "TOP_UP_PENDING", to: "READY_TO_DISPATCH" },
+    {
+      deliveryId: "d4",
+      from: "TOP_UP_PENDING",
+      to: "READY_TO_DISPATCH",
+      topUp: true,
+    },
   );
   assert.deepEqual(supplierStageNotices(events), [
     { deliveryId: "d1", kind: "TOP_UP" },
     { deliveryId: "d2", kind: "NO_TOP_UP" },
+    { deliveryId: "d4", kind: "TOP_UP" },
   ]);
 });
 

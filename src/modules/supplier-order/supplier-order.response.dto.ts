@@ -89,7 +89,29 @@ export interface SupplierOrderDetailDTO extends SupplierOrderSummaryDTO {
     ingredientName: string;
     ready: boolean;
     approved: boolean;
+    /** Có món lập mẻ lỗi. */
+    failed: boolean;
+    /** Có món còn chờ nhà cung cấp khác khai báo lô. */
+    waitingSuppliers: boolean;
     waitingFor: string[];
+  }[];
+  /**
+   * TASK-30: thông báo bước 2 theo tình huống (M1 có lượng lấy thêm, M2 chờ NCC khác, M3 đang lập mẻ,
+   * M4 không cần lấy thêm, M5 lập mẻ lỗi). Chỉ có ở chuyến có giai đoạn chuẩn bị.
+   */
+  sampleNotice?: {
+    kind: "M1" | "M2" | "M3" | "M4" | "M5";
+    topUpLines: { ingredientName: string; quantity: string; unit: string }[];
+  } | null;
+  /** TASK-30: bảng nguyên liệu ở màn khai báo xe. */
+  dispatchItems?: {
+    deliveryItemId: string;
+    ingredientName: string;
+    sourceFacilityName: string | null;
+    unit: string;
+    orderedQuantity: string;
+    sampleTopUpQuantity: string;
+    totalQuantity: string;
   }[];
 }
 

@@ -4741,7 +4741,8 @@ void test("authorization with real PostgreSQL, scoped HTTP APIs and concurrent a
   );
 
   await context.test(
-    "supply round approval isolates schools and rejects a stale version",
+    // TASK-30: món tự duyệt khi lập mẻ; route duyệt tay đã bỏ nên mọi trường đều nhận 404 và kế hoạch giữ nguyên.
+    "supply round manual dish approval route is removed and leaves the plan untouched",
     async () => {
       const warehouse = await user("INGREDIENT_MANAGEMENT_DEPARTMENT", {
         schoolId: schoolA.id,
@@ -4785,10 +4786,10 @@ void test("authorization with real PostgreSQL, scoped HTTP APIs and concurrent a
       assert.equal(
         (
           await request(route, warehouse.id, "POST", {
-            planVersion: "b".repeat(32),
+            planVersion,
           })
         ).status,
-        409,
+        404,
       );
       const plan = await db.supplyRoundDishPlan.findUniqueOrThrow({
         where: { supplyRoundId_dishId: key },

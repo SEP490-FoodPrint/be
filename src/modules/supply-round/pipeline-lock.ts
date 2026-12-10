@@ -1,7 +1,11 @@
 import type { Prisma } from "../../generated/prisma/client";
 import { formatDateDMY, vietnamToday } from "../../utils/date-time";
 import { HttpError } from "../../utils/http-error";
-import { hasRunningMealDay, readMealDayDone } from "../class/class-meal-lock";
+import {
+  hasRunningMealDay,
+  MEAL_ALLOCATED_STATUSES,
+  readMealDayDone,
+} from "../class/class-meal-lock";
 import {
   readIngredientMenuDay,
   readIngredientOrderDays,
@@ -31,6 +35,8 @@ export async function assertSchoolMealSettingsUnlocked(
 async function firstUnservedDay(
   tx: Tx,
   rows: { schoolId: string; requestedDeliveryDate: Date | null }[],
+  done?: ReadonlySet<string>,
+  doneCache?: Map<string, boolean>,
 ) {
   const checked = new Set<string>();
   for (const { schoolId, requestedDeliveryDate: day } of rows) {
@@ -38,9 +44,44 @@ async function firstUnservedDay(
     const key = `${schoolId}:${day.getTime()}`;
     if (checked.has(key)) continue;
     checked.add(key);
-    if (!(await readMealDayDone(tx, schoolId, day))) return day;
+    let isDone = doneCache?.get(key);
+    if (isDone === undefined) {
+      isDone = await readMealDayDone(tx, schoolId, day, done);
+      doneCache?.set(key, isDone);
+    }
+    if (!isDone) return day;
   }
   return null;
+}
+
+/**
+ * Ngày đang khoá tỷ lệ hao hụt của một nguyên liệu, hoặc null (TASK-30 Q1/G1): khoá theo nguyên liệu
+ * khi có ngày D >= hôm nay đã có đơn hoặc mẻ dùng nguyên liệu mà D chưa phân bổ xong bữa cuối
+ * (mọi bữa có thực đơn ở ALLOCATED trở lên; không đợi bàn giao).
+ */
+export async function wasteRateLockedDay(
+  tx: Tx,
+  schoolId: string,
+  entryId: string,
+  /** Dùng chung khi kiểm tra nhiều nguyên liệu trong một lượt (ngày → đã phân bổ xong chưa). */
+  doneCache?: Map<string, boolean>,
+): Promise<Date | null> {
+  const today = vietnamToday();
+  const [orders, batches] = await Promise.all([
+    readIngredientOrderDays(tx, today, { entryId, schoolId }),
+    readWasteRateBatchDays(tx, schoolId, entryId, today),
+  ]);
+  return firstUnservedDay(
+    tx,
+    orders.concat(
+      batches.map(({ menuDate }) => ({
+        schoolId,
+        requestedDeliveryDate: menuDate,
+      })),
+    ),
+    MEAL_ALLOCATED_STATUSES,
+    doneCache,
+  );
 }
 
 export async function assertWasteRateUnlocked(
@@ -49,20 +90,7 @@ export async function assertWasteRateUnlocked(
   entryId: string,
   ingredientName: string,
 ) {
-  const today = vietnamToday();
-  const [orders, batches] = await Promise.all([
-    readIngredientOrderDays(tx, today, { entryId, schoolId }),
-    readWasteRateBatchDays(tx, schoolId, entryId, today),
-  ]);
-  const day = await firstUnservedDay(
-    tx,
-    orders.concat(
-      batches.map(({ menuDate }) => ({
-        schoolId,
-        requestedDeliveryDate: menuDate,
-      })),
-    ),
-  );
+  const day = await wasteRateLockedDay(tx, schoolId, entryId);
   if (day)
     throw new HttpError(
       409,

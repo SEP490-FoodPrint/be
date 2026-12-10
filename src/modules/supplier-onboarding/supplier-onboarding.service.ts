@@ -1,3 +1,4 @@
+import { applyWaitingWasteRates } from "../waste-rate-request/waste-rate-apply";
 import { shortList } from "../../utils/short-list";
 import type { Prisma } from "../../generated/prisma/client";
 import type { AuthPrincipal } from "../../types/auth";
@@ -1098,9 +1099,18 @@ export function createOrderIntakeService(
   } = {},
 ) {
   const now = dependencies.now ?? (() => new Date());
-  const finalizeBatch1Meals =
+  // TASK-30: trước khi tính đơn Đợt 1, áp dụng tỷ lệ hao hụt đã duyệt của nguyên liệu không khoá.
+  const finalizeBatch1Meals: typeof mealAttendanceService.finalizeBatch1MealsForOrder =
     dependencies.finalizeBatch1Meals ??
-    mealAttendanceService.finalizeBatch1MealsForOrder;
+    (async (tx, schoolId, date, actorId) => {
+      await applyWaitingWasteRates(tx, schoolId, null);
+      return mealAttendanceService.finalizeBatch1MealsForOrder(
+        tx,
+        schoolId,
+        date,
+        actorId,
+      );
+    });
   const freshDemand = dependencies.freshDemand ?? {
     load: loadFreshDemand,
     saveBatch1: saveBatch1Snapshot,

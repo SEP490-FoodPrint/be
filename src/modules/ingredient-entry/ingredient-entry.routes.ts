@@ -20,13 +20,8 @@ export function createIngredientEntryRouter(
     requireResource("ingredient-entry"),
     controller.getAll,
   );
-  // Cấu hình tỷ lệ hao hụt của bếp; service kiểm tra quyền ingredient_waste_rate.manage và phạm vi trường.
+  // Tỷ lệ hao hụt (bếp/BGH xem). Đổi tỷ lệ qua /waste-rate-requests để BGH duyệt (TASK-30).
   router.get("/waste-rates", authHandler, controller.listWasteRates);
-  router.patch(
-    "/:ingredientEntryId/waste-rate",
-    authHandler,
-    controller.updateWasteRate,
-  );
   return router;
 }
 

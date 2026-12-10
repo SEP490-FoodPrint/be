@@ -1,3 +1,4 @@
+import { applyWaitingWasteRates } from "../waste-rate-request/waste-rate-apply";
 /**
  * Nhập tự động (specs/batch1-auto-send-run): trường bật "Nhập tự động" thì hệ thống tự tạo và gửi đơn đồ tươi
  * cho nhà cung cấp đúng mốc của BGH, BQL NL không phải bấm tạo nhưng vẫn theo dõi đơn như bình thường.
@@ -156,13 +157,16 @@ export function createAutoSendService(
     repository: autoSendRepository,
     autoFinalizeDay: (schoolId, date, logError) =>
       mealAttendanceService.autoFinalizeDay(schoolId, date, logError),
-    finalizeBatch1Meals: (tx, schoolId, date, actorId) =>
-      mealAttendanceService.finalizeBatch1MealsForOrder(
+    // TASK-30: trước khi tính đơn Đợt 1, áp dụng tỷ lệ hao hụt đã duyệt của nguyên liệu không khoá.
+    finalizeBatch1Meals: async (tx, schoolId, date, actorId) => {
+      await applyWaitingWasteRates(tx, schoolId, null);
+      return mealAttendanceService.finalizeBatch1MealsForOrder(
         tx,
         schoolId,
         date,
         actorId,
-      ),
+      );
+    },
     ensureRound1Planned: (schoolId, date, actorId) =>
       supplyRoundService.ensureRound1Planned(schoolId, date, actorId),
     logError: console.error,
