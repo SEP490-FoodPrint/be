@@ -566,6 +566,8 @@ function createInspectionFixture(options?: {
           },
         ]),
     },
+    // BC-08: trường chưa đổi chính sách blockchain lần nào (mặc định ghi).
+    schoolBlockchainPolicy: { findFirst: () => Promise.resolve(null) },
     blockchainProof: {
       count: () => Promise.resolve(0),
       findFirst: () => Promise.resolve(null),

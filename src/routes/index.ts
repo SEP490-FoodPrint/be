@@ -60,6 +60,7 @@ import { createBlockchainProofRouter } from "../modules/blockchain-proof/blockch
 import { createRecordCorrectionRouter } from "../modules/record-correction/record-correction.routes";
 import { createAuditLogRouter } from "../modules/audit-log/audit-log.routes";
 import { createWasteRateRequestRouter } from "../modules/waste-rate-request/waste-rate-request.routes";
+import { createSchoolBlockchainPolicyRouter } from "../modules/school-blockchain-policy/school-blockchain-policy.routes";
 import { createMenuReviewRouter } from "../modules/menu-review/menu-review.routes";
 import { createSchoolOverviewRouter } from "../modules/school-overview/school-overview.routes";
 import { createSupplierOnboardingRouter } from "../modules/supplier-onboarding/supplier-onboarding.routes";
@@ -277,6 +278,8 @@ export function createApiRouter(
   router.use(
     "/waste-rate-requests",
     createWasteRateRequestRouter(undefined, authHandler),
+    "/school-blockchain-policy",
+    createSchoolBlockchainPolicyRouter(undefined, authHandler),
   );
   router.use("/meal-traceability", createMealTraceabilityRouter());
   router.use("/menu-reviews", createMenuReviewRouter(undefined, authHandler));
