@@ -1499,6 +1499,9 @@ void test("verify hides versions outside the school scope", async () => {
       },
     } as never,
     enabled: () => true,
+    // Verification needs a readable contract; without one the 409 comes first and
+    // the test would depend on the machine's own blockchain settings.
+    chain: { contractAddress: () => "0xRegistry" } as never,
   });
   await assert.rejects(
     () => service.verify({ kind: "deliveries", versionId: A }, verifier),
