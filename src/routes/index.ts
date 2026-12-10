@@ -278,6 +278,8 @@ export function createApiRouter(
   router.use(
     "/waste-rate-requests",
     createWasteRateRequestRouter(undefined, authHandler),
+  );
+  router.use(
     "/school-blockchain-policy",
     createSchoolBlockchainPolicyRouter(undefined, authHandler),
   );
