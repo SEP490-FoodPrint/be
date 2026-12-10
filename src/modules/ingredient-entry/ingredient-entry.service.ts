@@ -22,10 +22,7 @@ import type {
   IngredientWasteRateListResponseDTO,
 } from "./ingredient-entry.response.dto";
 
-const WASTE_RATE_PERMISSIONS = [
-  "ingredient_waste_rate.manage",
-  "ingredient_waste_rate.approve",
-];
+const WASTE_RATE_PERMISSIONS = ["ingredient_waste_rate.manage"];
 
 const select = {
   id: true,

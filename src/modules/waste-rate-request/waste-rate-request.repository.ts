@@ -55,14 +55,7 @@ export type WaitingItemRow = Prisma.WasteRateChangeItemGetPayload<{
 }>;
 
 export const wasteRateRequestRepository = {
-  findPendingId(db: Db, schoolId: string) {
-    return db.wasteRateChangeRequest.findFirst({
-      where: { schoolId, status: "PENDING" },
-      select: { id: true },
-    });
-  },
-
-  /** Nguyên liệu đang dùng của trường, để đối chiếu đề xuất với số đang áp dụng. */
+  /** Nguyên liệu đang dùng của trường, để đối chiếu thay đổi với số đang áp dụng. */
   findActiveEntries(db: Db, schoolId: string, ids: string[]) {
     return db.ingredientEntry.findMany({
       where: { id: { in: ids }, schoolId, status: "ACTIVE" },
