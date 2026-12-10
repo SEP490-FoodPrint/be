@@ -344,3 +344,18 @@ void test("kiểm tra đầu vào: bắt buộc chọn bật/tắt và lý do đ
     }),
   );
 });
+
+void test("trạng thái của một ngày: chưa có lịch sử là chưa xác định, sau đó theo lần đổi", async () => {
+  const { service } = world("2026-12-10T03:00:00.000Z");
+  const tx = {} as never;
+  assert.equal(
+    await service.stateAt(tx, schoolId, day("2026-12-15")),
+    "UNKNOWN",
+  );
+  await service.requestChange(off, admin);
+  assert.equal(
+    await service.stateAt(tx, schoolId, day("2026-12-11")),
+    "UNKNOWN",
+  );
+  assert.equal(await service.stateAt(tx, schoolId, day("2026-12-15")), "OFF");
+});

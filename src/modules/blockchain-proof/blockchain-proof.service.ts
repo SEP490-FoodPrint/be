@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { vietnamToday } from "../../utils/date-time";
 import {
   proofPolicyGate,
   type PolicySubject,
@@ -125,6 +126,8 @@ import {
   publicVerification,
   storedStatus,
   summariseChain,
+  GAP_MESSAGES,
+  type ChainGap,
   unreadableResult,
   unverifiable,
 } from "./blockchain-proof.verification";
@@ -2491,9 +2494,74 @@ export function createBlockchainProofService(
           verification: node.verification,
           links: node.links,
         })),
+        await coverageGaps(db, subjects, rows),
       ),
       nodes,
     };
+  }
+
+  /**
+   * Sealed steps of the chain with no proof, each with why (specs/blockchain-policy-coverage):
+   * the school's policy for that business day decides between "not recorded by policy",
+   * "missing" and "unknown". Same rules as the write path: a delivery by its expected
+   * arrival day, a batch and its samples by the meal day.
+   */
+  async function coverageGaps(
+    db: Tx,
+    subjects: ChainSubjects,
+    rows: { kind: string; recordId: string }[],
+  ): Promise<ChainGap[]> {
+    const proven = new Set(rows.map((row) => `${row.kind}:${row.recordId}`));
+    const mealDay = new Date(`${subjects.date}T00:00:00.000Z`);
+    const sealed: { kind: ChainGap["kind"]; recordId: string; day: Date }[] = [
+      ...subjects.steps.deliveries
+        .filter((delivery) => delivery.receivedAt)
+        .map((delivery) => ({
+          kind: "deliveries" as const,
+          recordId: delivery.id,
+          day: vietnamToday(
+            new Date(delivery.expectedArrivalAt ?? delivery.receivedAt!),
+          ),
+        })),
+      ...subjects.steps.cookingBatches
+        .filter((batch) => batch.completedAt)
+        .map((batch) => ({
+          kind: "cooking-batches" as const,
+          recordId: batch.id,
+          day: mealDay,
+        })),
+      ...subjects.steps.retainedSamples
+        .filter((sample) => sample.sampledAt)
+        .map((sample) => ({
+          kind: "retained-samples" as const,
+          recordId: sample.id,
+          day: mealDay,
+        })),
+    ].filter((step) => !proven.has(`${step.kind}:${step.recordId}`));
+    const states = new Map<string, Promise<"ON" | "OFF" | "UNKNOWN">>();
+    const stateOf = (day: Date) => {
+      const key = day.toISOString();
+      if (!states.has(key))
+        states.set(key, policy.stateAt(db, subjects.schoolId, day));
+      return states.get(key)!;
+    };
+    return Promise.all(
+      sealed.map(async (step) => {
+        const state = await stateOf(step.day);
+        const reason =
+          state === "OFF"
+            ? "POLICY_OFF"
+            : state === "ON"
+              ? "MISSING"
+              : "UNKNOWN";
+        return {
+          kind: step.kind,
+          recordId: step.recordId,
+          reason,
+          message: GAP_MESSAGES[reason],
+        };
+      }),
+    );
   }
 
   /**
