@@ -350,13 +350,17 @@ void test("kiểm tra đầu vào: bắt buộc chọn bật/tắt và lý do đ
   );
 });
 
-void test("trạng thái của một ngày: chưa có lịch sử là chưa xác định, sau đó theo lần đổi", async () => {
+void test("trạng thái của một ngày: trước 14/12/2026 chưa xác định, từ đó mặc định bật, sau đó theo lần đổi", async () => {
   const { service } = world("2026-12-10T03:00:00.000Z");
   const tx = {} as never;
+  // Trước khi hệ thống theo dõi chính sách: không đoán.
   assert.equal(
-    await service.stateAt(tx, schoolId, day("2026-12-15")),
+    await service.stateAt(tx, schoolId, day("2026-12-11")),
     "UNKNOWN",
   );
+  // Từ thứ Hai 14/12, trường chưa đổi lần nào là đang bật.
+  assert.equal(await service.stateAt(tx, schoolId, day("2026-12-14")), "ON");
+  assert.equal(await service.stateAt(tx, schoolId, day("2026-12-15")), "ON");
   await service.requestChange(off, admin);
   assert.equal(
     await service.stateAt(tx, schoolId, day("2026-12-11")),

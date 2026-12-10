@@ -127,6 +127,7 @@ import {
   storedStatus,
   summariseChain,
   GAP_MESSAGES,
+  markPolicyOffLinks,
   type ChainGap,
   unreadableResult,
   unverifiable,
@@ -2428,6 +2429,12 @@ export function createBlockchainProofService(
     if (!subjects)
       throw new HttpError(404, "Không tìm thấy bữa ăn trong phạm vi");
     const rows = await repo.listChain(db, subjects);
+    const gaps = await coverageGaps(db, subjects, rows);
+    const policyOff = new Set(
+      gaps
+        .filter((gap) => gap.reason === "POLICY_OFF")
+        .map((gap) => gap.recordId),
+    );
     const batchIds = new Set(subjects.cookingBatchIds);
     const links = linkChecks(rows, subjects.lotDeliveries, batchIds, {
       batchLots: subjects.batchLots,
@@ -2464,7 +2471,10 @@ export function createBlockchainProofService(
       const rowLinks = links.get(row.id) ?? [];
       nodes.push({
         ...checked,
-        links: options.verify ? await verifyLinks(rowLinks, cache) : rowLinks,
+        links: markPolicyOffLinks(
+          options.verify ? await verifyLinks(rowLinks, cache) : rowLinks,
+          policyOff,
+        ),
       });
     }
     return {
@@ -2494,7 +2504,7 @@ export function createBlockchainProofService(
           verification: node.verification,
           links: node.links,
         })),
-        await coverageGaps(db, subjects, rows),
+        gaps,
       ),
       nodes,
     };
