@@ -1328,12 +1328,39 @@ export function createSupplierOrderService(
         );
       }
       const detail = mapSupplierOrderDetail(row, principal);
-      if (row.status === "PREPARING" && row.expectedArrivalAt === null) {
-        const dueAt = await repository.findDispatchDueAt(
-          await repository.connect(),
-          params.id,
-          now(),
+      const db = await repository.connect();
+      if (repository.findDetailLots && detail.items.length > 0) {
+        const lotRows = await repository.findDetailLots(
+          db,
+          detail.items.map((item) => item.id),
         );
+        const lotsByItem = new Map<
+          string,
+          SupplierOrderDetailDTO["items"][number]["lots"]
+        >();
+        for (const lot of lotRows) {
+          const list = lotsByItem.get(lot.deliveryItemId) ?? [];
+          list.push({
+            id: lot.id,
+            lotCode: lot.lotCode,
+            receivedQuantity: lot.receivedQuantity.toString(),
+            unit: lot.unit,
+            manufactureDate: lot.manufactureDate
+              ? lot.manufactureDate.toISOString().slice(0, 10)
+              : null,
+            expiryDate: lot.expiryDate
+              ? lot.expiryDate.toISOString().slice(0, 10)
+              : null,
+          });
+          lotsByItem.set(lot.deliveryItemId, list);
+        }
+        detail.items = detail.items.map((item) => ({
+          ...item,
+          lots: lotsByItem.get(item.id) ?? [],
+        }));
+      }
+      if (row.status === "PREPARING" && row.expectedArrivalAt === null) {
+        const dueAt = await repository.findDispatchDueAt(db, params.id, now());
         detail.dispatchDueAt = dueAt?.toISOString() ?? null;
       }
       if (
@@ -1341,7 +1368,6 @@ export function createSupplierOrderService(
         row.preparationStage !== "READY_TO_DISPATCH" &&
         row.status === "PREPARING"
       ) {
-        const db = await repository.connect();
         // V24: NCC thấy lượng cần thêm ngay khi món đã lập mẻ, theo nguyên liệu đã sẵn sàng.
         const readiness = await supplyRoundService.deliveryTopUpStatus(
           db,

@@ -118,14 +118,19 @@ const proofSelect = {
   createdAt: true,
   // specs/blockchain-correction-workflow: whether a later version exists, and the
   // approval behind this version when it is a correction.
-  nextProofs: { select: { id: true }, take: 1 },
+  nextProofs: {
+    select: {
+      id: true,
+      correctionRecord: { select: { status: true } },
+    },
+  },
   correctionRecord: { select: { status: true } },
   // The supplier declaration shares the lot and quantity columns with the inspection;
   // an approved inspection correction rewrites them (see `declarationCorrected`).
   Delivery: {
     select: {
       recordCorrections: {
-        where: { status: "APPROVED" },
+        where: { status: "APPROVED", kind: "DELIVERY_INSPECTION" },
         select: { id: true },
         take: 1,
       },
@@ -160,6 +165,8 @@ export type VersionRow = Omit<
   subject?: { schoolId: string; date: string };
   /** A later version of the same record exists (specs/blockchain-correction-workflow). */
   superseded?: boolean;
+  /** A later version created via an approved record correction exists. */
+  supersededByCorrection?: boolean;
   /** Delivery records only: an approved correction rewrote the shared lot columns. */
   deliveryCorrected?: boolean;
   /** Status of the correction request this version was created by; null when none. */
@@ -227,6 +234,9 @@ function toVersion(row: ProofRow): VersionRow {
       (subject ? `${subject.schoolId}:${subject.date}` : ""),
     ...(subject ? { subject } : {}),
     superseded: nextProofs.length > 0,
+    supersededByCorrection: nextProofs.some(
+      (next) => next.correctionRecord?.status === "APPROVED",
+    ),
     correctionStatus: correctionRecord?.status ?? null,
     deliveryCorrected: (Delivery?.recordCorrections.length ?? 0) > 0,
   };
@@ -1020,18 +1030,56 @@ export function createBlockchainProofRepository() {
         orderBy: { version: "desc" },
       });
     },
-    /** Newest proof of a kiểm nhận or mẻ nấu, which a correction builds on. */
+    /** Newest proof of a correctable record, which a correction builds on. */
     latestCorrectableVersion(
       db: Db,
-      kind: "deliveries" | "cooking-batches",
+      kind:
+        | "deliveries"
+        | "delivery-declarations"
+        | "retained-samples"
+        | "meal-distributions"
+        | "cooking-batches",
       recordId: string,
     ) {
+      if (kind === "meal-distributions") {
+        const [schoolId, date] = recordId.split(":");
+        if (!schoolId || !date) return Promise.resolve(null);
+        return db.blockchainProof.findFirst({
+          where: {
+            entityType: "MEAL_DISTRIBUTION",
+            schoolId,
+            subjectDate: new Date(`${date}T00:00:00.000Z`),
+          },
+          select: {
+            id: true,
+            version: true,
+            transactionStatus: true,
+            dataHash: true,
+            policyId: true,
+          },
+          orderBy: { version: "desc" },
+        });
+      }
       return db.blockchainProof.findFirst({
         where:
           kind === "deliveries"
             ? { entityType: "DELIVERY_INSPECTION", deliveryId: recordId }
-            : { entityType: "COOKING_BATCH", cookingBatchId: recordId },
-        select: { id: true, version: true, transactionStatus: true },
+            : kind === "delivery-declarations"
+              ? { entityType: "DELIVERY_DECLARATION", deliveryId: recordId }
+              : kind === "retained-samples"
+                ? {
+                    entityType: "RETAINED_SAMPLE",
+                    retainedFoodSampleId: recordId,
+                    eventType: "STORED",
+                  }
+                : { entityType: "COOKING_BATCH", cookingBatchId: recordId },
+        select: {
+          id: true,
+          version: true,
+          transactionStatus: true,
+          dataHash: true,
+          policyId: true,
+        },
         orderBy: { version: "desc" },
       });
     },
@@ -1040,14 +1088,14 @@ export function createBlockchainProofRepository() {
       retainedFoodSampleId: string,
       eventType: "STORED" | "DISPOSED",
     ) {
-      return db.blockchainProof.findUnique({
+      return db.blockchainProof.findFirst({
         where: {
-          retainedFoodSampleId_eventType: {
-            retainedFoodSampleId,
-            eventType,
-          },
+          entityType: "RETAINED_SAMPLE",
+          retainedFoodSampleId,
+          eventType,
         },
-        select: { id: true, dataHash: true },
+        select: { id: true, version: true, dataHash: true },
+        orderBy: { version: "desc" },
       });
     },
     async createVersion(db: Db, subject: ProofSubject, data: NewVersion) {

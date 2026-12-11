@@ -1,5 +1,7 @@
 import { asyncHandler } from "../../utils/async-handler";
 import { requirePrincipal } from "../../utils/authorization";
+import { HttpError } from "../../utils/http-error";
+import { removeRecordPhoto, uploadRecordPhoto } from "../../utils/record-photo";
 import { sendSuccess } from "../../utils/response";
 import {
   recordCorrectionService,
@@ -12,6 +14,22 @@ import {
   validateCorrectionRecordParams,
   validateCorrectionReject,
 } from "./record-correction.validation";
+
+function parseCreateBody(reqBody: unknown): unknown {
+  if (
+    reqBody &&
+    typeof reqBody === "object" &&
+    "payload" in reqBody &&
+    typeof (reqBody as { payload?: unknown }).payload === "string"
+  ) {
+    try {
+      return JSON.parse((reqBody as { payload: string }).payload);
+    } catch {
+      throw new HttpError(400, "Dữ liệu yêu cầu điều chỉnh không hợp lệ.");
+    }
+  }
+  return reqBody;
+}
 
 export function createRecordCorrectionController(
   service: RecordCorrectionService = recordCorrectionService,
@@ -33,11 +51,24 @@ export function createRecordCorrectionController(
       sendSuccess(res, await service.history(params, requirePrincipal(req)));
     }),
     create: asyncHandler(async (req, res) => {
-      const input = validateCorrectionCreate(req.body);
+      const principal = requirePrincipal(req);
+      const input = validateCorrectionCreate(parseCreateBody(req.body));
+      const upload = req.file
+        ? await uploadRecordPhoto(principal.id, req.file)
+        : null;
+      let created;
+      try {
+        created = await service.create(input, principal, upload?.photo ?? null);
+      } catch (error) {
+        if (upload) await removeRecordPhoto(upload.document);
+        throw error;
+      }
       sendSuccess(
         res,
-        await service.create(input, requirePrincipal(req)),
-        "Đã gửi yêu cầu điều chỉnh",
+        created,
+        created.status === "APPROVED"
+          ? "Đã cập nhật điều chỉnh"
+          : "Đã gửi yêu cầu điều chỉnh",
         201,
       );
     }),

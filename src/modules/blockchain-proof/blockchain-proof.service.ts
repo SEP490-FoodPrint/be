@@ -1068,8 +1068,11 @@ export function createBlockchainProofService(
     // and quantity columns an approved kiểm nhận correction rewrites. Those columns stay
     // guarded by the inspection's newest version, so the declaration is checked as declared.
     if (
-      ((row.kind === "deliveries" || row.kind === "cooking-batches") &&
+      ((row.kind === "deliveries" ||
+        row.kind === "delivery-declarations" ||
+        row.kind === "cooking-batches") &&
         row.superseded) ||
+      row.supersededByCorrection ||
       (row.kind === "delivery-declarations" && row.deliveryCorrected)
     ) {
       if (meta) meta.basis = "SNAPSHOT";
@@ -1480,7 +1483,12 @@ export function createBlockchainProofService(
      */
     async prepareCorrection(
       tx: Tx,
-      kind: "deliveries" | "cooking-batches",
+      kind:
+        | "deliveries"
+        | "delivery-declarations"
+        | "retained-samples"
+        | "meal-distributions"
+        | "cooking-batches",
       recordId: string,
       actorId: string,
       reason: string,
@@ -1491,15 +1499,27 @@ export function createBlockchainProofService(
       const next = (
         eventType: NewVersion["eventType"],
         payload: ProofPayload,
-      ) =>
-        newVersion(
+      ) => ({
+        ...newVersion(
           eventType,
           payload,
           actorId,
           latest.version + 1,
           latest.id,
           reason.slice(0, 255),
+        ),
+        ...(latest.policyId ? { policyId: latest.policyId } : {}),
+      });
+      if (kind === "delivery-declarations") {
+        const delivery = await repo.readDelivery(tx, recordId);
+        if (!delivery) return null;
+        const id = await repo.createVersion(
+          tx,
+          { kind, deliveryId: recordId },
+          next("DECLARED", declaredPayload(delivery, actorId, iso(now()))),
         );
+        return { kind, id };
+      }
       if (kind === "deliveries") {
         const delivery = await repo.readDelivery(tx, recordId);
         if (!delivery) return null;
@@ -1513,6 +1533,47 @@ export function createBlockchainProofService(
               declarationProofId: declaration?.proofId ?? null,
             }),
           ),
+        );
+        return { kind, id };
+      }
+      if (kind === "retained-samples") {
+        const sample = await repo.readSample(tx, recordId);
+        if (!sample) return null;
+        const cooking = await repo.latestCookingBatchHash(
+          tx,
+          sample.cookingBatchId,
+        );
+        const id = await repo.createVersion(
+          tx,
+          { kind, retainedFoodSampleId: recordId },
+          next(
+            "STORED",
+            storedPayload(sample, cooking?.hash ?? null, {
+              cookingCompletedProofId: cooking?.proofId ?? null,
+            }),
+          ),
+        );
+        return { kind, id };
+      }
+      if (kind === "meal-distributions") {
+        const [schoolId, date] = recordId.split(":");
+        if (!schoolId || !date) return null;
+        const payload = await distributedPayload(
+          tx,
+          schoolId,
+          date,
+          null,
+          null,
+          {
+            proofId: latest.id,
+            hash: latest.dataHash,
+          },
+        );
+        if (!payload) return null;
+        const id = await repo.createVersion(
+          tx,
+          { kind, schoolId, date },
+          next("DISTRIBUTED", payload),
         );
         return { kind, id };
       }
@@ -1594,7 +1655,7 @@ export function createBlockchainProofService(
             previousProofId: stored.id,
           }),
           actorId,
-          2,
+          stored.version + 1,
           stored.id,
           "Tiêu huỷ mẫu",
         ),
@@ -2652,9 +2713,14 @@ export function createBlockchainProofService(
       transactionCheck,
       chainUnreachable,
       unapprovedCorrection:
-        (row.kind === "deliveries" || row.kind === "cooking-batches") &&
         row.version > 1 &&
-        row.correctionStatus !== "APPROVED",
+        row.correctionStatus !== "APPROVED" &&
+        (row.kind === "deliveries" ||
+          row.kind === "delivery-declarations" ||
+          row.kind === "cooking-batches" ||
+          (row.kind === "retained-samples" &&
+            row.eventType === "SAMPLE_STORED") ||
+          (row.kind === "meal-distributions" && row.changeReason !== null)),
     });
     if (result.dataResult !== "MISMATCH" || current === null) return result;
     return {

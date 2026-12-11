@@ -519,7 +519,23 @@ export const INITIAL_PERMISSIONS = [
     module: "record_correction",
     action: "approve",
     description:
-      "Duyệt hoặc từ chối yêu cầu điều chỉnh kiểm nhận và mẻ nấu đã niêm phong; duyệt tạo bằng chứng blockchain phiên bản mới.",
+      "Duyệt hoặc từ chối yêu cầu điều chỉnh kiểm nhận, mẫu lưu và phân bổ suất ăn đã niêm phong; duyệt tạo bằng chứng blockchain phiên bản mới.",
+  },
+  {
+    code: "supplier_delivery_correction.request",
+    name: "Gửi yêu cầu điều chỉnh khai báo giao hàng",
+    module: "record_correction",
+    action: "request",
+    description:
+      "Gửi yêu cầu sửa thông tin khai báo giao hàng khi chuyến đang ở trạng thái Đang giao hàng.",
+  },
+  {
+    code: "supplier_delivery_correction.approve",
+    name: "Duyệt điều chỉnh khai báo giao hàng NCC",
+    module: "record_correction",
+    action: "approve",
+    description:
+      "Quản trị viên NCC duyệt yêu cầu sửa khai báo giao hàng đang giao hoặc tự sửa thông tin khai báo giao hàng.",
   },
   {
     code: "school_blockchain_policy.manage",
@@ -977,8 +993,11 @@ export const INITIAL_ROLE_PERMISSIONS = [
   ["INGREDIENT_SUPPLIER_ADMIN", "delivery.view"],
   ["INGREDIENT_SUPPLIER_ADMIN", "supplier_relationship.view"],
   ["INGREDIENT_SUPPLIER_ADMIN", "supplier_contract.terminate"],
+  ["INGREDIENT_SUPPLIER_ADMIN", "supplier_delivery_correction.request"],
+  ["INGREDIENT_SUPPLIER_ADMIN", "supplier_delivery_correction.approve"],
   ["INGREDIENT_SUPPLIER_STAFF", "dashboard.view"],
   ["INGREDIENT_SUPPLIER_STAFF", "delivery.manage"],
+  ["INGREDIENT_SUPPLIER_STAFF", "supplier_delivery_correction.request"],
   ["INGREDIENT_SUPPLIER_STAFF", "supply_request.view"],
   ["INGREDIENT_SUPPLIER_STAFF", "supply_request.accept"],
   ["INGREDIENT_SUPPLIER_STAFF", "ingredient_quality_feedback.view_details"],

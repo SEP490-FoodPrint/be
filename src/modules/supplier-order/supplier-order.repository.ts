@@ -503,6 +503,20 @@ export interface SupplierOrderRepository {
     db: SupplierOrderDb,
     command: DispatchSupplierOrderCommand,
   ): Promise<number>;
+  findDetailLots?(
+    db: SupplierOrderDb,
+    deliveryItemIds: string[],
+  ): Promise<
+    {
+      id: string;
+      deliveryItemId: string;
+      lotCode: string;
+      receivedQuantity: Prisma.Decimal;
+      unit: string;
+      manufactureDate: Date | null;
+      expiryDate: Date | null;
+    }[]
+  >;
 }
 
 export const supplierOrderRepository: SupplierOrderRepository = {
@@ -577,6 +591,24 @@ export const supplierOrderRepository: SupplierOrderRepository = {
     for (const id of [...new Set(sourceFacilityIds)].sort()) {
       await db.$queryRaw`SELECT id FROM foodprint.source_facilities WHERE id = ${id}::uuid AND supplier_id = ${supplierId}::uuid FOR UPDATE`;
     }
+  },
+
+  findDetailLots(db, deliveryItemIds) {
+    if (!deliveryItemIds.length || !db?.ingredientLot?.findMany)
+      return Promise.resolve([]);
+    return db.ingredientLot.findMany({
+      where: { deliveryItemId: { in: deliveryItemIds } },
+      orderBy: [{ id: "asc" }],
+      select: {
+        id: true,
+        deliveryItemId: true,
+        lotCode: true,
+        receivedQuantity: true,
+        unit: true,
+        manufactureDate: true,
+        expiryDate: true,
+      },
+    });
   },
 
   findSourceFacilitiesByIds(db, sourceFacilityIds) {

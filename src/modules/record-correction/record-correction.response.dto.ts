@@ -1,22 +1,52 @@
-export type RecordCorrectionKind = "DELIVERY_INSPECTION" | "COOKING_BATCH";
+export type RecordCorrectionKind =
+  | "DELIVERY_DECLARATION"
+  | "DELIVERY_INSPECTION"
+  | "RETAINED_SAMPLE"
+  | "MEAL_DISTRIBUTION"
+  | "COOKING_BATCH";
 export type RecordCorrectionStatus =
   "PENDING" | "APPROVED" | "REJECTED" | "WITHDRAWN";
 
-/** One field of one lot: the value when the request was sent and the value asked for. */
+export type RecordCorrectionField =
+  | "vehiclePlate"
+  | "driverName"
+  | "driverPhone"
+  | "sourceFacilityId"
+  | "lotCode"
+  | "receivedQuantity"
+  | "manufactureDate"
+  | "expiryDate"
+  | "decision"
+  | "inspectionNote"
+  | "photoHash"
+  | "storageUnitId"
+  | "storageLocation"
+  | "quantity"
+  | "sampledAt"
+  | "mealAllocation";
+
+/** One stored change: a single field of one record/lot/allocation, with readable labels. */
 export type RecordCorrectionChangeResponseDTO = {
-  /** Lô (kiểm nhận) hoặc lô trong mẻ (mẻ nấu). */
   target: {
-    lotId: string;
-    dishId: string | null;
+    deliveryItemId?: string | null;
+    lotId?: string | null;
+    dishId?: string | null;
+    mealAllocationId?: string | null;
+    storageUnitId?: string | null;
+    roleId?: string | null;
   };
-  /** Mã lô và tên nguyên liệu, để người duyệt đọc được mà không mở bản ghi. */
   label: string;
   dishName: string | null;
-  field: "receivedQuantity" | "manufactureDate" | "expiryDate" | "quantityUsed";
+  field: RecordCorrectionField | "quantityUsed";
   fieldLabel: string;
   from: string | null;
   to: string | null;
   unit: string | null;
+  /** Readable summary values when raw IDs/JSON are stored in `from`/`to`. */
+  fromDisplay?: string | null;
+  toDisplay?: string | null;
+  /** Internal metadata (e.g., new photoPublicId/photoHash or allocation batch rows). */
+  meta?: Record<string, unknown> | null;
 };
 
 export type RecordCorrectionResponseDTO = {
@@ -24,9 +54,9 @@ export type RecordCorrectionResponseDTO = {
   kind: RecordCorrectionKind;
   kindLabel: string;
   recordId: string;
-  /** Số phiếu giao kèm NCC, hoặc mã mẻ kèm món. */
+  /** Số phiếu giao kèm NCC/trường, mẫu lưu món, hoặc bữa ăn ngày. */
   recordLabel: string;
-  /** Thời điểm bản ghi được niêm phong (nhận hàng, hoàn thành mẻ). */
+  /** Thời điểm bản ghi được niêm phong. */
   sealedAt: string | null;
   status: RecordCorrectionStatus;
   reason: string;
@@ -67,7 +97,13 @@ export type RecordCorrectionHistoryResponseDTO = {
 /** Số yêu cầu theo trạng thái và loại, để làm bộ đếm và việc cần xử lý (không kèm nội dung). */
 export type RecordCorrectionSummaryResponseDTO = {
   byStatus: Record<RecordCorrectionStatus, number>;
-  pendingByKind: Record<RecordCorrectionKind, number>;
+  pendingByKind: Record<
+    | "DELIVERY_DECLARATION"
+    | "DELIVERY_INSPECTION"
+    | "RETAINED_SAMPLE"
+    | "MEAL_DISTRIBUTION",
+    number
+  >;
   /** Thời điểm gửi của yêu cầu chờ duyệt cũ nhất; null khi không có yêu cầu chờ. */
   oldestPendingAt: string | null;
 };
