@@ -218,6 +218,12 @@ void test("SampleStorageService.create prevents duplicate codes within school", 
       }
       return Promise.resolve(null);
     },
+    findByName: (schoolId, name) =>
+      Promise.resolve(
+        name === "Tủ trùng tên"
+          ? storedUnit({ id: "same-name", schoolId, code: "TU-OTHER" })
+          : null,
+      ),
     create: (schoolId, data) => {
       return Promise.resolve(writeUnit(schoolId, data));
     },
@@ -231,6 +237,21 @@ void test("SampleStorageService.create prevents duplicate codes within school", 
       service.create(kitchenStaff, {
         code: "TU-EXISTS",
         name: "Trùng mã",
+        location: "Bếp",
+        temperatureRange: "2°C - 8°C",
+        capacity: 40,
+        compartmentCount: 3,
+        status: "ACTIVE",
+      }),
+    { statusCode: 409 },
+  );
+
+  // Duplicate name (cùng trường) should throw 409
+  await assert.rejects(
+    () =>
+      service.create(kitchenStaff, {
+        code: "TU-NEW-2",
+        name: "Tủ trùng tên",
         location: "Bếp",
         temperatureRange: "2°C - 8°C",
         capacity: 40,
@@ -256,6 +277,7 @@ void test("SampleStorageService.create prevents duplicate codes within school", 
 void test("SampleStorageService.create cấp mã FP-SU khi không nhập mã", async () => {
   let generatedFor: string | undefined;
   const mockRepo: Partial<SampleStorageRepository> = {
+    findByName: () => Promise.resolve(null),
     createWithGeneratedCode: (schoolId, data) => {
       generatedFor = schoolId;
       return Promise.resolve(
@@ -310,6 +332,7 @@ void test("SampleStorageService.update is blocked until every sample in the unit
         retainedSamples: [],
       }),
     findByCode: () => Promise.resolve(null),
+    findByName: () => Promise.resolve(null),
     countActiveStoredSamples: () => Promise.resolve(stored),
     update: (id, data) => {
       updated++;
@@ -365,6 +388,7 @@ void test("SampleStorage router handles HTTP CRUD endpoints with authentications
     list: () => Promise.resolve([dummyUnit]),
     findById: () => Promise.resolve(dummyUnit),
     findByCode: () => Promise.resolve(null),
+    findByName: () => Promise.resolve(null),
     create: (schoolId, data) => Promise.resolve(writeUnit(schoolId, data)),
     update: (_id, data) => Promise.resolve(writeUnit(dummyUnit.schoolId, data)),
     countActiveStoredSamples: () => Promise.resolve(0),

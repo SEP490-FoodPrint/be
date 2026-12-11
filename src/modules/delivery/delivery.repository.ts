@@ -358,6 +358,17 @@ function inspectionWhere(
                     },
                   },
                 },
+                // Mã yêu cầu nhập hàng gốc (hiện ở dòng phụ của phiếu): FP-WR-…, FP-SR-…
+                {
+                  SupplyRequest: {
+                    is: {
+                      requestNo: {
+                        contains: query.search,
+                        mode: "insensitive" as const,
+                      },
+                    },
+                  },
+                },
               ],
             },
           ]

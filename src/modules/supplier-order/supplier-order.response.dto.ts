@@ -190,6 +190,8 @@ export interface DeliveryLabelItemDTO {
   actualQuantity: string;
   unit: string;
   sourceFacility: DeliveryLabelSourceFacilityDTO;
+  /** Mã lô NCC đã khai cho dòng này (có thể nhiều lô); rỗng nếu chưa khai lô. */
+  lotCodes: string[];
   traceUrl: string;
   qrImageDataUrl: string;
 }

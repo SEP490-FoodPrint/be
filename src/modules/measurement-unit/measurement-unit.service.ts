@@ -22,6 +22,11 @@ import type {
   MeasurementUnitResponse,
   MeasurementUnitPageResponse,
 } from "./measurement-unit.response.dto";
+function unitAliases(r: MeasurementUnitRow): string[] {
+  return [
+    ...new Set([r.code, r.symbol, ...r.aliases.map((item) => item.alias)]),
+  ];
+}
 function dto(r: MeasurementUnitRow): MeasurementUnitResponse {
   return {
     id: r.id,
@@ -149,9 +154,38 @@ export function createMeasurementUnitService(connect = getPrisma) {
       principal: AuthPrincipal,
     ) {
       return write(principal, async (tx) => {
-        if (!(await repo.find(tx, params.id)))
-          throw new HttpError(404, "Không tìm thấy đơn vị tính");
+        const current = await repo.find(tx, params.id);
+        if (!current) throw new HttpError(404, "Không tìm thấy đơn vị tính");
+        if (input.status === "INACTIVE" && current.status !== "INACTIVE") {
+          const used = await repo.usageCount(
+            tx,
+            current.id,
+            unitAliases(current),
+          );
+          if (used > 0)
+            throw new HttpError(
+              409,
+              `Đơn vị “${current.symbol}” đang được dùng ở ${used} nơi, không thể ngừng sử dụng.`,
+            );
+        }
         return dto(await repo.update(tx, params.id, input));
+      });
+    },
+    remove(params: UnitParamsRequest, principal: AuthPrincipal) {
+      return write(principal, async (tx) => {
+        const current = await repo.find(tx, params.id);
+        if (!current) throw new HttpError(404, "Không tìm thấy đơn vị tính");
+        const used = await repo.usageCount(
+          tx,
+          current.id,
+          unitAliases(current),
+        );
+        if (used > 0)
+          throw new HttpError(
+            409,
+            `Đơn vị “${current.symbol}” đang được dùng ở ${used} nơi, không thể xóa.`,
+          );
+        await repo.remove(tx, current.id);
       });
     },
   };

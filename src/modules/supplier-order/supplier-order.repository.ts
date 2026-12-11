@@ -194,6 +194,10 @@ export const supplierOrderLabelItemSelect = {
   unit: true,
   qrUrl: true,
   Ingredient: { select: { name: true } },
+  ingredientLots: {
+    select: { lotCode: true },
+    orderBy: { lotCode: "asc" },
+  },
 } satisfies Prisma.DeliveryItemSelect;
 
 export const supplierOrderSupplyRequestSelect = {

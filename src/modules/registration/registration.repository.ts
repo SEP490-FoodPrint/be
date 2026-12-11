@@ -20,6 +20,11 @@ type ListReader = (args: ListArguments) => Promise<RegistrationListRow[]>;
 
 interface RegistrationListFilters extends ListQuery {
   search?: string;
+  status?: "PENDING" | "APPROVED" | "REJECTED";
+  requestType?: "SCHOOL" | "SUPPLIER";
+  /** Ngày nộp (YYYY-MM-DD, giờ Việt Nam), gồm cả hai đầu. */
+  fromDate?: string;
+  toDate?: string;
 }
 
 export interface RegistrationRepository {
@@ -55,6 +60,21 @@ export function createRegistrationRepository(
           code === null ? nameFilter : { OR: [{ code }, nameFilter] };
         where = { AND: [where, searchFilter] };
       }
+      const filters: Prisma.RegistrationRequestWhereInput[] = [];
+      if (query.status) filters.push({ status: query.status });
+      if (query.requestType) filters.push({ requestType: query.requestType });
+      if (query.fromDate || query.toDate) {
+        const submittedAt: Prisma.DateTimeFilter = {};
+        if (query.fromDate)
+          submittedAt.gte = new Date(`${query.fromDate}T00:00:00+07:00`);
+        if (query.toDate) {
+          const end = new Date(`${query.toDate}T00:00:00+07:00`);
+          end.setUTCDate(end.getUTCDate() + 1);
+          submittedAt.lt = end;
+        }
+        filters.push({ submittedAt });
+      }
+      if (filters.length) where = { AND: [where, ...filters] };
       return read({
         ...listWindow(query),
         where,
