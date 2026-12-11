@@ -114,3 +114,23 @@ Nút và link trong email trỏ tới `PUBLIC_TRACE_ORIGIN` (cổng backend, ví
 ### Tiêu chí thành công
 
 - **SC-001**: Test `complaint-email`: `readEmailAppUrl` theo `CLIENT_URL`, mặc định cổng 3001, bỏ nút khi sai hoặc HTTP ở production; HTML có media query điện thoại, màn hình lớn và khung co theo màn hình.
+
+## 8. Sửa lỗi sau đợt kiểm thử E2E (danh sách lỗi L1-L16)
+
+### Bối cảnh
+
+Đợt chạy kịch bản E2E phát hiện các lỗi ở phía backend; nhóm lỗi giao diện sửa ở repo FE.
+
+### Yêu cầu
+
+- **FR-001**: `GET /registrations` nhận thêm `status`, `requestType`, `fromDate`, `toDate` (ngày nộp theo giờ Việt Nam, gồm hai đầu); giá trị sai trả 400.
+- **FR-002**: Gửi thư xác minh email không thành công thì mở lại thời gian chờ của đúng lượt đó (ngân sách theo giờ giữ nguyên) để gửi lại ngay, không bị 429.
+- **FR-003**: Niên khóa của một trường không được chồng khoảng ngày (tạo và sửa), lỗi 409 nêu niên khóa bị chồng.
+- **FR-004**: Tủ lưu mẫu không trùng tên (không phân biệt hoa thường) trong một trường (tạo và sửa), lỗi 409.
+- **FR-005**: Đơn vị tính đang được dùng (nguyên liệu, món, công thức, lô, phiếu giao, đơn đặt) không ngừng sử dụng được; thêm `DELETE /measurement-units/:id` chỉ xóa đơn vị chưa dùng.
+- **FR-006**: Danh sách lô kho xếp theo hạn sử dụng gần nhất trước (lô không có hạn xuống cuối).
+- **FR-007**: Tìm phiếu kiểm nhận theo mã yêu cầu nhập hàng gốc; tồn kho trong bảng thay thế nguyên liệu làm tròn 3 chữ số.
+
+### Tiêu chí thành công
+
+- **SC-001**: Test `modules` (bộ lọc đăng ký), `school-academic-year` (chồng ngày), `sample-storage` (trùng tên) qua; `tsc`, ESLint, Prettier sạch.

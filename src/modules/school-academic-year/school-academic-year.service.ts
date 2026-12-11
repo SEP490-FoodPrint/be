@@ -116,6 +116,22 @@ function calendarExcludesNewDays(
   };
 }
 
+/** Hai niên khóa của một trường không được chồng khoảng ngày (hai đầu đều tính). */
+export function assertNoOverlap(
+  others: Pick<AcademicYearRow, "academicYear" | "startDate" | "endDate">[],
+  next: { startDate: Date; endDate: Date },
+) {
+  const clash = others.find(
+    (other) =>
+      next.startDate <= other.endDate && next.endDate >= other.startDate,
+  );
+  if (clash)
+    throw new HttpError(
+      409,
+      `Khoảng ngày bị chồng với niên khóa ${clash.academicYear} (${formatDateDMY(clash.startDate)} - ${formatDateDMY(clash.endDate)}).`,
+    );
+}
+
 export function createSchoolAcademicYearService(
   repository: SchoolAcademicYearRepository = schoolAcademicYearRepository,
   connect: () => Promise<PrismaClient> = getPrisma,
@@ -146,13 +162,10 @@ export function createSchoolAcademicYearService(
           MANAGE_PERMISSION,
           async (tx, actor, schoolId) => {
             requireBoard(actor, MANAGE_PERMISSION);
+            const write = writeInput(input);
+            assertNoOverlap(await repository.list(schoolId, tx), write);
             return mapResponse(
-              await repository.create(
-                schoolId,
-                input.academicYear,
-                writeInput(input),
-                tx,
-              ),
+              await repository.create(schoolId, input.academicYear, write, tx),
             );
           },
         );
@@ -176,6 +189,12 @@ export function createSchoolAcademicYearService(
           if (!current)
             throw new HttpError(404, "Không tìm thấy cấu hình niên khóa");
           const next = writeInput(input);
+          assertNoOverlap(
+            (await repository.list(schoolId, tx)).filter(
+              (row) => row.id !== id,
+            ),
+            next,
+          );
           const day = await hasRunningMealDay(
             tx,
             schoolId,

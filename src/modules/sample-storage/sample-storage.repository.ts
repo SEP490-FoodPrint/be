@@ -66,6 +66,13 @@ export class SampleStorageRepository {
     });
   }
 
+  /** Tủ cùng tên (không phân biệt hoa thường) trong trường. */
+  async findByName(schoolId: string, name: string) {
+    return (await getPrisma()).sampleStorageUnit.findFirst({
+      where: { schoolId, name: { equals: name.trim(), mode: "insensitive" } },
+    });
+  }
+
   async findByCode(schoolId: string, code: string) {
     return (await getPrisma()).sampleStorageUnit.findUnique({
       where: {

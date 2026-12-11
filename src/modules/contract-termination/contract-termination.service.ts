@@ -553,7 +553,7 @@ export function createContractTerminationService(
         ...entryView(entry),
         dishCount: usage.dishes.get(entry.id) ?? 0,
         allergyCount: usage.allergies.get(entry.id) ?? 0,
-        stockQuantity: usage.stock.get(entry.id) ?? 0,
+        stockQuantity: Number((usage.stock.get(entry.id) ?? 0).toFixed(3)),
         replacement: replacement
           ? {
               toEntryId: replacement.toEntryId,

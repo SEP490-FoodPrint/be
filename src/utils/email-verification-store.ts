@@ -49,9 +49,12 @@ end
 redis.call('DEL', KEYS[1])
 return 1
 `;
+// Thư không gửi được thì mã bị hủy và mở lại thời gian chờ của chính lượt đó (ngân sách theo giờ vẫn giữ),
+// để người dùng gửi lại ngay thay vì bị 429 vì một mã chưa từng tới hộp thư.
 const discardScript = `
 local raw = redis.call('GET', KEYS[1])
 if raw and cjson.decode(raw).id == ARGV[1] then redis.call('DEL', KEYS[1]) end
+if redis.call('GET', KEYS[2]) == ARGV[1] then redis.call('DEL', KEYS[2]) end
 return 1
 `;
 function validChallenge(value: unknown): value is EmailChallenge {
@@ -170,8 +173,9 @@ export function createRedisEmailVerificationStore(
       await command([
         "EVAL",
         discardScript,
-        "1",
+        "2",
         key("challenge", emailKey),
+        key("cooldown", emailKey),
         nonce(id),
       ]);
     },

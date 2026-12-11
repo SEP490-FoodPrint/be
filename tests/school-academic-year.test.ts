@@ -7,7 +7,10 @@ import type { AuthPrincipal } from "../src/types/auth";
 import { globalErrorHandler } from "../src/middlewares/error.middleware";
 import { createSchoolAcademicYearRouter } from "../src/modules/school-academic-year/school-academic-year.routes";
 import type { SchoolAcademicYearService } from "../src/modules/school-academic-year/school-academic-year.service";
-import { createSchoolAcademicYearService } from "../src/modules/school-academic-year/school-academic-year.service";
+import {
+  assertNoOverlap,
+  createSchoolAcademicYearService,
+} from "../src/modules/school-academic-year/school-academic-year.service";
 import type { SchoolAcademicYearRepository } from "../src/modules/school-academic-year/school-academic-year.repository";
 import {
   validateCreateAcademicYear,
@@ -297,5 +300,41 @@ void test("academic-year create rejects past years before touching the database"
   await assert.rejects(
     service.create({ ...input, academicYear: "2026-2027" }, board),
     /should not connect/,
+  );
+});
+
+void test("academic-year ranges of one school must not overlap", () => {
+  const existing = [
+    {
+      academicYear: "2026-2027",
+      startDate: new Date("2026-09-05T00:00:00.000Z"),
+      endDate: new Date("2027-05-31T00:00:00.000Z"),
+    },
+  ];
+  const clash = (error: unknown) =>
+    error instanceof HttpError &&
+    error.statusCode === 409 &&
+    error.message.includes("2026-2027");
+  assert.throws(
+    () =>
+      assertNoOverlap(existing, {
+        startDate: new Date("2027-05-31T00:00:00.000Z"),
+        endDate: new Date("2028-05-31T00:00:00.000Z"),
+      }),
+    clash,
+  );
+  assert.throws(
+    () =>
+      assertNoOverlap(existing, {
+        startDate: new Date("2026-01-01T00:00:00.000Z"),
+        endDate: new Date("2026-09-05T00:00:00.000Z"),
+      }),
+    clash,
+  );
+  assert.doesNotThrow(() =>
+    assertNoOverlap(existing, {
+      startDate: new Date("2027-06-01T00:00:00.000Z"),
+      endDate: new Date("2028-05-31T00:00:00.000Z"),
+    }),
   );
 });

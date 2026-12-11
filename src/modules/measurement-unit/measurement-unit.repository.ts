@@ -98,6 +98,24 @@ export const measurementUnitRepository = {
   ) {
     return tx.measurementUnit.update({ where: { id }, data, select });
   },
+  /** Số nơi đang dùng đơn vị (nguyên liệu, món, công thức, lô, phiếu giao, đơn đặt) - tính cả tên gọi khác. */
+  async usageCount(tx: Tx, id: string, aliases: string[]) {
+    const byUnit = { unit: { in: aliases } };
+    const counts = await Promise.all([
+      tx.ingredient.count({ where: { unitId: id } }),
+      tx.ingredient.count({ where: { defaultUnit: { in: aliases } } }),
+      tx.dish.count({ where: { standardUnit: { in: aliases } } }),
+      tx.dishIngredientEntry.count({ where: byUnit }),
+      tx.ingredientLot.count({ where: byUnit }),
+      tx.deliveryItem.count({ where: byUnit }),
+      tx.supplyRequestItem.count({ where: byUnit }),
+    ]);
+    return counts.reduce((sum, value) => sum + value, 0);
+  },
+  async remove(tx: Tx, id: string) {
+    await tx.measurementUnitAlias.deleteMany({ where: { unitId: id } });
+    await tx.measurementUnit.delete({ where: { id } });
+  },
   findAliasGroups(tx: Tx, aliases: string[]) {
     return tx.$queryRaw<{ alias: string; group: string }[]>`
       SELECT a.alias, u."group"
