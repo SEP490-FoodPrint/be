@@ -170,6 +170,9 @@ export function mapSupplyWeek(
   const days: SupplyWeekDayDTO[] = row.requests.flatMap((request) => {
     if (!request.requestedDeliveryDate) return [];
     const delivery = request.deliveries[0] ?? null;
+    const rejectedCount = request.deliveries.filter(
+      (item) => item.status === "REJECTED",
+    ).length;
     return [
       {
         requestId: request.id,
@@ -201,6 +204,13 @@ export function mapSupplyWeek(
               driverPhone: delivery.driverPhone ?? row.driverPhone,
               arrivedAt: delivery.arrivedAt?.toISOString() ?? null,
               supplierEditable: supplierCanEdit(delivery),
+              ...(delivery.status === "REJECTED"
+                ? {
+                    canRedeliver:
+                      OPEN_REQUEST_STATUSES.includes(request.status) &&
+                      rejectedCount <= 2,
+                  }
+                : {}),
               sources: delivery.deliveryItems.map((item) => ({
                 ingredientEntryId: item.ingredientEntryId ?? "",
                 sourceFacilityId: item.sourceFacilityId,

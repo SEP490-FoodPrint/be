@@ -83,14 +83,17 @@ const supplierListSelect = {
   School: { select: { id: true, name: true, cookingMode: true } },
   _count: { select: { deliveries: true } },
   deliveries: {
-    where: { creationMode: "REQUEST" as const },
+    where: {
+      creationMode: "REQUEST" as const,
+      status: { not: "CANCELLED" as const },
+    },
     select: {
       id: true,
       status: true,
       workflowVersion: true,
     },
-    orderBy: [{ id: "asc" as const }],
-    take: 2,
+    orderBy: [{ createdAt: "desc" as const }, { id: "desc" as const }],
+    take: 5,
   },
 } as const satisfies Prisma.SupplyRequestSelect;
 const supplierDetailSelect = {

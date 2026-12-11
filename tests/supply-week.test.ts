@@ -5,11 +5,16 @@ import type { AuthPrincipal } from "../src/types/auth";
 import {
   arrivalAt,
   createSupplyWeekService,
+  mapSupplyWeek,
   pickContract,
   timeValue,
   weekStatus,
 } from "../src/modules/supply-week/supply-week.service";
-import type { SupplyWeekRepository } from "../src/modules/supply-week/supply-week.repository";
+import {
+  supplyWeekRepository,
+  type SupplyWeekRepository,
+  type SupplyWeekRow,
+} from "../src/modules/supply-week/supply-week.repository";
 import {
   validateSupplyWeekAcceptBody,
   validateSupplyWeekCreateBody,
@@ -1061,4 +1066,84 @@ void test("tới ngày giao: dùng biển số NCC đã sửa riêng cho ngày t
   });
   assert.equal(await svc.dispatchDue(), 1);
   assert.deepEqual(plates, ["51C-999.99"]);
+});
+
+void test("dueDeliveries bỏ qua chuyến giao lại và chuyến đang chờ lưu mẫu; mapSupplyWeek hiện REJECTED + canRedeliver", async () => {
+  const capturedWhere: unknown[] = [];
+  const fakeDb = {
+    delivery: {
+      findMany: (args: { where: unknown }) => {
+        capturedWhere.push(args.where);
+        return Promise.resolve([]);
+      },
+    },
+  } as never;
+  await supplyWeekRepository.dueDeliveries(
+    fakeDb,
+    new Date("2026-12-07T00:00:00.000Z"),
+  );
+  assert.equal(
+    (capturedWhere[0] as { replacesDeliveryId?: unknown }).replacesDeliveryId,
+    null,
+  );
+  assert.deepEqual((capturedWhere[0] as { OR?: unknown }).OR, [
+    { preparationStage: null },
+    { preparationStage: "READY_TO_DISPATCH" },
+  ]);
+
+  const baseRow: SupplyWeekRow = {
+    id: WEEK_ID,
+    code: "FP-WR-00001",
+    schoolId: SCHOOL,
+    supplierId: SUPPLIER,
+    weekStartDate: new Date("2026-12-07T00:00:00.000Z"),
+    note: null,
+    vehiclePlate: "51C-12345",
+    driverName: "Tài xế A",
+    driverPhone: "0912345678",
+    acceptedAt: new Date("2026-12-04T01:00:00.000Z"),
+    createdAt: NOW,
+    school: { id: SCHOOL, name: "Trường A" },
+    supplier: { id: SUPPLIER, name: "NCC A" },
+    acceptedByUser: { fullName: "NCC A" },
+    sources: [],
+    requests: [
+      {
+        id: "req-1",
+        requestNo: "PN-1",
+        status: "IN_PROGRESS",
+        requestedDeliveryDate: new Date("2026-12-07T00:00:00.000Z"),
+        requestedDeliveryTime: timeValue("06:30"),
+        note: null,
+        supplyRequestItems: [],
+        deliveries: [
+          {
+            id: "del-rej-1",
+            deliveryNo: "FP-DE-001",
+            status: "REJECTED",
+            expectedArrivalAt: new Date("2026-12-07T00:00:00.000Z"),
+            arrivedAt: new Date("2026-12-07T00:00:00.000Z"),
+            vehiclePlate: "51C-12345",
+            plannedVehiclePlate: null,
+            driverName: null,
+            driverPhone: null,
+            deliveryItems: [],
+          },
+        ],
+      },
+    ],
+  };
+
+  const mapped = mapSupplyWeek(baseRow, new Date("2026-12-06T00:00:00.000Z"));
+  assert.equal(mapped.days[0].statusLabel, "Yêu cầu giao hàng lại");
+  assert.equal(mapped.days[0].delivery?.supplierEditable, false);
+  assert.equal(mapped.days[0].delivery?.canRedeliver, true);
+
+  // Vượt quá 2 lần từ chối (3 lần REJECTED): không cho giao lại.
+  baseRow.requests[0].deliveries.push(
+    { ...baseRow.requests[0].deliveries[0], id: "del-rej-2" },
+    { ...baseRow.requests[0].deliveries[0], id: "del-rej-3" },
+  );
+  const capped = mapSupplyWeek(baseRow, new Date("2026-12-06T00:00:00.000Z"));
+  assert.equal(capped.days[0].delivery?.canRedeliver, false);
 });

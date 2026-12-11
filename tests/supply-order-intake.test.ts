@@ -708,10 +708,10 @@ void test("repository supplier reads retain scope, hide drafts, use bounded pagi
   ]);
   assert.deepEqual(many[0].select!._count, { select: { deliveries: true } });
   assert.deepEqual(many[0].select!.deliveries, {
-    where: { creationMode: "REQUEST" },
+    where: { creationMode: "REQUEST", status: { not: "CANCELLED" } },
     select: { id: true, status: true, workflowVersion: true },
-    orderBy: [{ id: "asc" }],
-    take: 2,
+    orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+    take: 5,
   });
   await repository.listForSupplier({ page: 1, limit: 20 }, { supplierId });
   assert.deepEqual(many[1].where, {
@@ -1245,4 +1245,49 @@ void test("đơn ngày của yêu cầu tuần không tiếp nhận lẻ đượ
     message: /theo tuần/,
   });
   assert.equal(f.changed, 0);
+});
+
+void test("đơn IN_PROGRESS có chuyến REJECTED trả về pendingRedeliveryId; sau khi tạo chuyến thay thế thì cập nhật orderProgress mới nhất", async () => {
+  const f = reads();
+  const rejectedDeliveryId = "00000000-0000-4000-8000-0000000000d7";
+  const replacementDeliveryId = "00000000-0000-4000-8000-0000000000d8";
+  const canManageActor: AuthPrincipal = {
+    ...readActor,
+    permissions: ["supply_request.view", "delivery.manage"],
+  };
+  const viewOnlyActor: AuthPrincipal = {
+    ...readActor,
+    permissions: ["supply_request.view", "delivery.view"],
+  };
+
+  f.setDetail({
+    ...detailRow(),
+    status: "IN_PROGRESS",
+    _count: { deliveries: 1 },
+    deliveries: [
+      { id: rejectedDeliveryId, status: "REJECTED", workflowVersion: 2 },
+    ],
+  });
+
+  const needsRedelivery = await f.service.getDetail({ id }, canManageActor);
+  assert.equal(needsRedelivery.pendingRedeliveryId, rejectedDeliveryId);
+  assert.equal(needsRedelivery.orderProgress?.stage, "REJECTED");
+
+  const readOnlyRedelivery = await f.service.getDetail({ id }, viewOnlyActor);
+  assert.equal("pendingRedeliveryId" in readOnlyRedelivery, false);
+
+  // Sau khi đã tạo chuyến thay thế ở PREPARING: orderProgress bám theo chuyến mới nhất.
+  f.setDetail({
+    ...detailRow(),
+    status: "IN_PROGRESS",
+    _count: { deliveries: 2 },
+    deliveries: [
+      { id: replacementDeliveryId, status: "PREPARING", workflowVersion: 2 },
+      { id: rejectedDeliveryId, status: "REJECTED", workflowVersion: 2 },
+    ],
+  });
+  const afterCreated = await f.service.getDetail({ id }, canManageActor);
+  assert.equal(afterCreated.orderProgress?.stage, "PREPARING");
+  assert.equal(afterCreated.orderProgress?.deliveryId, replacementDeliveryId);
+  assert.equal("pendingRedeliveryId" in afterCreated, false);
 });

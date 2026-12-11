@@ -74,6 +74,8 @@ export interface SupplyWeekDayDTO {
     arrivedAt: string | null;
     /** NCC còn sửa được nguồn cung/xe của chuyến (chưa hủy, trường chưa xác nhận xe đến). */
     supplierEditable: boolean;
+    /** Chuyến bị từ chối kiểm nhận và đơn còn lượt giao lại (<= 2). */
+    canRedeliver?: boolean;
     sources: {
       ingredientEntryId: string;
       sourceFacilityId: string | null;
