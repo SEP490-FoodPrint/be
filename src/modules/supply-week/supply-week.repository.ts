@@ -52,9 +52,9 @@ export const supplyWeekSelect = {
         },
       },
       deliveries: {
-        where: { status: { notIn: ["CANCELLED", "REJECTED"] } },
-        orderBy: { createdAt: "desc" },
-        take: 1,
+        where: { status: { not: "CANCELLED" } },
+        orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+        take: 5,
         select: {
           id: true,
           deliveryNo: true,
@@ -468,6 +468,11 @@ export const supplyWeekRepository = {
         status: "PREPARING",
         workflowVersion: 2,
         traceabilityVersion: 1,
+        replacesDeliveryId: null,
+        OR: [
+          { preparationStage: null },
+          { preparationStage: "READY_TO_DISPATCH" },
+        ],
         expectedArrivalAt: null,
         vehiclePlate: null,
         SupplyRequest: {
