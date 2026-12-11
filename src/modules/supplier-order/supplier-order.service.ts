@@ -1277,6 +1277,7 @@ export function createSupplierOrderService(
             name: item.sourceFacilityNameSnapshot!,
             facilityCode: item.sourceFacilityCodeSnapshot,
           },
+          lotCodes: item.ingredientLots.map((lot) => lot.lotCode),
           traceUrl: item.qrUrl!,
           qrImageDataUrl: qrImages[idx],
         })),
