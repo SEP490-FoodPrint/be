@@ -15,6 +15,15 @@ export interface SupplierOrderSourceFacilityDTO {
   facilityCode: string | null;
 }
 
+export interface SupplierOrderItemLotDTO {
+  id: string;
+  lotCode: string;
+  receivedQuantity: string;
+  unit: string;
+  manufactureDate: string | null;
+  expiryDate: string | null;
+}
+
 export interface SupplierOrderItemDTO {
   id: string;
   ingredientId: string;
@@ -27,6 +36,7 @@ export interface SupplierOrderItemDTO {
   sampleTopUpQuantity?: string;
   unit: string;
   note: string | null;
+  lots?: SupplierOrderItemLotDTO[];
 }
 
 export interface SupplierOrderSummaryDTO {

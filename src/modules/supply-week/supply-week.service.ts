@@ -1037,9 +1037,7 @@ export function createSupplyWeekService(overrides: Partial<Dependencies> = {}) {
       assertSupplierActor(principal);
       assertPermission(principal, "delivery.manage");
       const db = await databaseOperation(deps.connect);
-      let proof: ProofRef | null = null;
       const result = await authorizationTransaction(db, async (tx) => {
-        proof = null;
         const actor = await loadPrincipal(principal.id, tx);
         assertSupplierActor(actor);
         if (actor.supplierId !== principal.supplierId)
@@ -1067,6 +1065,12 @@ export function createSupplyWeekService(overrides: Partial<Dependencies> = {}) {
           throw new HttpError(
             409,
             "Trường đã xác nhận xe đến, không sửa được chuyến.",
+          );
+        if (delivery.status === "IN_TRANSIT")
+          throw new HttpError(
+            409,
+            "Chuyến đang giao hàng đã niêm phong khai báo. Vui lòng gửi yêu cầu điều chỉnh (Admin NCC duyệt).",
+            "SEALED_RECORD",
           );
         if (!supplierCanEdit(delivery))
           throw new HttpError(409, "Chuyến này không còn sửa được.");
@@ -1121,10 +1125,7 @@ export function createSupplyWeekService(overrides: Partial<Dependencies> = {}) {
             );
         }
 
-        const inTransit = delivery.status === "IN_TRANSIT";
-        const currentPlate = inTransit
-          ? delivery.vehiclePlate
-          : (delivery.plannedVehiclePlate ?? week.vehiclePlate);
+        const currentPlate = delivery.plannedVehiclePlate ?? week.vehiclePlate;
         const plateChanged =
           body.vehiclePlate !== undefined && body.vehiclePlate !== currentPlate;
         const nameChanged =
@@ -1142,24 +1143,12 @@ export function createSupplyWeekService(overrides: Partial<Dependencies> = {}) {
           throw new HttpError(400, "Không có thông tin nào thay đổi.");
         if (plateChanged || nameChanged || phoneChanged)
           await deps.repository.updateDeliveryTransport(tx, delivery.id, {
-            ...(plateChanged
-              ? inTransit
-                ? { vehiclePlate: body.vehiclePlate }
-                : { plannedVehiclePlate: body.vehiclePlate }
-              : {}),
+            ...(plateChanged ? { plannedVehiclePlate: body.vehiclePlate } : {}),
             ...(nameChanged ? { driverName: body.driverName } : {}),
             ...(phoneChanged ? { driverPhone: body.driverPhone } : {}),
           });
-        // Đã niêm phong khai báo lúc chuyển "đang giao": nguồn cung và biển số nằm trong bản khai báo.
-        if (inTransit && (sourceChanges.length || plateChanged))
-          proof = await deps.proofs.prepareDeliveryRedeclared(
-            tx,
-            delivery.id,
-            actor.id,
-          );
         return readWeek(tx, { id: week.id });
       });
-      deps.proofs.scheduleAnchor(proof);
       return result;
     },
 

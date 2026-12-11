@@ -1,21 +1,34 @@
-import { Prisma } from "../../generated/prisma/client";
+import { Prisma, type PrismaClient } from "../../generated/prisma/client";
 import type { AuthPrincipal } from "../../types/auth";
 import {
   assertPermission,
+  authorizationTransaction,
+  loadPrincipal,
   withSchoolTransaction,
 } from "../../utils/authorization";
 import { HttpError } from "../../utils/http-error";
-import { summaryOf } from "./record-correction.summary";
 import {
-  auditLogWriter,
+  auditLogService,
   type AuditEntry,
   type AuditLogWriter,
 } from "../audit-log/audit-log.service";
-import { convertQuantity } from "../../utils/quantity-conversion";
 import {
   blockchainProofService,
   type ProofRef,
 } from "../blockchain-proof/blockchain-proof.service";
+import {
+  DRY_STOCK_INSPECTION_TIERS,
+  resolveSchoolTiers,
+  type DeliveryInspectionRoleCode,
+} from "../../constants/delivery-inspection";
+import {
+  createRecordCorrectionRepository,
+  type CorrectionKind,
+  type CorrectionRow,
+  type CorrectionScope,
+  type RecordCorrectionRepository,
+  type StoredChange,
+} from "./record-correction.repository";
 import type {
   RecordCorrectionCreateRequestDTO,
   RecordCorrectionListQueryRequestDTO,
@@ -25,41 +38,56 @@ import type {
   RecordCorrectionHistoryResponseDTO,
   RecordCorrectionKind,
   RecordCorrectionResponseDTO,
-  RecordCorrectionSummaryResponseDTO,
   RecordCorrectionStatus,
+  RecordCorrectionSummaryResponseDTO,
 } from "./record-correction.response.dto";
+import { summaryOf } from "./record-correction.summary";
+import type { RecordPhoto } from "../../utils/record-photo";
 import {
-  createRecordCorrectionRepository,
-  type CorrectionRow,
-  type RecordCorrectionRepository,
-  type StoredChange,
-} from "./record-correction.repository";
+  queueRecordCorrectionNotification,
+  type CorrectionNotificationTarget,
+} from "./record-correction.notification";
 
-/** Ban Giám hiệu chốt 08/12/2026: yêu cầu điều chỉnh trong 7 ngày kể từ lúc niêm phong. */
-export const CORRECTION_WINDOW_DAYS = 7;
+/** Yêu cầu điều chỉnh chỉ gửi được trong 2 ngày kể từ lúc niêm phong. */
+export const CORRECTION_WINDOW_DAYS = 2;
 export const APPROVE_PERMISSION = "record_correction.approve";
-/** Người gửi yêu cầu là vai trò đã ghi bản ghi gốc. */
-export const REQUEST_PERMISSION: Record<RecordCorrectionKind, string> = {
+export const SUPPLIER_REQUEST_PERMISSION =
+  "supplier_delivery_correction.request";
+export const SUPPLIER_APPROVE_PERMISSION =
+  "supplier_delivery_correction.approve";
+
+/** Người gửi yêu cầu cho các quy trình thuộc trường học. */
+export const REQUEST_PERMISSION: Record<
+  "DELIVERY_INSPECTION" | "RETAINED_SAMPLE" | "MEAL_DISTRIBUTION",
+  string
+> = {
   DELIVERY_INSPECTION: "delivery.inspect",
-  COOKING_BATCH: "cooking_batch.complete",
+  RETAINED_SAMPLE: "retained_sample.update",
+  MEAL_DISTRIBUTION: "meal_allocation.update",
 };
 
 const KIND_LABELS: Record<RecordCorrectionKind, string> = {
-  DELIVERY_INSPECTION: "Kiểm nhận",
+  DELIVERY_DECLARATION: "Khai báo giao hàng",
+  DELIVERY_INSPECTION: "Duyệt hàng / Kiểm nhận",
+  RETAINED_SAMPLE: "Lưu mẫu thức ăn",
+  MEAL_DISTRIBUTION: "Phân bổ suất ăn",
   COOKING_BATCH: "Mẻ nấu",
 };
-const FIELD_LABELS: Record<StoredChange["field"], string> = {
-  receivedQuantity: "Số lượng nhận",
-  manufactureDate: "Ngày sản xuất",
-  expiryDate: "Hạn sử dụng",
-  quantityUsed: "Lượng dùng",
-};
+
 const PROOF_KIND = {
+  DELIVERY_DECLARATION: "delivery-declarations",
   DELIVERY_INSPECTION: "deliveries",
+  RETAINED_SAMPLE: "retained-samples",
+  MEAL_DISTRIBUTION: "meal-distributions",
   COOKING_BATCH: "cooking-batches",
 } as const;
 
 const DAY_MS = 86_400_000;
+const MINUTE_MS = 60_000;
+const UUID_RE =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const DISTRIBUTION_ID_RE = /^\d{4}-\d{2}-\d{2}:.+$/;
+
 const day = (value: Date | null) =>
   value ? value.toISOString().slice(0, 10) : null;
 const dmy = (value: Date) =>
@@ -67,81 +95,51 @@ const dmy = (value: Date) =>
     dateStyle: "short",
     timeZone: "Asia/Ho_Chi_Minh",
   }).format(value);
-const amount = (value: Prisma.Decimal | string) =>
+const vnDateTime = (value: Date) =>
+  new Intl.DateTimeFormat("vi-VN", {
+    dateStyle: "short",
+    timeStyle: "short",
+    timeZone: "Asia/Ho_Chi_Minh",
+  }).format(value);
+const amount = (value: Prisma.Decimal | string | number) =>
   new Prisma.Decimal(value).toString();
-const dateOf = (value: string | null) =>
-  value === null ? null : new Date(`${value}T00:00:00.000Z`);
+const decisionLabel = (value: string | null) =>
+  value === "APPROVE"
+    ? "Đạt chuẩn"
+    : value === "REJECT"
+      ? "Không đạt"
+      : (value ?? "—");
+
+const MIN_SAMPLE: Record<string, number> = {
+  g: 100,
+  gam: 100,
+  gram: 100,
+  ml: 150,
+  "đơn vị": 1,
+};
 
 type ProofService = Pick<
   typeof blockchainProofService,
   "prepareCorrection" | "scheduleAnchor"
 >;
 
+export type RecordCorrectionNotifier = (
+  tx: Prisma.TransactionClient,
+  correction: RecordCorrectionResponseDTO,
+  target: CorrectionNotificationTarget,
+) => Promise<number>;
+
 export type RecordCorrectionServiceOptions = {
   repository?: RecordCorrectionRepository;
   proofs?: ProofService;
   now?: () => Date;
   audit?: AuditLogWriter;
+  notify?: RecordCorrectionNotifier | null;
 };
 
 type Tx = Prisma.TransactionClient;
-type Delivery = NonNullable<
-  Awaited<ReturnType<RecordCorrectionRepository["readDelivery"]>>
->;
-type Batch = NonNullable<
-  Awaited<ReturnType<RecordCorrectionRepository["readCookingBatch"]>>
->;
 
-/** Stock after a change; DEPLETED/AVAILABLE follow it, other lot states stay as they are. */
-function nextLotStatus(
-  status: string,
-  available: Prisma.Decimal,
-): "AVAILABLE" | "DEPLETED" | null {
-  if (status === "AVAILABLE" && available.isZero()) return "DEPLETED";
-  if (status === "DEPLETED" && available.isPositive()) return "AVAILABLE";
-  return null;
-}
-
-function deliveryLots(delivery: Delivery) {
-  return new Map(
-    delivery.deliveryItems.flatMap((item) =>
-      item.ingredientLots.map((lot) => [
-        lot.id,
-        { ...lot, itemId: item.id, ingredient: item.Ingredient.name },
-      ]),
-    ),
-  );
-}
-
-const batchLotKey = (ingredientLotId: string, dishId: string) =>
-  `${ingredientLotId}:${dishId}`;
-
-function batchLots(batch: Batch) {
-  return new Map(
-    batch.cookingBatchLots.map((lot) => [
-      batchLotKey(lot.ingredientLotId, lot.dishId),
-      lot,
-    ]),
-  );
-}
-
-/** Read the sealed record, refusing anything a correction cannot apply to. */
-function assertCorrectable(
-  status: string,
-  sealedStatus: string,
-  sealedAt: Date | null,
-  now: Date,
-  kind: RecordCorrectionKind,
-) {
-  if (status !== sealedStatus)
-    throw new HttpError(
-      409,
-      kind === "DELIVERY_INSPECTION"
-        ? status === "REJECTED"
-          ? "Phiếu đã từ chối không có hàng nhập kho để điều chỉnh."
-          : "Phiếu chưa kiểm nhận xong, hãy sửa trực tiếp trên phiếu."
-        : "Mẻ chưa hoàn thành, hãy sửa trực tiếp trên mẻ.",
-    );
+function assertWithinWindow(sealedAt: Date | null, now: Date) {
   if (!sealedAt)
     throw new HttpError(409, "Bản ghi chưa có thời điểm niêm phong.");
   if (now.getTime() - sealedAt.getTime() > CORRECTION_WINDOW_DAYS * DAY_MS)
@@ -151,157 +149,55 @@ function assertCorrectable(
     );
 }
 
-/** Kiểm nhận: turns the request into stored changes, checking each against the lot now. */
-function inspectionChanges(
-  delivery: Delivery,
-  input: Extract<
-    RecordCorrectionCreateRequestDTO,
-    { kind: "DELIVERY_INSPECTION" }
-  >["changes"],
-): StoredChange[] {
-  const lots = deliveryLots(delivery);
-  const seen = new Set<string>();
-  const changes: StoredChange[] = [];
-  for (const change of input) {
-    const lot = lots.get(change.lotId);
-    if (!lot) throw new HttpError(400, "Lô không thuộc phiếu giao này.");
-    if (seen.has(lot.id))
-      throw new HttpError(400, `Lô ${lot.lotCode} xuất hiện hai lần.`);
-    seen.add(lot.id);
-    const label = `${lot.lotCode} · ${lot.ingredient}`;
-    const push = (
-      field: StoredChange["field"],
-      from: string | null,
-      to: string | null,
-      unit: string | null,
-    ) => {
-      if (from !== to)
-        changes.push({
-          target: { lotId: lot.id, dishId: null },
-          label,
-          dishName: null,
-          field,
-          fieldLabel: FIELD_LABELS[field],
-          from,
-          to,
-          unit,
-        });
-    };
-    if (change.receivedQuantity !== undefined) {
-      if (lot.status === "DISPOSED")
-        throw new HttpError(
-          409,
-          `Lô ${lot.lotCode} đã huỷ, không sửa số lượng.`,
-        );
-      const to = new Prisma.Decimal(change.receivedQuantity);
-      const used = lot.receivedQuantity.sub(lot.availableQuantity);
-      if (to.lt(used))
-        throw new HttpError(
-          409,
-          `Lô ${lot.lotCode} đã dùng ${amount(used)} ${lot.unit}, không giảm số lượng nhận xuống dưới mức này.`,
-        );
-      push(
-        "receivedQuantity",
-        amount(lot.receivedQuantity),
-        amount(to),
-        lot.unit,
-      );
-    }
-    const manufacture =
-      change.manufactureDate === undefined
-        ? day(lot.manufactureDate)
-        : change.manufactureDate;
-    const expiry =
-      change.expiryDate === undefined ? day(lot.expiryDate) : change.expiryDate;
-    if (manufacture && expiry && expiry < manufacture)
-      throw new HttpError(
-        400,
-        `Lô ${lot.lotCode}: hạn sử dụng phải sau ngày sản xuất.`,
-      );
-    if (change.manufactureDate !== undefined)
-      push("manufactureDate", day(lot.manufactureDate), manufacture, null);
-    if (change.expiryDate !== undefined)
-      push("expiryDate", day(lot.expiryDate), expiry, null);
-  }
-  return changes;
+async function withSupplierTransaction<T>(
+  db: PrismaClient,
+  principal: AuthPrincipal,
+  permission: string,
+  operation: (tx: Tx, actor: AuthPrincipal, supplierId: string) => Promise<T>,
+): Promise<T> {
+  assertPermission(principal, permission);
+  if (principal.orgType !== "SUPPLIER" || !principal.supplierId)
+    throw new HttpError(403, "Thao tác yêu cầu phạm vi nhà cung cấp");
+  return authorizationTransaction(db, async (tx) => {
+    const actor = await loadPrincipal(principal.id, tx);
+    assertPermission(actor, permission);
+    if (
+      actor.orgType !== "SUPPLIER" ||
+      !actor.supplierId ||
+      actor.supplierId !== principal.supplierId
+    )
+      throw new HttpError(403, "Phạm vi tài khoản đã thay đổi");
+    await tx.$queryRaw`SELECT id FROM foodprint.suppliers WHERE id = ${actor.supplierId}::uuid FOR UPDATE`;
+    const supplier = await tx.supplier.findUnique({
+      where: { id: actor.supplierId },
+      select: { status: true },
+    });
+    if (supplier?.status !== "ACTIVE")
+      throw new HttpError(409, "Nhà cung cấp không còn hoạt động");
+    return operation(tx, actor, actor.supplierId);
+  });
 }
 
-/** Stock the lot gives up when its usage in the batch grows; negative gives stock back. */
-function usageStockDelta(
-  lot: Batch["cookingBatchLots"][number],
-  to: Prisma.Decimal,
-) {
-  const delta = convertQuantity(
-    to.sub(lot.quantityUsed),
-    lot.unit,
-    lot.IngredientLot.unit,
-  );
-  if (delta.decimalPlaces() > 3)
-    throw new HttpError(
-      400,
-      `Lô ${lot.IngredientLot.lotCode}: lượng quy đổi vượt quá 3 chữ số thập phân.`,
-    );
-  return delta;
+function recordIdOf(row: CorrectionRow): string {
+  if (row.kind === "MEAL_DISTRIBUTION")
+    return `${day(row.subjectDate) ?? ""}:${row.mealType ?? ""}`;
+  return row.deliveryId ?? row.retainedFoodSampleId ?? row.cookingBatchId ?? "";
 }
 
-/** Mẻ nấu: same, for the usage of each lot in each dish. */
-function cookingChanges(
-  batch: Batch,
-  input: Extract<
-    RecordCorrectionCreateRequestDTO,
-    { kind: "COOKING_BATCH" }
-  >["changes"],
-): StoredChange[] {
-  const lots = batchLots(batch);
-  const seen = new Set<string>();
-  const changes: StoredChange[] = [];
-  for (const change of input) {
-    const key = batchLotKey(change.ingredientLotId, change.dishId);
-    const lot = lots.get(key);
-    if (!lot) throw new HttpError(400, "Lô không thuộc món của mẻ này.");
-    if (seen.has(key))
-      throw new HttpError(
-        400,
-        `Lô ${lot.IngredientLot.lotCode} xuất hiện hai lần cho cùng món.`,
-      );
-    seen.add(key);
-    const to = new Prisma.Decimal(change.quantityUsed);
-    const delta = usageStockDelta(lot, to);
-    if (delta.gt(lot.IngredientLot.availableQuantity))
-      throw new HttpError(
-        409,
-        `Lô ${lot.IngredientLot.lotCode} chỉ còn ${amount(lot.IngredientLot.availableQuantity)} ${lot.IngredientLot.unit}, không đủ để tăng lượng dùng.`,
-      );
-    const from = amount(lot.quantityUsed);
-    if (from !== amount(to))
-      changes.push({
-        target: { lotId: lot.ingredientLotId, dishId: lot.dishId },
-        label: `${lot.IngredientLot.lotCode} · ${lot.IngredientLot.DeliveryItem.Ingredient.name}`,
-        dishName: lot.CookingBatchDish.Dish.name,
-        field: "quantityUsed",
-        fieldLabel: FIELD_LABELS.quantityUsed,
-        from,
-        to: amount(to),
-        unit: lot.unit,
-      });
-  }
-  return changes;
-}
-
-function storedChanges(value: Prisma.JsonValue): StoredChange[] {
-  return Array.isArray(value) ? (value as unknown as StoredChange[]) : [];
-}
-
-function recordIdOf(row: CorrectionRow) {
-  return (row.deliveryId ?? row.cookingBatchId)!;
-}
-
-function recordLabelOf(row: {
-  delivery: CorrectionRow["delivery"];
-  cookingBatch: CorrectionRow["cookingBatch"];
-}) {
+function recordLabelOf(row: CorrectionRow): string {
+  if (row.kind === "DELIVERY_DECLARATION" && row.delivery)
+    return `${row.delivery.deliveryNo} · ${row.delivery.School?.name ?? row.delivery.Supplier.name}`;
   if (row.delivery)
     return `${row.delivery.deliveryNo} · ${row.delivery.Supplier.name}`;
+  if (row.retainedFoodSample)
+    return [
+      row.retainedFoodSample.CookingBatch.batchCode,
+      row.retainedFoodSample.CookingBatchDish.Dish.name,
+    ]
+      .filter(Boolean)
+      .join(" · ");
+  if (row.kind === "MEAL_DISTRIBUTION")
+    return `${row.mealType ?? ""} · ${row.subjectDate ? dmy(row.subjectDate) : ""}`;
   if (row.cookingBatch)
     return [
       row.cookingBatch.batchCode,
@@ -312,50 +208,55 @@ function recordLabelOf(row: {
   return "";
 }
 
+function sealedAtOf(row: CorrectionRow): string | null {
+  if (row.kind === "DELIVERY_DECLARATION")
+    return row.baseProof
+      ? null
+      : (row.delivery?.updatedAt?.toISOString() ?? null);
+  if (row.delivery?.receivedAt) return row.delivery.receivedAt.toISOString();
+  if (row.retainedFoodSample?.sampledAt)
+    return row.retainedFoodSample.sampledAt.toISOString();
+  if (row.cookingBatch?.completedAt)
+    return row.cookingBatch.completedAt.toISOString();
+  return null;
+}
+
+function storedChanges(value: Prisma.JsonValue): StoredChange[] {
+  return Array.isArray(value) ? (value as unknown as StoredChange[]) : [];
+}
+
 function toDTO(
   row: CorrectionRow,
-  viewer: AuthPrincipal,
+  actor: AuthPrincipal,
 ): RecordCorrectionResponseDTO {
+  const isSupplier = row.kind === "DELIVERY_DECLARATION";
+  const canApprove = isSupplier
+    ? actor.permissions.includes(SUPPLIER_APPROVE_PERMISSION)
+    : actor.permissions.includes(APPROVE_PERMISSION);
+  const canDecide =
+    row.status === "PENDING" &&
+    canApprove &&
+    (isSupplier || row.requestedByUserId !== actor.id);
+  const canWithdraw =
+    row.status === "PENDING" && row.requestedByUserId === actor.id;
   const kind = row.kind as RecordCorrectionKind;
-  const pending = row.status === "PENDING";
-  const mine = row.requestedByUserId === viewer.id;
-  const allowedActions: RecordCorrectionResponseDTO["allowedActions"] = [];
-  if (pending && !mine && viewer.permissions.includes(APPROVE_PERMISSION))
-    allowedActions.push("APPROVE", "REJECT");
-  if (pending && mine) allowedActions.push("WITHDRAW");
-  const sealedAt = row.delivery?.receivedAt ?? row.cookingBatch?.completedAt;
+
   return {
     id: row.id,
     kind,
-    kindLabel: KIND_LABELS[kind],
+    kindLabel: KIND_LABELS[kind] ?? row.kind,
     recordId: recordIdOf(row),
     recordLabel: recordLabelOf(row),
-    sealedAt: sealedAt?.toISOString() ?? null,
+    sealedAt: sealedAtOf(row),
     status: row.status as RecordCorrectionStatus,
     reason: row.reason,
-    changes: storedChanges(row.changes).map((change) => ({
-      target: { lotId: change.target.lotId, dishId: change.target.dishId },
-      label: change.label,
-      dishName: change.dishName,
-      field: change.field,
-      fieldLabel: change.fieldLabel,
-      from: change.from,
-      to: change.to,
-      unit: change.unit,
-    })),
-    requestedBy: {
-      id: row.requestedBy.id,
-      fullName: row.requestedBy.fullName,
-    },
+    changes: storedChanges(row.changes),
+    requestedBy: row.requestedBy,
     requestedAt: row.requestedAt.toISOString(),
-    decidedBy: row.decidedBy
-      ? { id: row.decidedBy.id, fullName: row.decidedBy.fullName }
-      : null,
-    decidedAt: row.decidedAt?.toISOString() ?? null,
+    decidedBy: row.decidedBy,
+    decidedAt: row.decidedAt ? row.decidedAt.toISOString() : null,
     decisionNote: row.decisionNote,
-    baseProof: row.baseProof
-      ? { id: row.baseProof.id, version: row.baseProof.version }
-      : null,
+    baseProof: row.baseProof,
     newProof: row.newProof
       ? {
           id: row.newProof.id,
@@ -364,44 +265,65 @@ function toDTO(
           transactionHash: row.newProof.transactionHash,
         }
       : null,
-    allowedActions,
+    allowedActions: [
+      ...(canDecide ? (["APPROVE", "REJECT"] as const) : []),
+      ...(canWithdraw ? (["WITHDRAW"] as const) : []),
+    ],
   };
 }
 
-/** Dòng nhật ký (BC-07) cho một thao tác trên yêu cầu điều chỉnh. */
 function auditOf(
   row: CorrectionRow,
-  action: AuditEntry["action"],
+  action: "SUBMIT" | "APPROVE" | "REJECT" | "WITHDRAW",
   verb: string,
   reason: string | null,
 ): AuditEntry {
-  const kind = row.kind as RecordCorrectionKind;
-  const record = recordLabelOf(row);
-  const withUnit = (value: string | null, unit: string | null) =>
-    value === null ? null : unit ? `${value} ${unit}` : value;
+  const label = recordLabelOf(row);
+  const entityCode =
+    row.delivery?.deliveryNo ??
+    row.retainedFoodSample?.CookingBatch.batchCode ??
+    row.cookingBatch?.batchCode ??
+    (row.kind === "MEAL_DISTRIBUTION"
+      ? `${day(row.subjectDate) ?? ""}:${row.mealType ?? ""}`
+      : null);
   return {
     action,
-    entityType: "RECORD_CORRECTION",
+    entityType: "SCHOOL_CONFIGURATION",
     entityId: row.id,
-    entityCode: row.delivery?.deliveryNo ?? row.cookingBatch?.batchCode ?? null,
-    summary: `${verb} điều chỉnh ${KIND_LABELS[kind].toLowerCase()}${record ? ` ${record}` : ""}`,
+    entityCode,
+    summary: `${verb} điều chỉnh ${KIND_LABELS[row.kind as RecordCorrectionKind] ?? row.kind}: ${label}`,
     changes: storedChanges(row.changes).map((change) => ({
-      field: `${change.target.lotId}:${change.target.dishId ?? ""}:${change.field}`,
-      label: [change.label, change.dishName, change.fieldLabel]
-        .filter(Boolean)
-        .join(" · "),
-      before: withUnit(change.from, change.unit),
-      after: withUnit(change.to, change.unit),
+      field: `${change.label}:${change.field}`,
+      label: `${change.label} · ${change.fieldLabel}`,
+      before: change.fromDisplay ?? change.from,
+      after: change.toDisplay ?? change.to,
     })),
     reason,
-    correlationId: row.id,
   };
 }
 
-function schoolOf(principal: AuthPrincipal) {
-  if (principal.orgType !== "SCHOOL" || !principal.schoolId)
-    throw new HttpError(403, "Thao tác yêu cầu phạm vi trường đã xác thực");
-  return principal.schoolId;
+function scopeOf(principal: AuthPrincipal): CorrectionScope {
+  if (principal.orgType === "SUPPLIER" && principal.supplierId)
+    return { supplierId: principal.supplierId };
+  if (principal.orgType === "SCHOOL" && principal.schoolId)
+    return { schoolId: principal.schoolId };
+  throw new HttpError(
+    403,
+    "Thao tác yêu cầu phạm vi trường học hoặc nhà cung cấp",
+  );
+}
+
+function assertRecordIdFormat(kind: RecordCorrectionKind, recordId: string) {
+  if (kind === "MEAL_DISTRIBUTION") {
+    if (!DISTRIBUTION_ID_RE.test(recordId))
+      throw new HttpError(
+        400,
+        "Mã phân bổ bữa ăn phải có dạng YYYY-MM-DD:MEAL",
+      );
+    return;
+  }
+  if (!UUID_RE.test(recordId))
+    throw new HttpError(400, "Mã bản ghi phải là UUID hợp lệ");
 }
 
 export function createRecordCorrectionService(
@@ -410,197 +332,976 @@ export function createRecordCorrectionService(
   const repository = options.repository ?? createRecordCorrectionRepository();
   const proofs = options.proofs ?? blockchainProofService;
   const now = options.now ?? (() => new Date());
-  const audit = options.audit ?? auditLogWriter;
+  const audit = options.audit ?? auditLogService;
+  const notify =
+    options.notify === undefined
+      ? options.repository
+        ? null
+        : queueRecordCorrectionNotification
+      : options.notify;
 
-  /** Locks and reads the record a correction is about, in the school of the actor. */
-  async function loadRecord(
+  type DeclarationDelivery = NonNullable<
+    Awaited<ReturnType<RecordCorrectionRepository["readDeliveryForSupplier"]>>
+  >;
+  type InspectionDelivery = NonNullable<
+    Awaited<ReturnType<RecordCorrectionRepository["readDeliveryForInspection"]>>
+  >;
+  type SampleRecord = NonNullable<
+    Awaited<ReturnType<RecordCorrectionRepository["readSample"]>>
+  >;
+  type MealDistributionData = Awaited<
+    ReturnType<RecordCorrectionRepository["readMealDistribution"]>
+  >;
+
+  async function buildDeclarationChanges(
     tx: Tx,
-    kind: RecordCorrectionKind,
-    recordId: string,
-    schoolId: string,
-  ) {
-    if (kind === "DELIVERY_INSPECTION") {
-      await repository.lockDelivery(tx, recordId);
-      const delivery = await repository.readDelivery(tx, recordId, schoolId);
-      if (!delivery)
-        throw new HttpError(404, "Không tìm thấy phiếu giao của trường");
-      return { kind, delivery } as const;
+    supplierId: string,
+    delivery: DeclarationDelivery,
+    input: Extract<
+      RecordCorrectionCreateRequestDTO,
+      { kind: "DELIVERY_DECLARATION" }
+    >,
+  ): Promise<StoredChange[]> {
+    const changes: StoredChange[] = [];
+    if (
+      input.vehiclePlate !== undefined &&
+      input.vehiclePlate !== (delivery.vehiclePlate ?? null)
+    ) {
+      changes.push({
+        target: {},
+        label: delivery.deliveryNo,
+        dishName: null,
+        field: "vehiclePlate",
+        fieldLabel: "Biển số xe",
+        from: delivery.vehiclePlate ?? null,
+        to: input.vehiclePlate,
+        unit: null,
+      });
     }
-    await repository.lockCookingBatch(tx, recordId);
-    const batch = await repository.readCookingBatch(tx, recordId, schoolId);
-    if (!batch) throw new HttpError(404, "Không tìm thấy mẻ nấu của trường");
-    return { kind, batch } as const;
-  }
+    if (
+      input.driverName !== undefined &&
+      input.driverName !== (delivery.driverName ?? null)
+    ) {
+      changes.push({
+        target: {},
+        label: delivery.deliveryNo,
+        dishName: null,
+        field: "driverName",
+        fieldLabel: "Tài xế",
+        from: delivery.driverName ?? null,
+        to: input.driverName,
+        unit: null,
+      });
+    }
+    if (
+      input.driverPhone !== undefined &&
+      input.driverPhone !== (delivery.driverPhone ?? null)
+    ) {
+      changes.push({
+        target: {},
+        label: delivery.deliveryNo,
+        dishName: null,
+        field: "driverPhone",
+        fieldLabel: "SĐT tài xế",
+        from: delivery.driverPhone ?? null,
+        to: input.driverPhone,
+        unit: null,
+      });
+    }
 
-  /** Writes each change and its stock movement; any conflict undoes the whole approval. */
-  async function apply(
-    tx: Tx,
-    record: Awaited<ReturnType<typeof loadRecord>>,
-    changes: StoredChange[],
-    correctionId: string,
-    actorId: string,
-  ) {
-    const note = `Điều chỉnh đã duyệt ${correctionId}`;
-    if (record.kind === "DELIVERY_INSPECTION") {
-      const lots = deliveryLots(record.delivery);
-      const byLot = new Map<string, StoredChange[]>();
-      for (const change of changes)
-        byLot.set(change.target.lotId, [
-          ...(byLot.get(change.target.lotId) ?? []),
-          change,
-        ]);
-      for (const [lotId, fields] of byLot) {
-        const lot = lots.get(lotId);
-        if (!lot)
-          throw new HttpError(409, "Lô của yêu cầu không còn trên phiếu.");
-        const quantity = fields.find((f) => f.field === "receivedQuantity");
-        const manufacture = fields.find((f) => f.field === "manufactureDate");
-        const expiry = fields.find((f) => f.field === "expiryDate");
-        const to = quantity ? new Prisma.Decimal(quantity.to!) : null;
-        const delta = to ? to.sub(lot.receivedQuantity) : new Prisma.Decimal(0);
-        const ok = await repository.correctLotReceipt(tx, {
-          lotId,
-          deliveryItemId: lot.itemId,
-          delta,
-          receivedQuantity: to,
-          manufactureDate: manufacture ? dateOf(manufacture.to) : undefined,
-          expiryDate: expiry ? dateOf(expiry.to) : undefined,
-          nextStatus: to
-            ? nextLotStatus(lot.status, lot.availableQuantity.add(delta))
-            : null,
-        });
-        if (!ok)
-          throw new HttpError(
-            409,
-            `Tồn kho lô ${lot.lotCode} vừa thay đổi, không áp dụng được điều chỉnh.`,
-          );
-        await repository.stockMovement(tx, {
-          lotId,
-          quantity: delta,
-          unit: lot.unit,
-          actorId,
-          correctionId,
-          note,
+    const itemById = new Map(delivery.deliveryItems.map((i) => [i.id, i]));
+    const facilityIds = [
+      ...new Set(
+        (input.items ?? [])
+          .map((i) => i.sourceFacilityId)
+          .filter((id): id is string => Boolean(id)),
+      ),
+    ];
+    const facilityRows = facilityIds.length
+      ? await repository.findSupplierFacilities(tx, supplierId, facilityIds)
+      : [];
+    const facilities = new Map(facilityRows.map((f) => [f.id, f]));
+    for (const id of facilityIds) {
+      const f = facilities.get(id);
+      if (!f) throw new HttpError(404, "Không tìm thấy cơ sở nguồn cung.");
+      if (f.status !== "ACTIVE")
+        throw new HttpError(409, `Cơ sở "${f.name}" đang ngừng hoạt động.`);
+    }
+
+    const seenItems = new Set<string>();
+    const seenLots = new Set<string>();
+    for (const itemInput of input.items ?? []) {
+      if (seenItems.has(itemInput.deliveryItemId))
+        throw new HttpError(400, "Dòng hàng xuất hiện hai lần.");
+      seenItems.add(itemInput.deliveryItemId);
+      const item = itemById.get(itemInput.deliveryItemId);
+      if (!item)
+        throw new HttpError(400, "Dòng hàng không thuộc chuyến giao này.");
+
+      if (
+        itemInput.sourceFacilityId !== undefined &&
+        itemInput.sourceFacilityId !== (item.sourceFacilityId ?? null)
+      ) {
+        const nextFacility = facilities.get(itemInput.sourceFacilityId)!;
+        changes.push({
+          target: { deliveryItemId: item.id },
+          label: item.Ingredient.name,
+          dishName: null,
+          field: "sourceFacilityId",
+          fieldLabel: "Cơ sở nguồn cung",
+          from: item.sourceFacilityId ?? null,
+          to: itemInput.sourceFacilityId,
+          fromDisplay: item.SourceFacility?.name ?? "—",
+          toDisplay: nextFacility.name,
+          unit: null,
         });
       }
-      return;
+
+      const lotById = new Map(item.ingredientLots.map((l) => [l.id, l]));
+      for (const lotInput of itemInput.lots ?? []) {
+        if (seenLots.has(lotInput.lotId))
+          throw new HttpError(400, "Lô hàng xuất hiện hai lần.");
+        seenLots.add(lotInput.lotId);
+        const lot = lotById.get(lotInput.lotId);
+        if (!lot)
+          throw new HttpError(400, "Lô hàng không thuộc dòng giao này.");
+        const label = `${lot.lotCode} · ${item.Ingredient.name}`;
+
+        if (
+          lotInput.lotCode !== undefined &&
+          lotInput.lotCode !== lot.lotCode
+        ) {
+          changes.push({
+            target: { deliveryItemId: item.id, lotId: lot.id },
+            label,
+            dishName: null,
+            field: "lotCode",
+            fieldLabel: "Mã lô",
+            from: lot.lotCode,
+            to: lotInput.lotCode,
+            unit: null,
+          });
+        }
+        if (lotInput.receivedQuantity !== undefined) {
+          const nextQty = amount(new Prisma.Decimal(lotInput.receivedQuantity));
+          const curQty = amount(lot.receivedQuantity);
+          if (nextQty !== curQty) {
+            changes.push({
+              target: { deliveryItemId: item.id, lotId: lot.id },
+              label,
+              dishName: null,
+              field: "receivedQuantity",
+              fieldLabel: "Số lượng giao",
+              from: curQty,
+              to: nextQty,
+              unit: lot.unit,
+            });
+          }
+        }
+        const mfg =
+          lotInput.manufactureDate === undefined
+            ? day(lot.manufactureDate)
+            : lotInput.manufactureDate;
+        const exp =
+          lotInput.expiryDate === undefined
+            ? day(lot.expiryDate)
+            : lotInput.expiryDate;
+        if (mfg && exp && mfg > exp)
+          throw new HttpError(
+            400,
+            `Lô ${lot.lotCode}: hạn sử dụng phải từ ngày sản xuất trở đi.`,
+          );
+        if (
+          lotInput.manufactureDate !== undefined &&
+          lotInput.manufactureDate !== day(lot.manufactureDate)
+        ) {
+          changes.push({
+            target: { deliveryItemId: item.id, lotId: lot.id },
+            label,
+            dishName: null,
+            field: "manufactureDate",
+            fieldLabel: "Ngày sản xuất",
+            from: day(lot.manufactureDate),
+            to: lotInput.manufactureDate,
+            unit: null,
+          });
+        }
+        if (
+          lotInput.expiryDate !== undefined &&
+          lotInput.expiryDate !== day(lot.expiryDate)
+        ) {
+          changes.push({
+            target: { deliveryItemId: item.id, lotId: lot.id },
+            label,
+            dishName: null,
+            field: "expiryDate",
+            fieldLabel: "Hạn sử dụng",
+            from: day(lot.expiryDate),
+            to: lotInput.expiryDate,
+            unit: null,
+          });
+        }
+      }
     }
-    const lots = batchLots(record.batch);
-    for (const change of changes) {
-      const lot = lots.get(
-        batchLotKey(change.target.lotId, change.target.dishId ?? ""),
+    return changes;
+  }
+
+  async function resolvePrimaryInspectionActor(
+    tx: Tx,
+    schoolId: string,
+    delivery: InspectionDelivery,
+    actorRole: string,
+  ) {
+    const isDryOnly = delivery.deliveryItems.every(
+      (item) =>
+        (item.IngredientEntry?.handlingType ??
+          item.SupplyRequestItem?.IngredientEntry?.handlingType ??
+          "DIRECT_USE") === "DRY_STOCK",
+    );
+    const tierRows = await repository.findSchoolInspectionTiers(tx, schoolId);
+    const tiers = isDryOnly
+      ? DRY_STOCK_INSPECTION_TIERS
+      : resolveSchoolTiers(tierRows);
+    const primaryRole = (
+      Object.keys(tiers) as DeliveryInspectionRoleCode[]
+    ).find((role) => tiers[role] === "PRIMARY");
+    if (!primaryRole || actorRole !== primaryRole)
+      throw new HttpError(
+        403,
+        "Chỉ người duyệt chính được gửi yêu cầu duyệt lại kiểm nhận.",
       );
-      if (!lot) throw new HttpError(409, "Lô của yêu cầu không còn trong mẻ.");
-      const to = new Prisma.Decimal(change.to!);
-      const stockDelta = usageStockDelta(lot, to);
-      const ok = await repository.correctBatchLotUsage(tx, {
-        cookingBatchId: record.batch.id,
-        dishId: lot.dishId,
-        ingredientLotId: lot.ingredientLotId,
-        quantityUsed: to,
-        stockDelta,
-        nextStatus: nextLotStatus(
-          lot.IngredientLot.status,
-          lot.IngredientLot.availableQuantity.sub(stockDelta),
-        ),
-      });
-      if (!ok)
+    const approval = delivery.deliveryApprovals.find(
+      (row) => row.Role.code === primaryRole,
+    );
+    if (!approval)
+      throw new HttpError(
+        409,
+        "Chưa tìm thấy chữ ký kiểm nhận của người duyệt chính.",
+      );
+    return { approval, primaryTier: tiers[primaryRole] };
+  }
+
+  async function assertInspectionCorrectable(
+    tx: Tx,
+    delivery: InspectionDelivery,
+    nextDecision: "APPROVE" | "REJECT",
+  ) {
+    if (delivery.status !== "RECEIVED" && delivery.status !== "REJECTED")
+      throw new HttpError(
+        409,
+        "Phiếu chưa hoàn tất kiểm nhận, hãy thao tác trực tiếp trên phiếu.",
+      );
+    if (delivery.status === "RECEIVED") {
+      const lots = delivery.deliveryItems.flatMap((i) => i.ingredientLots);
+      const usedInBatch = lots.some((l) => l.cookingBatchLots.length > 0);
+      const partiallyConsumed = lots.some(
+        (l) => !l.availableQuantity.equals(l.receivedQuantity),
+      );
+      if (usedInBatch || partiallyConsumed)
         throw new HttpError(
           409,
-          `Lô ${lot.IngredientLot.lotCode} không còn đủ tồn kho để tăng lượng dùng.`,
+          "Lô hàng của phiếu đã xuất nấu hoặc đã sử dụng, không thể duyệt lại.",
         );
-      await repository.stockMovement(tx, {
-        lotId: lot.ingredientLotId,
-        quantity: stockDelta.neg(),
-        unit: lot.IngredientLot.unit,
-        actorId,
-        correctionId,
-        note,
-      });
+    }
+    if (delivery.status === "REJECTED" && nextDecision === "APPROVE") {
+      if (delivery.replacements.length > 0)
+        throw new HttpError(
+          409,
+          "Phiếu từ chối đã có chuyến giao thay thế, không thể duyệt lại sang Đạt.",
+        );
+      if (
+        delivery.supplyRequestId &&
+        (await repository.countActiveRequestDeliveries(
+          tx,
+          delivery.supplyRequestId,
+          delivery.id,
+        )) > 0
+      )
+        throw new HttpError(
+          409,
+          "Đơn đặt đã có chuyến giao khác đang hoạt động, không thể duyệt lại sang Đạt.",
+        );
     }
   }
 
-  /** The values a request was built from must still be the values now (FR-003). */
-  function assertUnchanged(
-    record: Awaited<ReturnType<typeof loadRecord>>,
-    changes: StoredChange[],
-  ) {
-    const stale = () =>
-      new HttpError(
-        409,
-        "Bản ghi đã thay đổi từ lúc gửi yêu cầu. Từ chối yêu cầu này và gửi yêu cầu mới.",
+  function buildInspectionChanges(
+    delivery: InspectionDelivery,
+    approval: InspectionDelivery["deliveryApprovals"][number],
+    input: Extract<
+      RecordCorrectionCreateRequestDTO,
+      { kind: "DELIVERY_INSPECTION" }
+    >,
+    photo: RecordPhoto | null,
+  ): StoredChange[] {
+    const changes: StoredChange[] = [];
+    if (input.decision !== approval.decision) {
+      changes.push({
+        target: { roleId: approval.roleId },
+        label: delivery.deliveryNo,
+        dishName: null,
+        field: "decision",
+        fieldLabel: "Quyết định kiểm nhận",
+        from: approval.decision,
+        to: input.decision,
+        fromDisplay: decisionLabel(approval.decision),
+        toDisplay: decisionLabel(input.decision),
+        unit: null,
+      });
+    }
+    const nextNote =
+      input.inspectionNote === undefined
+        ? (approval.reason ?? null)
+        : input.inspectionNote || null;
+    if (nextNote !== (approval.reason ?? null)) {
+      changes.push({
+        target: { roleId: approval.roleId },
+        label: delivery.deliveryNo,
+        dishName: null,
+        field: "inspectionNote",
+        fieldLabel: "Ghi chú kiểm nhận",
+        from: approval.reason ?? null,
+        to: nextNote,
+        unit: null,
+      });
+    }
+    const keepPhoto = input.keepExistingPhoto !== false;
+    const nextPhotoHash = photo
+      ? photo.photoHash
+      : keepPhoto
+        ? (approval.photoHash ?? null)
+        : null;
+    const nextPhotoPublicId = photo
+      ? photo.photoPublicId
+      : keepPhoto
+        ? (approval.photoPublicId ?? null)
+        : null;
+    if (input.decision === "APPROVE" && !nextPhotoPublicId)
+      throw new HttpError(400, "Người duyệt chính phải kèm ảnh nguyên liệu.");
+    if (
+      photo ||
+      (!keepPhoto && (approval.photoHash || approval.photoPublicId))
+    ) {
+      changes.push({
+        target: { roleId: approval.roleId },
+        label: delivery.deliveryNo,
+        dishName: null,
+        field: "photoHash",
+        fieldLabel: "Ảnh kiểm nhận",
+        from: approval.photoHash ?? approval.photoPublicId ?? null,
+        to: nextPhotoHash,
+        fromDisplay: approval.photoPublicId ? "Ảnh hiện tại" : "Không có ảnh",
+        toDisplay: photo
+          ? "Ảnh mới đính kèm"
+          : nextPhotoPublicId
+            ? "Ảnh hiện tại"
+            : "Xoá ảnh",
+        unit: null,
+        meta: {
+          photoPublicId: nextPhotoPublicId,
+          photoHash: nextPhotoHash,
+        },
+      });
+    }
+    return changes;
+  }
+
+  async function buildSampleChanges(
+    tx: Tx,
+    schoolId: string,
+    sample: SampleRecord,
+    input: Extract<
+      RecordCorrectionCreateRequestDTO,
+      { kind: "RETAINED_SAMPLE" }
+    >,
+    photo: RecordPhoto | null,
+  ): Promise<StoredChange[]> {
+    const changes: StoredChange[] = [];
+    const label = `${sample.CookingBatch.batchCode} · ${sample.CookingBatchDish.Dish.name}`;
+    const targetUnitId = input.storageUnitId ?? sample.storageUnitId;
+    if (!targetUnitId) throw new HttpError(400, "Thiếu thông tin tủ lưu mẫu.");
+
+    const unit = await repository.readStorageUnit(tx, targetUnitId, schoolId);
+    if (!unit) throw new HttpError(404, "Không tìm thấy tủ lưu mẫu.");
+    if (unit.status !== "ACTIVE")
+      throw new HttpError(409, `Tủ ${unit.name} không còn hoạt động.`);
+
+    const curCompartment = sample.storageLocation?.includes(" – ")
+      ? sample.storageLocation.split(" – ").pop()!
+      : (sample.storageLocation ?? "");
+    const nextCompartment = input.storageLocation ?? curCompartment;
+    const compartmentNum = Number(nextCompartment.slice(5));
+    if (
+      !Number.isSafeInteger(compartmentNum) ||
+      compartmentNum < 1 ||
+      compartmentNum > unit.compartmentCount ||
+      nextCompartment !== `Ngăn ${compartmentNum}`
+    ) {
+      throw new HttpError(
+        422,
+        `Tủ ${unit.name} không có ${nextCompartment || "ngăn này"}.`,
       );
-    if (record.kind === "DELIVERY_INSPECTION") {
-      const lots = deliveryLots(record.delivery);
-      for (const change of changes) {
-        const lot = lots.get(change.target.lotId);
-        if (!lot) throw stale();
-        const now =
-          change.field === "receivedQuantity"
-            ? amount(lot.receivedQuantity)
-            : change.field === "manufactureDate"
-              ? day(lot.manufactureDate)
-              : day(lot.expiryDate);
-        if (now !== change.from) throw stale();
+    }
+
+    const unitChanged = targetUnitId !== sample.storageUnitId;
+    const compartmentChanged = nextCompartment !== curCompartment;
+    if (unitChanged) {
+      const stored = Math.max(
+        unit.currentUsage,
+        await repository.countStoredInUnit(tx, unit.id),
+      );
+      if (stored >= unit.capacity)
+        throw new HttpError(
+          409,
+          `Tủ ${unit.name} đã đầy (${stored}/${unit.capacity} mẫu).`,
+        );
+    }
+    if (unitChanged || compartmentChanged) {
+      const occupied = await repository.findStoredInCompartment(
+        tx,
+        unit.id,
+        nextCompartment,
+        sample.id,
+      );
+      if (occupied)
+        throw new HttpError(
+          409,
+          `${unit.name} – ${nextCompartment} đang có mẫu khác.`,
+        );
+    }
+
+    if (unitChanged) {
+      changes.push({
+        target: { storageUnitId: targetUnitId },
+        label,
+        dishName: sample.CookingBatchDish.Dish.name,
+        field: "storageUnitId",
+        fieldLabel: "Tủ lưu mẫu",
+        from: sample.storageUnitId,
+        to: targetUnitId,
+        fromDisplay: sample.storageUnit?.name ?? "—",
+        toDisplay: unit.name,
+        unit: null,
+      });
+    }
+    const nextFullLoc = `${unit.name} – ${nextCompartment}`;
+    if (unitChanged || compartmentChanged) {
+      changes.push({
+        target: { storageUnitId: targetUnitId },
+        label,
+        dishName: sample.CookingBatchDish.Dish.name,
+        field: "storageLocation",
+        fieldLabel: "Ngăn lưu mẫu",
+        from: sample.storageLocation,
+        to: nextFullLoc,
+        unit: null,
+      });
+    }
+
+    if (input.quantity !== undefined) {
+      const nextQty = new Prisma.Decimal(input.quantity);
+      const unitName = (sample.unit ?? "").toLowerCase();
+      const min = MIN_SAMPLE[unitName] ?? 1;
+      if (nextQty.lt(min))
+        throw new HttpError(
+          400,
+          `Lượng mẫu tối thiểu là ${min} ${sample.unit ?? ""}`.trim(),
+        );
+      const curQty = sample.quantity ? amount(sample.quantity) : null;
+      if (amount(nextQty) !== curQty) {
+        changes.push({
+          target: {},
+          label,
+          dishName: sample.CookingBatchDish.Dish.name,
+          field: "quantity",
+          fieldLabel: "Lượng mẫu",
+          from: curQty,
+          to: amount(nextQty),
+          unit: sample.unit,
+        });
       }
-      return;
     }
-    const lots = batchLots(record.batch);
-    for (const change of changes) {
-      const lot = lots.get(
-        batchLotKey(change.target.lotId, change.target.dishId ?? ""),
+
+    if (input.sampledAt !== undefined) {
+      const nextAt = new Date(input.sampledAt);
+      if (
+        sample.CookingBatch.completedAt &&
+        (+nextAt <
+          Math.floor(+sample.CookingBatch.completedAt / MINUTE_MS) *
+            MINUTE_MS ||
+          +nextAt > +now())
+      ) {
+        throw new HttpError(
+          422,
+          "Thời điểm lấy mẫu phải từ lúc hoàn thành mẻ đến hiện tại.",
+        );
+      }
+      if (+nextAt !== +sample.sampledAt) {
+        changes.push({
+          target: {},
+          label,
+          dishName: sample.CookingBatchDish.Dish.name,
+          field: "sampledAt",
+          fieldLabel: "Thời điểm lấy mẫu",
+          from: sample.sampledAt.toISOString(),
+          to: nextAt.toISOString(),
+          fromDisplay: vnDateTime(sample.sampledAt),
+          toDisplay: vnDateTime(nextAt),
+          unit: null,
+        });
+      }
+    }
+
+    if (photo && photo.photoHash !== sample.photoHash) {
+      changes.push({
+        target: {},
+        label,
+        dishName: sample.CookingBatchDish.Dish.name,
+        field: "photoHash",
+        fieldLabel: "Ảnh mẫu lưu",
+        from: sample.photoHash ?? sample.photoPublicId ?? null,
+        to: photo.photoHash,
+        fromDisplay: sample.photoPublicId ? "Ảnh hiện tại" : "Không có ảnh",
+        toDisplay: "Ảnh mới đính kèm",
+        unit: null,
+        meta: {
+          photoPublicId: photo.photoPublicId,
+          photoHash: photo.photoHash,
+        },
+      });
+    }
+
+    return changes;
+  }
+
+  function validateAndBuildAllocationChanges(
+    data: MealDistributionData,
+    input: Extract<
+      RecordCorrectionCreateRequestDTO,
+      { kind: "MEAL_DISTRIBUTION" }
+    >,
+  ): { changes: StoredChange[]; sealedAt: Date | null } {
+    const allocById = new Map(data.allocations.map((a) => [a.id, a]));
+    const batchById = new Map(data.cookingBatches.map((b) => [b.id, b]));
+
+    const earliestDistributed =
+      data.allocations
+        .map((a) => a.distributedAt)
+        .filter((d): d is Date => d !== null)
+        .sort((a, b) => a.getTime() - b.getTime())[0] ?? null;
+    if (!earliestDistributed)
+      throw new HttpError(
+        409,
+        "Bữa ăn chưa bàn giao, hãy sửa trực tiếp ở màn phân bổ.",
       );
-      if (!lot || amount(lot.quantityUsed) !== change.from) throw stale();
+
+    const seenAlloc = new Set<string>();
+    const overrideByAlloc = new Map<
+      string,
+      { cookingBatchId: string; dishId: string; allocatedPortions: number }[]
+    >();
+    const allergyByClass = new Map<string, Set<string>>();
+    for (const row of data.classAllergies) {
+      const set = allergyByClass.get(row.classId) ?? new Set<string>();
+      set.add(row.ingredientId);
+      allergyByClass.set(row.classId, set);
     }
+
+    for (const entry of input.allocations) {
+      if (seenAlloc.has(entry.mealAllocationId))
+        throw new HttpError(400, "Lớp xuất hiện hai lần trong yêu cầu.");
+      seenAlloc.add(entry.mealAllocationId);
+      const alloc = allocById.get(entry.mealAllocationId);
+      if (!alloc)
+        throw new HttpError(
+          400,
+          "Phân bổ của lớp không thuộc bữa và ngày đã chọn.",
+        );
+      if (alloc.status === "FINALIZED")
+        throw new HttpError(
+          409,
+          `Lớp ${alloc.DailyMealPortion.Class.name} đã xác nhận nhận suất, không thể điều chỉnh.`,
+        );
+      if (alloc.status !== "DISTRIBUTED")
+        throw new HttpError(
+          409,
+          `Phân bổ lớp ${alloc.DailyMealPortion.Class.name} chưa ở trạng thái đã bàn giao.`,
+        );
+      if (alloc.DailyMealPortion.mealComplaints.length > 0)
+        throw new HttpError(
+          409,
+          `Lớp ${alloc.DailyMealPortion.Class.name} đã phát sinh khiếu nại suất ăn, không thể điều chỉnh.`,
+        );
+
+      const seenPair = new Set<string>();
+      const dishTotals = new Map<string, number>();
+      const classAllergySet =
+        allergyByClass.get(alloc.DailyMealPortion.classId) ?? new Set<string>();
+      const avoidedIngredients = new Set(
+        alloc.DailyMealPortion.portionGroups.flatMap((pg) =>
+          pg.portionGroup.avoidances.map((a) => a.ingredientEntry.ingredientId),
+        ),
+      );
+
+      for (const b of entry.batches) {
+        const pair = `${b.cookingBatchId}:${b.dishId}`;
+        if (seenPair.has(pair))
+          throw new HttpError(400, "Mẻ và món bị trùng trong cùng một lớp.");
+        seenPair.add(pair);
+        const batch = batchById.get(b.cookingBatchId);
+        if (!batch || batch.status !== "COMPLETED")
+          throw new HttpError(
+            409,
+            "Mẻ nấu không thuộc bữa/ngày này hoặc chưa hoàn thành.",
+          );
+        const dishEntry = batch.dishes.find((d) => d.dishId === b.dishId);
+        if (!dishEntry)
+          throw new HttpError(
+            400,
+            `Mẻ ${batch.batchCode} không chứa món đã chọn.`,
+          );
+        const weeklyMenu = batch.MenuDay?.WeeklyMenu;
+        const allowedGrades =
+          weeklyMenu && !weeklyMenu.isSchoolWide
+            ? weeklyMenu.grades.map((g) => g.gradeId)
+            : [];
+        if (
+          allowedGrades.length > 0 &&
+          alloc.DailyMealPortion.Class.gradeId &&
+          !allowedGrades.includes(alloc.DailyMealPortion.Class.gradeId)
+        ) {
+          throw new HttpError(
+            409,
+            `Mẻ ${batch.batchCode} không thuộc khối của lớp ${alloc.DailyMealPortion.Class.name}.`,
+          );
+        }
+        const batchIngIds = batch.cookingBatchLots
+          .filter((l) => l.dishId === b.dishId)
+          .map((l) => l.IngredientLot.DeliveryItem.ingredientId);
+        if (
+          batchIngIds.some(
+            (ingId) =>
+              classAllergySet.has(ingId) && !avoidedIngredients.has(ingId),
+          )
+        ) {
+          throw new HttpError(
+            409,
+            `Mẻ ${batch.batchCode} chứa nguyên liệu gây dị ứng cho lớp ${alloc.DailyMealPortion.Class.name}.`,
+          );
+        }
+
+        dishTotals.set(
+          b.dishId,
+          Math.round(
+            ((dishTotals.get(b.dishId) ?? 0) + b.allocatedPortions) * 100,
+          ) / 100,
+        );
+      }
+
+      for (const [dishId, total] of dishTotals) {
+        if (Math.abs(total - alloc.DailyMealPortion.totalPortions) > 0.01)
+          throw new HttpError(
+            409,
+            `Tổng suất phân bổ cho lớp ${alloc.DailyMealPortion.Class.name} (món ${dishId.slice(0, 8)}) phải bằng ${alloc.DailyMealPortion.totalPortions} suất.`,
+          );
+      }
+      overrideByAlloc.set(entry.mealAllocationId, entry.batches);
+    }
+
+    // Kiểm tra tổng suất sử dụng của từng (mẻ, món) trên toàn bữa không vượt công suất mẻ.
+    const usedPerBatchDish = new Map<string, number>();
+    for (const alloc of data.allocations) {
+      const rows =
+        overrideByAlloc.get(alloc.id) ??
+        alloc.mealAllocationBatches.map((b) => ({
+          cookingBatchId: b.cookingBatchId,
+          dishId: b.dishId,
+          allocatedPortions: Number(b.allocatedPortions),
+        }));
+      for (const row of rows) {
+        const key = `${row.cookingBatchId}:${row.dishId}`;
+        usedPerBatchDish.set(
+          key,
+          Math.round(
+            ((usedPerBatchDish.get(key) ?? 0) + row.allocatedPortions) * 100,
+          ) / 100,
+        );
+      }
+    }
+    for (const [key, totalUsed] of usedPerBatchDish) {
+      const [bId, dId] = key.split(":");
+      const batch = batchById.get(bId);
+      const dish = batch?.dishes.find((d) => d.dishId === dId);
+      const cap = Number(dish?.plannedPortions ?? batch?.plannedPortions ?? 0);
+      if (totalUsed - cap > 0.01)
+        throw new HttpError(
+          409,
+          `Mẻ ${batch?.batchCode ?? bId} (${dish?.Dish.name ?? dId}) chỉ nấu ${cap} suất, không đủ phân bổ ${totalUsed} suất.`,
+        );
+    }
+
+    const formatBatches = (
+      rows: {
+        cookingBatchId: string;
+        dishId: string;
+        allocatedPortions: number;
+      }[],
+    ) =>
+      [...rows]
+        .sort((a, b) =>
+          `${a.cookingBatchId}:${a.dishId}`.localeCompare(
+            `${b.cookingBatchId}:${b.dishId}`,
+          ),
+        )
+        .map((r) => {
+          const b = batchById.get(r.cookingBatchId);
+          const d = b?.dishes.find((x) => x.dishId === r.dishId);
+          return `${b?.batchCode ?? r.cookingBatchId} (${d?.Dish.name ?? r.dishId}: ${r.allocatedPortions})`;
+        })
+        .join(", ");
+
+    const canonicalBatches = (
+      rows: {
+        cookingBatchId: string;
+        dishId: string;
+        allocatedPortions: number;
+      }[],
+    ) =>
+      JSON.stringify(
+        [...rows]
+          .map((r) => ({
+            cookingBatchId: r.cookingBatchId,
+            dishId: r.dishId,
+            allocatedPortions: Number(r.allocatedPortions),
+          }))
+          .sort((a, b) =>
+            `${a.cookingBatchId}:${a.dishId}`.localeCompare(
+              `${b.cookingBatchId}:${b.dishId}`,
+            ),
+          ),
+      );
+
+    const changes: StoredChange[] = [];
+    for (const entry of input.allocations) {
+      const alloc = allocById.get(entry.mealAllocationId)!;
+      const beforeRows = alloc.mealAllocationBatches.map((b) => ({
+        cookingBatchId: b.cookingBatchId,
+        dishId: b.dishId,
+        allocatedPortions: Number(b.allocatedPortions),
+      }));
+      const beforeCanonical = canonicalBatches(beforeRows);
+      const afterCanonical = canonicalBatches(entry.batches);
+      if (beforeCanonical !== afterCanonical) {
+        changes.push({
+          target: { mealAllocationId: alloc.id },
+          label: `Lớp ${alloc.DailyMealPortion.Class.name}`,
+          dishName: null,
+          field: "mealAllocation",
+          fieldLabel: "Phân bổ suất theo mẻ",
+          from: beforeCanonical,
+          to: afterCanonical,
+          fromDisplay: formatBatches(beforeRows),
+          toDisplay: formatBatches(entry.batches),
+          unit: "suất",
+          meta: {
+            batches: entry.batches,
+          },
+        });
+      }
+    }
+    return { changes, sealedAt: earliestDistributed };
+  }
+
+  async function createSupplierCorrection(
+    input: Extract<
+      RecordCorrectionCreateRequestDTO,
+      { kind: "DELIVERY_DECLARATION" }
+    >,
+    principal: AuthPrincipal,
+  ): Promise<RecordCorrectionResponseDTO> {
+    const db = await repository.connect();
+    let ref: ProofRef | null = null;
+    const result = await withSupplierTransaction(
+      db,
+      principal,
+      SUPPLIER_REQUEST_PERMISSION,
+      async (tx, actor, supplierId) => {
+        await repository.lockDelivery(tx, input.recordId);
+        const delivery = await repository.readDeliveryForSupplier(
+          tx,
+          input.recordId,
+          supplierId,
+        );
+        if (!delivery)
+          throw new HttpError(
+            404,
+            "Không tìm thấy chuyến giao của nhà cung cấp.",
+          );
+        if (delivery.arrivedAt !== null)
+          throw new HttpError(
+            409,
+            "Trường đã xác nhận xe đến, không thể điều chỉnh khai báo giao hàng.",
+          );
+        if (delivery.status !== "IN_TRANSIT")
+          throw new HttpError(
+            409,
+            "Chỉ điều chỉnh khai báo khi chuyến đang ở trạng thái Đang giao hàng.",
+          );
+        const sealedAt =
+          delivery.blockchainProofs[0]?.createdAt ?? delivery.updatedAt;
+        assertWithinWindow(sealedAt, now());
+        if (await repository.findPending(tx, input.kind, input.recordId))
+          throw new HttpError(
+            409,
+            "Chuyến giao đang có yêu cầu điều chỉnh chờ duyệt.",
+          );
+        const latest = await repository.latestProof(
+          tx,
+          input.kind,
+          input.recordId,
+        );
+        if (latest && latest.transactionStatus !== "CONFIRMED")
+          throw new HttpError(
+            409,
+            "Bằng chứng hiện tại chưa ghi xong lên blockchain. Chờ ghi xong rồi mới điều chỉnh.",
+          );
+        const changes = await buildDeclarationChanges(
+          tx,
+          supplierId,
+          delivery,
+          input,
+        );
+        if (!changes.length)
+          throw new HttpError(400, "Giá trị mới trùng với giá trị hiện tại.");
+
+        const autoApprove = actor.permissions.includes(
+          SUPPLIER_APPROVE_PERMISSION,
+        );
+        if (!autoApprove) {
+          const row = await repository.create(tx, {
+            schoolId: null,
+            supplierId,
+            kind: input.kind,
+            recordId: input.recordId,
+            baseProofId: latest?.id ?? null,
+            changes,
+            reason: input.reason,
+            requestedByUserId: actor.id,
+          });
+          const dto = toDTO(row, actor);
+          if (notify) await notify(tx, dto, { supplierId });
+          return dto;
+        }
+
+        const approvedAt = now();
+        const row = await repository.create(tx, {
+          schoolId: null,
+          supplierId,
+          kind: input.kind,
+          recordId: input.recordId,
+          baseProofId: latest?.id ?? null,
+          changes,
+          reason: input.reason,
+          requestedByUserId: actor.id,
+          status: "APPROVED",
+          decidedByUserId: actor.id,
+          decidedAt: approvedAt,
+        });
+        await repository.applyDeclaration(tx, delivery.id, changes);
+        ref = await proofs.prepareCorrection(
+          tx,
+          PROOF_KIND.DELIVERY_DECLARATION,
+          delivery.id,
+          actor.id,
+          input.reason,
+        );
+        if (ref) await repository.setNewProof(tx, row.id, ref.id);
+        const saved = (await repository.find(tx, row.id, { supplierId }))!;
+        return toDTO(saved, actor);
+      },
+    );
+    proofs.scheduleAnchor(ref);
+    return result;
   }
 
   return {
     async create(
       input: RecordCorrectionCreateRequestDTO,
       principal: AuthPrincipal,
+      photo: RecordPhoto | null = null,
     ): Promise<RecordCorrectionResponseDTO> {
+      if (input.kind === "DELIVERY_DECLARATION")
+        return createSupplierCorrection(input, principal);
+
       const db = await repository.connect();
       return withSchoolTransaction(
         db,
         principal,
         REQUEST_PERMISSION[input.kind],
         async (tx, actor, schoolId) => {
-          const record = await loadRecord(
-            tx,
-            input.kind,
-            input.recordId,
-            schoolId,
-          );
+          let recordId: string;
+          let sealedAt: Date | null;
           let changes: StoredChange[];
-          if (
-            record.kind === "DELIVERY_INSPECTION" &&
-            input.kind === record.kind
-          ) {
-            assertCorrectable(
-              record.delivery.status,
-              "RECEIVED",
-              record.delivery.receivedAt,
-              now(),
-              record.kind,
+
+          if (input.kind === "DELIVERY_INSPECTION") {
+            recordId = input.recordId;
+            await repository.lockDelivery(tx, recordId);
+            const delivery = await repository.readDeliveryForInspection(
+              tx,
+              recordId,
+              schoolId,
             );
-            changes = inspectionChanges(record.delivery, input.changes);
-          } else if (
-            record.kind === "COOKING_BATCH" &&
-            input.kind === record.kind
-          ) {
-            assertCorrectable(
-              record.batch.status,
-              "COMPLETED",
-              record.batch.completedAt,
-              now(),
-              record.kind,
+            if (!delivery)
+              throw new HttpError(404, "Không tìm thấy phiếu giao của trường.");
+            const { approval } = await resolvePrimaryInspectionActor(
+              tx,
+              schoolId,
+              delivery,
+              actor.role,
             );
-            changes = cookingChanges(record.batch, input.changes);
-          } else
-            throw new HttpError(400, "Loại bản ghi điều chỉnh không hợp lệ");
+            await assertInspectionCorrectable(tx, delivery, input.decision);
+            sealedAt =
+              delivery.receivedAt ?? approval.decidedAt ?? delivery.updatedAt;
+            assertWithinWindow(sealedAt, now());
+            changes = buildInspectionChanges(delivery, approval, input, photo);
+          } else if (input.kind === "RETAINED_SAMPLE") {
+            recordId = input.recordId;
+            await repository.lockSample(tx, recordId);
+            const sample = await repository.readSample(tx, recordId, schoolId);
+            if (!sample)
+              throw new HttpError(404, "Không tìm thấy mẫu lưu của trường.");
+            if (sample.status !== "STORED")
+              throw new HttpError(
+                409,
+                "Mẫu lưu đã tiêu hủy, không thể điều chỉnh.",
+              );
+            sealedAt = sample.sampledAt ?? sample.createdAt;
+            assertWithinWindow(sealedAt, now());
+            changes = await buildSampleChanges(
+              tx,
+              schoolId,
+              sample,
+              input,
+              photo,
+            );
+          } else {
+            recordId = `${input.subjectDate}:${input.mealType}`;
+            const subjectDate = new Date(`${input.subjectDate}T00:00:00.000Z`);
+            await repository.lockMealAllocations(tx, schoolId, subjectDate);
+            const data = await repository.readMealDistribution(
+              tx,
+              schoolId,
+              subjectDate,
+              input.mealType,
+            );
+            const built = validateAndBuildAllocationChanges(data, input);
+            sealedAt = built.sealedAt;
+            assertWithinWindow(sealedAt, now());
+            changes = built.changes;
+          }
+
           if (!changes.length)
             throw new HttpError(400, "Giá trị mới trùng với giá trị hiện tại.");
-          if (await repository.findPending(tx, input.kind, input.recordId))
+          if (await repository.findPending(tx, input.kind, recordId, schoolId))
             throw new HttpError(
               409,
               "Bản ghi đang có yêu cầu điều chỉnh chờ duyệt.",
@@ -608,17 +1309,20 @@ export function createRecordCorrectionService(
           const latest = await repository.latestProof(
             tx,
             input.kind,
-            input.recordId,
+            recordId,
+            schoolId,
           );
           if (latest && latest.transactionStatus !== "CONFIRMED")
             throw new HttpError(
               409,
               "Bằng chứng hiện tại chưa ghi xong lên blockchain. Chờ ghi xong rồi mới điều chỉnh.",
             );
+
           const row = await repository.create(tx, {
             schoolId,
+            supplierId: null,
             kind: input.kind,
-            recordId: input.recordId,
+            recordId,
             baseProofId: latest?.id ?? null,
             changes,
             reason: input.reason,
@@ -630,7 +1334,9 @@ export function createRecordCorrectionService(
             schoolId,
             auditOf(row, "SUBMIT", "Gửi yêu cầu", row.reason),
           );
-          return toDTO(row, actor);
+          const dto = toDTO(row, actor);
+          if (notify) await notify(tx, dto, { schoolId });
+          return dto;
         },
       );
     },
@@ -641,12 +1347,150 @@ export function createRecordCorrectionService(
     ): Promise<RecordCorrectionResponseDTO> {
       const db = await repository.connect();
       let ref: ProofRef | null = null;
+
+      if (principal.orgType === "SUPPLIER") {
+        const result = await withSupplierTransaction(
+          db,
+          principal,
+          SUPPLIER_APPROVE_PERMISSION,
+          async (tx, actor, supplierId) => {
+            const row = await repository.find(tx, id, { supplierId });
+            if (!row)
+              throw new HttpError(404, "Không tìm thấy yêu cầu điều chỉnh");
+            if (row.status !== "PENDING")
+              throw new HttpError(409, "Yêu cầu đã được xử lý.");
+            if (row.kind !== "DELIVERY_DECLARATION")
+              throw new HttpError(
+                403,
+                "Không có quyền duyệt loại yêu cầu này.",
+              );
+            const recordId = recordIdOf(row);
+            await repository.lockDelivery(tx, recordId);
+            const delivery = await repository.readDeliveryForSupplier(
+              tx,
+              recordId,
+              supplierId,
+            );
+            if (!delivery)
+              throw new HttpError(404, "Không tìm thấy chuyến giao.");
+            if (delivery.arrivedAt !== null || delivery.status !== "IN_TRANSIT")
+              throw new HttpError(
+                409,
+                "Chuyến giao đã đến trường hoặc đổi trạng thái, không thể duyệt điều chỉnh.",
+              );
+            const latest = await repository.latestProof(
+              tx,
+              "DELIVERY_DECLARATION",
+              recordId,
+            );
+            if ((latest?.id ?? null) !== (row.baseProof?.id ?? null))
+              throw new HttpError(
+                409,
+                "Bản ghi đã có phiên bản mới từ lúc gửi yêu cầu. Từ chối yêu cầu này và gửi yêu cầu mới.",
+              );
+            const changes = storedChanges(row.changes);
+            // Re-verify live values haven't drifted
+            const itemById = new Map(
+              delivery.deliveryItems.map((i) => [i.id, i]),
+            );
+            for (const c of changes) {
+              if (
+                c.field === "vehiclePlate" &&
+                (delivery.vehiclePlate ?? null) !== c.from
+              )
+                throw new HttpError(
+                  409,
+                  "Bản ghi đã thay đổi từ lúc gửi yêu cầu.",
+                );
+              if (
+                c.field === "driverName" &&
+                (delivery.driverName ?? null) !== c.from
+              )
+                throw new HttpError(
+                  409,
+                  "Bản ghi đã thay đổi từ lúc gửi yêu cầu.",
+                );
+              if (
+                c.field === "driverPhone" &&
+                (delivery.driverPhone ?? null) !== c.from
+              )
+                throw new HttpError(
+                  409,
+                  "Bản ghi đã thay đổi từ lúc gửi yêu cầu.",
+                );
+              if (c.field === "sourceFacilityId") {
+                const item = itemById.get(c.target.deliveryItemId ?? "");
+                if (!item || (item.sourceFacilityId ?? null) !== c.from)
+                  throw new HttpError(
+                    409,
+                    "Bản ghi đã thay đổi từ lúc gửi yêu cầu.",
+                  );
+              }
+              if (c.target.lotId) {
+                const item = itemById.get(c.target.deliveryItemId ?? "");
+                const lot = item?.ingredientLots.find(
+                  (l) => l.id === c.target.lotId,
+                );
+                if (!lot) throw new HttpError(409, "Lô không còn tồn tại.");
+                if (c.field === "lotCode" && lot.lotCode !== c.from)
+                  throw new HttpError(
+                    409,
+                    "Bản ghi đã thay đổi từ lúc gửi yêu cầu.",
+                  );
+                if (
+                  c.field === "receivedQuantity" &&
+                  amount(lot.receivedQuantity) !== c.from
+                )
+                  throw new HttpError(
+                    409,
+                    "Bản ghi đã thay đổi từ lúc gửi yêu cầu.",
+                  );
+                if (
+                  c.field === "manufactureDate" &&
+                  day(lot.manufactureDate) !== c.from
+                )
+                  throw new HttpError(
+                    409,
+                    "Bản ghi đã thay đổi từ lúc gửi yêu cầu.",
+                  );
+                if (c.field === "expiryDate" && day(lot.expiryDate) !== c.from)
+                  throw new HttpError(
+                    409,
+                    "Bản ghi đã thay đổi từ lúc gửi yêu cầu.",
+                  );
+              }
+            }
+            await repository.applyDeclaration(tx, delivery.id, changes);
+            const decided = await repository.decide(tx, id, {
+              status: "APPROVED",
+              decidedByUserId: actor.id,
+              decisionNote: null,
+              decidedAt: now(),
+            });
+            if (decided !== 1)
+              throw new HttpError(409, "Yêu cầu đã được xử lý.");
+            ref = await proofs.prepareCorrection(
+              tx,
+              PROOF_KIND.DELIVERY_DECLARATION,
+              delivery.id,
+              actor.id,
+              row.reason,
+            );
+            if (ref) await repository.setNewProof(tx, id, ref.id);
+            const updated = (await repository.find(tx, id, { supplierId }))!;
+            return toDTO(updated, actor);
+          },
+        );
+        proofs.scheduleAnchor(ref);
+        return result;
+      }
+
       const result = await withSchoolTransaction(
         db,
         principal,
         APPROVE_PERMISSION,
         async (tx, actor, schoolId) => {
-          const row = await repository.find(tx, id, schoolId);
+          const row = await repository.find(tx, id, { schoolId });
           if (!row)
             throw new HttpError(404, "Không tìm thấy yêu cầu điều chỉnh");
           if (row.status !== "PENDING")
@@ -654,17 +1498,257 @@ export function createRecordCorrectionService(
           if (row.requestedByUserId === actor.id)
             throw new HttpError(403, "Không tự duyệt yêu cầu của chính mình.");
           const kind = row.kind as RecordCorrectionKind;
+          if (kind === "COOKING_BATCH" || kind === "DELIVERY_DECLARATION")
+            throw new HttpError(
+              409,
+              "Loại điều chỉnh này không còn được duyệt.",
+            );
           const recordId = recordIdOf(row);
-          const record = await loadRecord(tx, kind, recordId, schoolId);
-          const latest = await repository.latestProof(tx, kind, recordId);
+          const latest = await repository.latestProof(
+            tx,
+            kind,
+            recordId,
+            schoolId,
+          );
           if ((latest?.id ?? null) !== (row.baseProof?.id ?? null))
             throw new HttpError(
               409,
               "Bản ghi đã có phiên bản mới từ lúc gửi yêu cầu. Từ chối yêu cầu này và gửi yêu cầu mới.",
             );
           const changes = storedChanges(row.changes);
-          assertUnchanged(record, changes);
-          await apply(tx, record, changes, row.id, actor.id);
+          const stale = () =>
+            new HttpError(
+              409,
+              "Bản ghi đã thay đổi từ lúc gửi yêu cầu. Từ chối yêu cầu này và gửi yêu cầu mới.",
+            );
+
+          if (kind === "DELIVERY_INSPECTION") {
+            await repository.lockDelivery(tx, recordId);
+            const delivery = await repository.readDeliveryForInspection(
+              tx,
+              recordId,
+              schoolId,
+            );
+            if (!delivery) throw stale();
+            const roleId = changes[0]?.target.roleId;
+            const approval = delivery.deliveryApprovals.find(
+              (a) => a.roleId === roleId,
+            );
+            if (!approval) throw stale();
+
+            const decisionChange = changes.find((c) => c.field === "decision");
+            const noteChange = changes.find(
+              (c) => c.field === "inspectionNote",
+            );
+            const photoChange = changes.find((c) => c.field === "photoHash");
+
+            if (decisionChange && approval.decision !== decisionChange.from)
+              throw stale();
+            if (noteChange && (approval.reason ?? null) !== noteChange.from)
+              throw stale();
+            if (
+              photoChange &&
+              (approval.photoHash ?? approval.photoPublicId ?? null) !==
+                photoChange.from
+            )
+              throw stale();
+
+            const nextDecision = (decisionChange?.to ?? approval.decision) as
+              "APPROVE" | "REJECT";
+            await assertInspectionCorrectable(tx, delivery, nextDecision);
+
+            const nextStatus: "RECEIVED" | "REJECTED" =
+              nextDecision === "APPROVE" ? "RECEIVED" : "REJECTED";
+            const statusChanged = nextStatus !== delivery.status;
+            const nextNote = noteChange
+              ? noteChange.to
+              : (approval.reason ?? null);
+            const nextPhotoPublicId = photoChange
+              ? ((photoChange.meta?.photoPublicId as string | null) ?? null)
+              : (approval.photoPublicId ?? null);
+            const nextPhotoHash = photoChange
+              ? ((photoChange.meta?.photoHash as string | null) ?? null)
+              : (approval.photoHash ?? null);
+
+            await repository.applyInspectionDecision(tx, {
+              deliveryId: delivery.id,
+              supplyRequestId: delivery.supplyRequestId,
+              approvalId: approval.id,
+              nextDecision,
+              nextNote,
+              nextPhotoPublicId,
+              nextPhotoHash,
+              nextStatus,
+              statusChanged,
+              actorId: actor.id,
+              requestedByUserId: row.requestedByUserId,
+              now: now(),
+              correctionId: row.id,
+              lots: delivery.deliveryItems.flatMap((i) => i.ingredientLots),
+            });
+          } else if (kind === "RETAINED_SAMPLE") {
+            await repository.lockSample(tx, recordId);
+            const sample = await repository.readSample(tx, recordId, schoolId);
+            if (!sample || sample.status !== "STORED")
+              throw new HttpError(
+                409,
+                "Mẫu lưu không còn ở trạng thái đang lưu.",
+              );
+            const unitChange = changes.find((c) => c.field === "storageUnitId");
+            const locChange = changes.find(
+              (c) => c.field === "storageLocation",
+            );
+            const qtyChange = changes.find((c) => c.field === "quantity");
+            const atChange = changes.find((c) => c.field === "sampledAt");
+            const photoChange = changes.find((c) => c.field === "photoHash");
+
+            if (unitChange && sample.storageUnitId !== unitChange.from)
+              throw stale();
+            if (locChange && sample.storageLocation !== locChange.from)
+              throw stale();
+            if (
+              qtyChange &&
+              (sample.quantity ? amount(sample.quantity) : null) !==
+                qtyChange.from
+            )
+              throw stale();
+            if (atChange && sample.sampledAt.toISOString() !== atChange.from)
+              throw stale();
+            if (
+              photoChange &&
+              (sample.photoHash ?? sample.photoPublicId ?? null) !==
+                photoChange.from
+            )
+              throw stale();
+
+            const targetUnitId = unitChange?.to ?? sample.storageUnitId;
+            if (targetUnitId && (unitChange || locChange)) {
+              const unit = await repository.readStorageUnit(
+                tx,
+                targetUnitId,
+                schoolId,
+              );
+              if (!unit || unit.status !== "ACTIVE")
+                throw new HttpError(
+                  409,
+                  "Tủ lưu mẫu đích không còn hoạt động.",
+                );
+              if (unitChange) {
+                const stored = Math.max(
+                  unit.currentUsage,
+                  await repository.countStoredInUnit(tx, unit.id),
+                );
+                if (stored >= unit.capacity)
+                  throw new HttpError(409, `Tủ ${unit.name} đã đầy.`);
+              }
+              const fullLoc = locChange?.to ?? sample.storageLocation ?? "";
+              const comp = fullLoc.includes(" – ")
+                ? fullLoc.split(" – ").pop()!
+                : fullLoc;
+              if (
+                await repository.findStoredInCompartment(
+                  tx,
+                  unit.id,
+                  comp,
+                  sample.id,
+                )
+              )
+                throw new HttpError(
+                  409,
+                  `${unit.name} – ${comp} đã có mẫu khác.`,
+                );
+            }
+
+            await repository.applySampleCorrection(tx, {
+              sampleId: sample.id,
+              oldStorageUnitId: sample.storageUnitId,
+              newStorageUnitId: unitChange?.to ?? null,
+              newStorageLocation: locChange?.to ?? null,
+              newQuantity: qtyChange?.to
+                ? new Prisma.Decimal(qtyChange.to)
+                : null,
+              newSampledAt: atChange?.to ? new Date(atChange.to) : null,
+              newPhotoPublicId: photoChange
+                ? ((photoChange.meta?.photoPublicId as string | null) ?? null)
+                : undefined,
+              newPhotoHash: photoChange
+                ? ((photoChange.meta?.photoHash as string | null) ?? null)
+                : undefined,
+            });
+          } else {
+            const subjectDate = row.subjectDate!;
+            const mealType = row.mealType!;
+            await repository.lockMealAllocations(tx, schoolId, subjectDate);
+            const data = await repository.readMealDistribution(
+              tx,
+              schoolId,
+              subjectDate,
+              mealType,
+            );
+            const allocInput = changes.map((c) => ({
+              mealAllocationId: c.target.mealAllocationId!,
+              batches: (c.meta?.batches ?? []) as {
+                cookingBatchId: string;
+                dishId: string;
+                allocatedPortions: number;
+              }[],
+            }));
+            const revalidated = validateAndBuildAllocationChanges(data, {
+              kind: "MEAL_DISTRIBUTION",
+              subjectDate: day(subjectDate)!,
+              mealType,
+              reason: row.reason,
+              allocations: allocInput,
+            });
+            for (const c of changes) {
+              const cur = revalidated.changes.find(
+                (x) => x.target.mealAllocationId === c.target.mealAllocationId,
+              );
+              if (!cur || cur.from !== c.from) throw stale();
+            }
+
+            const batchById = new Map(
+              data.cookingBatches.map((b) => [b.id, b]),
+            );
+            const materialEntries = allocInput.map((entry) => ({
+              mealAllocationId: entry.mealAllocationId,
+              batches: entry.batches.map((b) => {
+                const batch = batchById.get(b.cookingBatchId)!;
+                const dish = batch.dishes.find((d) => d.dishId === b.dishId);
+                const planned = Number(
+                  dish?.plannedPortions ?? batch.plannedPortions ?? 1,
+                );
+                const lots = batch.cookingBatchLots.filter(
+                  (l) => l.dishId === b.dishId,
+                );
+                return {
+                  cookingBatchId: b.cookingBatchId,
+                  dishId: b.dishId,
+                  allocatedPortions: new Prisma.Decimal(b.allocatedPortions),
+                  materials: lots.map((lot) => {
+                    const perPortion = lot.quantityUsed.div(
+                      new Prisma.Decimal(planned || 1),
+                    );
+                    const qty = perPortion.mul(
+                      new Prisma.Decimal(b.allocatedPortions),
+                    );
+                    return {
+                      ingredientLotId: lot.ingredientLotId,
+                      ingredientId: lot.IngredientLot.DeliveryItem.ingredientId,
+                      quantityPerPortion: perPortion.toDecimalPlaces(9),
+                      quantity: qty.toDecimalPlaces(9),
+                      unit: lot.unit,
+                    };
+                  }),
+                };
+              }),
+            }));
+            await repository.applyMealDistributionCorrection(
+              tx,
+              materialEntries,
+            );
+          }
+
           const decided = await repository.decide(tx, id, {
             status: "APPROVED",
             decidedByUserId: actor.id,
@@ -672,22 +1756,27 @@ export function createRecordCorrectionService(
             decidedAt: now(),
           });
           if (decided !== 1) throw new HttpError(409, "Yêu cầu đã được xử lý.");
+
+          const proofTargetId =
+            kind === "MEAL_DISTRIBUTION"
+              ? `${schoolId}:${day(row.subjectDate)!}`
+              : recordId;
           ref = await proofs.prepareCorrection(
             tx,
             PROOF_KIND[kind],
-            recordId,
+            proofTargetId,
             actor.id,
             row.reason,
           );
           if (ref) await repository.setNewProof(tx, id, ref.id);
-          const updated = await repository.find(tx, id, schoolId);
+          const updated = (await repository.find(tx, id, { schoolId }))!;
           await audit.record(
             tx,
             actor,
             schoolId,
-            auditOf(updated!, "APPROVE", "Duyệt", updated!.reason),
+            auditOf(updated, "APPROVE", "Duyệt", updated.reason),
           );
-          return toDTO(updated!, actor);
+          return toDTO(updated, actor);
         },
       );
       proofs.scheduleAnchor(ref);
@@ -700,12 +1789,39 @@ export function createRecordCorrectionService(
       principal: AuthPrincipal,
     ): Promise<RecordCorrectionResponseDTO> {
       const db = await repository.connect();
+      if (principal.orgType === "SUPPLIER") {
+        return withSupplierTransaction(
+          db,
+          principal,
+          SUPPLIER_APPROVE_PERMISSION,
+          async (tx, actor, supplierId) => {
+            const row = await repository.find(tx, id, { supplierId });
+            if (!row)
+              throw new HttpError(404, "Không tìm thấy yêu cầu điều chỉnh");
+            if (row.requestedByUserId === actor.id)
+              throw new HttpError(
+                403,
+                "Không tự từ chối yêu cầu của chính mình; hãy rút yêu cầu.",
+              );
+            const decided = await repository.decide(tx, id, {
+              status: "REJECTED",
+              decidedByUserId: actor.id,
+              decisionNote: note,
+              decidedAt: now(),
+            });
+            if (decided !== 1)
+              throw new HttpError(409, "Yêu cầu đã được xử lý.");
+            const rejected = (await repository.find(tx, id, { supplierId }))!;
+            return toDTO(rejected, actor);
+          },
+        );
+      }
       return withSchoolTransaction(
         db,
         principal,
         APPROVE_PERMISSION,
         async (tx, actor, schoolId) => {
-          const row = await repository.find(tx, id, schoolId);
+          const row = await repository.find(tx, id, { schoolId });
           if (!row)
             throw new HttpError(404, "Không tìm thấy yêu cầu điều chỉnh");
           if (row.requestedByUserId === actor.id)
@@ -720,7 +1836,7 @@ export function createRecordCorrectionService(
             decidedAt: now(),
           });
           if (decided !== 1) throw new HttpError(409, "Yêu cầu đã được xử lý.");
-          const rejected = (await repository.find(tx, id, schoolId))!;
+          const rejected = (await repository.find(tx, id, { schoolId }))!;
           await audit.record(
             tx,
             actor,
@@ -736,16 +1852,39 @@ export function createRecordCorrectionService(
       id: string,
       principal: AuthPrincipal,
     ): Promise<RecordCorrectionResponseDTO> {
-      const schoolId = schoolOf(principal);
+      const scope = scopeOf(principal);
       const db = await repository.connect();
-      const found = await repository.find(db, id, schoolId);
+      const found = await repository.find(db, id, scope);
       if (!found || found.requestedByUserId !== principal.id)
         throw new HttpError(404, "Không tìm thấy yêu cầu điều chỉnh của bạn");
+
+      if (scope.supplierId) {
+        return withSupplierTransaction(
+          db,
+          principal,
+          SUPPLIER_REQUEST_PERMISSION,
+          async (tx, actor, supplierId) => {
+            const decided = await repository.decide(tx, id, {
+              status: "WITHDRAWN",
+              decidedByUserId: null,
+              decisionNote: null,
+              decidedAt: now(),
+            });
+            if (decided !== 1)
+              throw new HttpError(409, "Yêu cầu đã được xử lý.");
+            const withdrawn = (await repository.find(tx, id, { supplierId }))!;
+            return toDTO(withdrawn, actor);
+          },
+        );
+      }
+
+      const kind = found.kind as
+        "DELIVERY_INSPECTION" | "RETAINED_SAMPLE" | "MEAL_DISTRIBUTION";
       return withSchoolTransaction(
         db,
         principal,
-        REQUEST_PERMISSION[found.kind as RecordCorrectionKind],
-        async (tx, actor, scope) => {
+        REQUEST_PERMISSION[kind],
+        async (tx, actor, schoolId) => {
           const decided = await repository.decide(tx, id, {
             status: "WITHDRAWN",
             decidedByUserId: null,
@@ -753,11 +1892,11 @@ export function createRecordCorrectionService(
             decidedAt: now(),
           });
           if (decided !== 1) throw new HttpError(409, "Yêu cầu đã được xử lý.");
-          const withdrawn = (await repository.find(tx, id, scope))!;
+          const withdrawn = (await repository.find(tx, id, { schoolId }))!;
           await audit.record(
             tx,
             actor,
-            scope,
+            schoolId,
             auditOf(withdrawn, "WITHDRAW", "Rút yêu cầu", null),
           );
           return toDTO(withdrawn, actor);
@@ -765,21 +1904,25 @@ export function createRecordCorrectionService(
       );
     },
 
-    /** Ban Giám hiệu sees every request of the school; a requester sees their own. */
     async list(
       query: RecordCorrectionListQueryRequestDTO,
       principal: AuthPrincipal,
     ) {
-      const schoolId = schoolOf(principal);
-      const approver = principal.permissions.includes(APPROVE_PERMISSION);
-      if (!approver)
-        assertPermission(principal, ...Object.values(REQUEST_PERMISSION));
+      const scope = scopeOf(principal);
+      const approver = scope.supplierId
+        ? principal.permissions.includes(SUPPLIER_APPROVE_PERMISSION)
+        : principal.permissions.includes(APPROVE_PERMISSION);
+      if (!approver) {
+        if (scope.supplierId)
+          assertPermission(principal, SUPPLIER_REQUEST_PERMISSION);
+        else assertPermission(principal, ...Object.values(REQUEST_PERMISSION));
+      }
       const page = query.page ?? 1;
       const limit = query.limit ?? 20;
       const db = await repository.connect();
       const where = repository.listWhere(
         query,
-        schoolId,
+        scope,
         approver ? null : principal.id,
       );
       const [rows, total] = await Promise.all([
@@ -798,68 +1941,129 @@ export function createRecordCorrectionService(
       };
     },
 
-    /** Bộ đếm theo trạng thái và loại; người gửi chỉ đếm yêu cầu của mình. */
     async summary(
       principal: AuthPrincipal,
     ): Promise<RecordCorrectionSummaryResponseDTO> {
-      const schoolId = schoolOf(principal);
-      const approver = principal.permissions.includes(APPROVE_PERMISSION);
-      if (!approver)
-        assertPermission(principal, ...Object.values(REQUEST_PERMISSION));
+      const scope = scopeOf(principal);
+      const approver = scope.supplierId
+        ? principal.permissions.includes(SUPPLIER_APPROVE_PERMISSION)
+        : principal.permissions.includes(APPROVE_PERMISSION);
+      if (!approver) {
+        if (scope.supplierId)
+          assertPermission(principal, SUPPLIER_REQUEST_PERMISSION);
+        else assertPermission(principal, ...Object.values(REQUEST_PERMISSION));
+      }
       const db = await repository.connect();
       return summaryOf(
         await repository.summarize(db, {
-          schoolId,
+          ...(scope.schoolId ? { schoolId: scope.schoolId } : {}),
+          ...(scope.supplierId ? { supplierId: scope.supplierId } : {}),
           ...(approver ? {} : { requestedByUserId: principal.id }),
         }),
       );
     },
 
     async get(id: string, principal: AuthPrincipal) {
-      const schoolId = schoolOf(principal);
+      const scope = scopeOf(principal);
       const db = await repository.connect();
-      const row = await repository.find(db, id, schoolId);
+      const row = await repository.find(db, id, scope);
+      const approver = scope.supplierId
+        ? principal.permissions.includes(SUPPLIER_APPROVE_PERMISSION)
+        : principal.permissions.includes(APPROVE_PERMISSION);
       const visible =
-        row &&
-        (principal.permissions.includes(APPROVE_PERMISSION) ||
-          row.requestedByUserId === principal.id);
+        row && (approver || row.requestedByUserId === principal.id);
       if (!visible)
         throw new HttpError(404, "Không tìm thấy yêu cầu điều chỉnh");
       return toDTO(row, principal);
     },
 
-    /** Every request and every proof version of one record (User Story 4). */
     async history(
       params: RecordCorrectionRecordParamsRequestDTO,
       principal: AuthPrincipal,
     ): Promise<RecordCorrectionHistoryResponseDTO> {
-      const schoolId = schoolOf(principal);
-      assertPermission(
-        principal,
-        APPROVE_PERMISSION,
-        REQUEST_PERMISSION[params.kind],
-      );
+      const scope = scopeOf(principal);
+      assertRecordIdFormat(params.kind, params.recordId);
       const db = await repository.connect();
-      const record =
-        params.kind === "DELIVERY_INSPECTION"
-          ? await repository.readDelivery(db, params.recordId, schoolId)
-          : await repository.readCookingBatch(db, params.recordId, schoolId);
-      if (!record)
-        throw new HttpError(404, "Không tìm thấy bản ghi của trường");
+
+      let recordLabel: string;
+      if (params.kind === "DELIVERY_DECLARATION") {
+        if (!scope.supplierId)
+          throw new HttpError(403, "Thao tác yêu cầu phạm vi nhà cung cấp.");
+        assertPermission(
+          principal,
+          SUPPLIER_APPROVE_PERMISSION,
+          SUPPLIER_REQUEST_PERMISSION,
+        );
+        const delivery = await repository.readDeliveryForSupplier(
+          db,
+          params.recordId,
+          scope.supplierId,
+        );
+        if (!delivery)
+          throw new HttpError(
+            404,
+            "Không tìm thấy chuyến giao của nhà cung cấp.",
+          );
+        recordLabel = `${delivery.deliveryNo} · ${delivery.School?.name ?? delivery.Supplier.name}`;
+      } else {
+        if (!scope.schoolId)
+          throw new HttpError(403, "Thao tác yêu cầu phạm vi trường học.");
+        assertPermission(
+          principal,
+          APPROVE_PERMISSION,
+          REQUEST_PERMISSION[params.kind],
+        );
+        if (params.kind === "DELIVERY_INSPECTION") {
+          const delivery = await repository.readDeliveryForInspection(
+            db,
+            params.recordId,
+            scope.schoolId,
+          );
+          if (!delivery)
+            throw new HttpError(404, "Không tìm thấy phiếu giao của trường.");
+          recordLabel = `${delivery.deliveryNo} · ${delivery.Supplier.name}`;
+        } else if (params.kind === "RETAINED_SAMPLE") {
+          const sample = await repository.readSample(
+            db,
+            params.recordId,
+            scope.schoolId,
+          );
+          if (!sample)
+            throw new HttpError(404, "Không tìm thấy mẫu lưu của trường.");
+          recordLabel = `${sample.CookingBatch.batchCode} · ${sample.CookingBatchDish.Dish.name}`;
+        } else {
+          const [dateStr, mealType] = params.recordId.split(":");
+          const data = await repository.readMealDistribution(
+            db,
+            scope.schoolId,
+            new Date(`${dateStr}T00:00:00.000Z`),
+            mealType,
+          );
+          if (!data.allocations.length)
+            throw new HttpError(404, "Không tìm thấy phân bổ bữa ăn.");
+          recordLabel = `${data.mealName} · ${dmy(new Date(`${dateStr}T00:00:00.000Z`))}`;
+        }
+      }
+
       const [rows, proofRows] = await Promise.all([
-        repository.listForRecord(db, schoolId, params.kind, params.recordId),
-        repository.proofsOf(db, params.kind, params.recordId),
+        repository.listForRecord(
+          db,
+          scope,
+          params.kind as CorrectionKind,
+          params.recordId,
+        ),
+        repository.proofsOf(
+          db,
+          params.kind as CorrectionKind,
+          params.recordId,
+          scope.schoolId,
+        ),
       ]);
+
       return {
         kind: params.kind,
         recordId: params.recordId,
-        recordLabel:
-          "deliveryNo" in record
-            ? `${record.deliveryNo} · ${record.Supplier.name}`
-            : recordLabelOf({
-                delivery: null,
-                cookingBatch: { ...record, completedAt: record.completedAt },
-              }),
+        recordLabel,
         corrections: rows.map((row) => toDTO(row, principal)),
         proofs: proofRows.map((proof) => ({
           id: proof.id,

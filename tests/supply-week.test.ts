@@ -966,26 +966,19 @@ void test("sửa chuyến tuần chưa xuất: biển số lưu riêng cho ngày
   assert.deepEqual(calls.redeclared, []);
 });
 
-void test("sửa chuyến tuần đang giao: đổi nguồn hoặc biển số thì khai báo lại; chỉ đổi tài xế thì không", async () => {
+void test("sửa chuyến tuần đang giao bị chặn trực tiếp, phải đi qua yêu cầu điều chỉnh", async () => {
   const transit = editFixture({
     status: "IN_TRANSIT",
     vehiclePlate: "51C-111.11",
   });
-  await transit.svc.updateDelivery(supplierUser, params, {
-    vehiclePlate: "51C-333.33",
-  });
-  assert.deepEqual(transit.calls.transport, [{ vehiclePlate: "51C-333.33" }]);
-  assert.deepEqual(transit.calls.redeclared, [DELIVERY_ID]);
-
-  const driverOnly = editFixture({
-    status: "IN_TRANSIT",
-    vehiclePlate: "51C-111.11",
-  });
-  await driverOnly.svc.updateDelivery(supplierUser, params, {
-    driverPhone: "0987654321",
-  });
-  assert.deepEqual(driverOnly.calls.transport, [{ driverPhone: "0987654321" }]);
-  assert.deepEqual(driverOnly.calls.redeclared, []);
+  await assert.rejects(
+    transit.svc.updateDelivery(supplierUser, params, {
+      vehiclePlate: "51C-333.33",
+    }),
+    { statusCode: 409, message: /niêm phong khai báo/ },
+  );
+  assert.deepEqual(transit.calls.transport, []);
+  assert.deepEqual(transit.calls.redeclared, []);
 });
 
 void test("sửa chuyến tuần: khóa khi trường đã xác nhận xe đến, không đổi gì, nguyên liệu lạ hoặc cơ sở ngừng", async () => {

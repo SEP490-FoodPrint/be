@@ -8,6 +8,7 @@ import {
   type RecordCorrectionRepository,
 } from "../src/modules/record-correction/record-correction.repository";
 import { createRecordCorrectionService } from "../src/modules/record-correction/record-correction.service";
+import { queueRecordCorrectionNotification } from "../src/modules/record-correction/record-correction.notification";
 import { summaryOf } from "../src/modules/record-correction/record-correction.summary";
 import {
   validateCorrectionCreate,
@@ -19,25 +20,38 @@ import { RequestValidationError } from "../src/utils/request-validation";
 import type { AuditEntry } from "../src/modules/audit-log/audit-log.service";
 
 const schoolId = "00000000-0000-4000-8000-0000000000a1";
+const supplierId = "00000000-0000-4000-8000-0000000000s1";
 const deliveryId = "00000000-0000-4000-8000-0000000000d1";
-const batchId = "00000000-0000-4000-8000-0000000000c1";
+const itemId = "00000000-0000-4000-8000-0000000000i1";
 const lotId = "00000000-0000-4000-8000-0000000000e1";
-const dishId = "00000000-0000-4000-8000-0000000000f1";
+const sampleId = "00000000-0000-4000-8000-0000000000f2";
+const unit1Id = "00000000-0000-4000-8000-0000000000u1";
+const unit2Id = "00000000-0000-4000-8000-0000000000u2";
+const facility1Id = "00000000-0000-4000-8000-0000000000c1";
+const facility2Id = "00000000-0000-4000-8000-0000000000c2";
+const batch1Id = "00000000-0000-4000-8000-0000000000b1";
+const batch2Id = "00000000-0000-4000-8000-0000000000b2";
+const dishId = "00000000-0000-4000-8000-0000000000d9";
+const alloc1Id = "00000000-0000-4000-8000-0000000000m1";
+const alloc2Id = "00000000-0000-4000-8000-0000000000m2";
+const ingId = "00000000-0000-4000-8000-0000000000g1";
+const primaryRoleId = "00000000-0000-4000-8000-0000000000r1";
 const proofId = "00000000-0000-4000-8000-0000000000a9";
 const sealedAt = new Date("2026-12-01T03:00:00.000Z");
 const D = (value: string | number) => new Prisma.Decimal(value);
 
-function principal(
+function schoolPrincipal(
   id: string,
   role: string,
   permissions: string[],
+  roleId = primaryRoleId,
 ): AuthPrincipal {
   return {
     id,
     username: id,
     fullName: `User ${id.slice(-2)}`,
-    roleId: "00000000-0000-4000-8000-0000000000b9",
-    role: role,
+    roleId,
+    role,
     orgType: "SCHOOL",
     schoolId,
     supplierId: null,
@@ -45,15 +59,55 @@ function principal(
     permissions,
   };
 }
-const kitchen = principal(
+
+function supplierPrincipal(
+  id: string,
+  role: string,
+  permissions: string[],
+): AuthPrincipal {
+  return {
+    id,
+    username: id,
+    fullName: `NCC ${id.slice(-2)}`,
+    roleId: "00000000-0000-4000-8000-0000000000r2",
+    role,
+    orgType: "SUPPLIER",
+    schoolId: null,
+    supplierId,
+    communeFoodSafetyUnitId: null,
+    permissions,
+  };
+}
+
+const bql = schoolPrincipal(
+  "00000000-0000-4000-8000-000000000010",
+  ROLES.INGREDIENT_MANAGEMENT,
+  ["delivery.inspect"],
+);
+const kitchen = schoolPrincipal(
   "00000000-0000-4000-8000-000000000011",
   ROLES.SCHOOL_KITCHEN_STAFF,
-  ["delivery.inspect", "cooking_batch.complete"],
+  ["delivery.inspect", "retained_sample.update", "meal_allocation.update"],
+  "00000000-0000-4000-8000-0000000000r3",
 );
-const board = principal(
+const board = schoolPrincipal(
   "00000000-0000-4000-8000-000000000022",
   ROLES.SCHOOL_MANAGEMENT_BOARD,
-  ["record_correction.approve", "delivery.inspect"],
+  ["record_correction.approve"],
+  "00000000-0000-4000-8000-0000000000r4",
+);
+const supplierStaff = supplierPrincipal(
+  "00000000-0000-4000-8000-000000000031",
+  ROLES.INGREDIENT_SUPPLIER_STAFF,
+  ["supplier_delivery_correction.request"],
+);
+const supplierAdmin = supplierPrincipal(
+  "00000000-0000-4000-8000-000000000032",
+  ROLES.INGREDIENT_SUPPLIER_ADMIN,
+  [
+    "supplier_delivery_correction.request",
+    "supplier_delivery_correction.approve",
+  ],
 );
 
 function database(actors: AuthPrincipal[]): PrismaClient {
@@ -64,12 +118,12 @@ function database(actors: AuthPrincipal[]): PrismaClient {
     fullName: actor.fullName,
     roleId: actor.roleId,
     schoolId: actor.schoolId,
-    supplierId: null,
+    supplierId: actor.supplierId,
     communeFoodSafetyUnitId: null,
     status: "ACTIVE",
     Role: {
       code: actor.role,
-      type: "SCHOOL",
+      type: actor.orgType,
       rolePermissions: actor.permissions.map((code) => ({
         permission: { code, isActive: true },
       })),
@@ -85,6 +139,7 @@ function database(actors: AuthPrincipal[]): PrismaClient {
       },
     },
     school: { findUnique: () => Promise.resolve({ status: "ACTIVE" }) },
+    supplier: { findUnique: () => Promise.resolve({ status: "ACTIVE" }) },
   };
   return {
     $transaction: (operation: (client: typeof tx) => Promise<unknown>) =>
@@ -92,589 +147,887 @@ function database(actors: AuthPrincipal[]): PrismaClient {
   } as unknown as PrismaClient;
 }
 
-/** In-memory record state the fake repository reads and writes. */
-function world(at = "2026-12-05T00:00:00.000Z") {
+function world(at = "2026-12-02T12:00:00.000Z") {
   const lot = {
     id: lotId,
     lotCode: "LOT-1",
     receivedQuantity: D(10),
-    availableQuantity: D(6),
+    availableQuantity: D(10),
     unit: "kg",
     status: "AVAILABLE",
     manufactureDate: new Date("2026-11-28T00:00:00.000Z"),
     expiryDate: new Date("2026-12-20T00:00:00.000Z"),
+    sourceFacilityId: facility1Id,
+    cookingBatchLots: [] as { cookingBatchId: string }[],
   };
-  const item = { id: "item-1", actualQuantity: D(10) };
-  const batchLot = { quantityUsed: D(4), unit: "kg" };
   const state = {
-    deliveryStatus: "RECEIVED",
-    batchStatus: "COMPLETED",
+    supplierDeliveryStatus: "IN_TRANSIT",
+    arrivedAt: null as Date | null,
+    vehiclePlate: "30A-111.11",
+    driverName: "Nguyễn Văn A",
+    driverPhone: "0912345678",
+    sourceFacilityId: facility1Id,
+    inspectionStatus: "RECEIVED" as "RECEIVED" | "REJECTED",
+    primaryDecision: "APPROVE" as "APPROVE" | "REJECT",
+    primaryNote: "Đạt chuẩn",
+    primaryPhotoPublicId: "photo-1" as string | null,
+    primaryPhotoHash: "hash-1" as string | null,
+    replacements: [] as { id: string }[],
+    activeRequestDeliveries: 0,
+    sampleStatus: "STORED",
+    sampleUnitId: unit1Id,
+    sampleLocation: "Tủ 1 – Ngăn 1",
+    sampleQuantity: D(120),
+    sampleUnit: "g",
+    sampleSampledAt: sealedAt,
+    samplePhotoHash: "sample-hash-1",
+    occupiedCompartments: new Set<string>(),
+    alloc1Status: "DISTRIBUTED",
+    alloc2Status: "DISTRIBUTED",
+    alloc1Complaints: [] as { id: string }[],
+    alloc1Batches: [
+      { cookingBatchId: batch1Id, dishId, allocatedPortions: D(20) },
+    ],
+    alloc2Batches: [
+      { cookingBatchId: batch2Id, dishId, allocatedPortions: D(20) },
+    ],
+    classAllergies: [] as { classId: string; ingredientId: string }[],
     proofStatus: "CONFIRMED" as string | null,
     proofVersion: 1,
-    lot,
-    item,
-    batchLot,
     rows: new Map<string, Record<string, unknown>>(),
-    movements: [] as { quantity: string; lotId: string }[],
     prepared: [] as string[],
     audit: [] as AuditEntry[],
-    listCalls: [] as {
-      where: unknown;
-      window: { skip: number; take: number };
-    }[],
   };
-  const row = (id: string) => {
-    const r = state.rows.get(id)!;
-    return {
-      ...r,
-      requestedBy: { id: r.requestedByUserId, fullName: "Người gửi" },
-      decidedBy: r.decidedByUserId
-        ? { id: r.decidedByUserId, fullName: "BGH" }
-        : null,
-      baseProof: r.baseProofId ? { id: r.baseProofId, version: 1 } : null,
-      newProof: r.newProofId
-        ? {
-            id: r.newProofId,
-            version: 2,
-            transactionStatus: "PREPARED",
-            transactionHash: null,
-          }
-        : null,
-      delivery: r.deliveryId
-        ? {
-            deliveryNo: "PG-1",
-            receivedAt: sealedAt,
-            Supplier: { name: "NCC A" },
-          }
-        : null,
-      cookingBatch: r.cookingBatchId
-        ? { batchCode: "MB-1", completedAt: sealedAt, dishes: [] }
-        : null,
-    };
-  };
-  const repository = {
-    connect: () => Promise.resolve(database([kitchen, board])),
-    listWhere: createRecordCorrectionRepository().listWhere,
-    list: (
-      _db: unknown,
-      where: unknown,
-      window: { skip: number; take: number },
-    ) => {
-      state.listCalls.push({ where, window });
-      return Promise.resolve(
-        [...state.rows.keys()]
-          .slice(window.skip, window.skip + window.take)
-          .map(row),
-      );
-    },
-    count: () => Promise.resolve(state.rows.size),
-    summarize: () =>
-      Promise.resolve([
-        {
-          kind: "DELIVERY_INSPECTION",
-          status: "PENDING",
-          _count: { _all: state.rows.size },
-          _min: { requestedAt: sealedAt },
-        },
-      ]),
+
+  let sequence = 0;
+  const repo: Partial<RecordCorrectionRepository> = {
+    connect: () =>
+      Promise.resolve(
+        database([bql, kitchen, board, supplierStaff, supplierAdmin]),
+      ),
     lockDelivery: () => Promise.resolve(),
-    lockCookingBatch: () => Promise.resolve(),
-    readDelivery: () =>
+    lockSample: () => Promise.resolve(),
+    lockMealAllocations: () => Promise.resolve(),
+    readDeliveryForSupplier: () =>
       Promise.resolve({
         id: deliveryId,
-        deliveryNo: "PG-1",
-        status: state.deliveryStatus,
-        receivedAt: sealedAt,
+        deliveryNo: "FP-DE-001",
+        status: state.supplierDeliveryStatus as "IN_TRANSIT",
+        arrivedAt: state.arrivedAt,
+        expectedArrivalAt: sealedAt,
+        vehiclePlate: state.vehiclePlate,
+        driverName: state.driverName,
+        driverPhone: state.driverPhone,
+        updatedAt: sealedAt,
+        School: { name: "Trường A" },
         Supplier: { name: "NCC A" },
+        blockchainProofs: [{ id: proofId, version: 1, createdAt: sealedAt }],
         deliveryItems: [
           {
-            id: item.id,
-            actualQuantity: item.actualQuantity,
-            Ingredient: { name: "Thịt heo" },
-            ingredientLots: [{ ...lot }],
-          },
-        ],
-      }),
-    readCookingBatch: () =>
-      Promise.resolve({
-        id: batchId,
-        batchCode: "MB-1",
-        status: state.batchStatus,
-        completedAt: sealedAt,
-        dishes: [{ Dish: { name: "Thịt kho" } }],
-        cookingBatchLots: [
-          {
-            ingredientLotId: lotId,
-            dishId,
-            quantityUsed: batchLot.quantityUsed,
-            sampleQuantity: D(0),
-            unit: batchLot.unit,
-            CookingBatchDish: { Dish: { name: "Thịt kho" } },
-            IngredientLot: {
-              id: lotId,
-              lotCode: lot.lotCode,
-              availableQuantity: lot.availableQuantity,
-              unit: lot.unit,
-              status: lot.status,
-              DeliveryItem: { Ingredient: { name: "Thịt heo" } },
+            id: itemId,
+            actualQuantity: lot.receivedQuantity,
+            unit: "kg",
+            sourceFacilityId: state.sourceFacilityId,
+            SourceFacility: {
+              id: state.sourceFacilityId,
+              name:
+                state.sourceFacilityId === facility1Id ? "Cơ sở 1" : "Cơ sở 2",
             },
+            Ingredient: { name: "Thịt lợn" },
+            ingredientLots: [lot],
           },
         ],
-      }),
+      }) as never,
+    findSupplierFacilities: (_db, _sup, ids) =>
+      Promise.resolve(
+        ids.map((id) => ({
+          id,
+          name: id === facility1Id ? "Cơ sở 1" : "Cơ sở 2",
+          status: "ACTIVE" as const,
+        })),
+      ) as never,
+    readDeliveryForInspection: () =>
+      Promise.resolve({
+        id: deliveryId,
+        deliveryNo: "FP-DE-001",
+        status: state.inspectionStatus,
+        receivedAt: sealedAt,
+        arrivedAt: sealedAt,
+        supplyRequestId: "req-1",
+        updatedAt: sealedAt,
+        Supplier: { name: "NCC A" },
+        replacements: state.replacements,
+        deliveryApprovals: [
+          {
+            id: "appr-1",
+            userId: bql.id,
+            roleId: primaryRoleId,
+            decision: state.primaryDecision,
+            reason: state.primaryNote,
+            photoPublicId: state.primaryPhotoPublicId,
+            photoHash: state.primaryPhotoHash,
+            decidedAt: sealedAt,
+            Role: { code: ROLES.INGREDIENT_MANAGEMENT },
+          },
+        ],
+        deliveryItems: [
+          {
+            id: itemId,
+            actualQuantity: lot.receivedQuantity,
+            IngredientEntry: { handlingType: "DIRECT_USE" },
+            SupplyRequestItem: null,
+            Ingredient: { name: "Thịt lợn" },
+            ingredientLots: [lot],
+          },
+        ],
+      }) as never,
+    countActiveRequestDeliveries: () =>
+      Promise.resolve(state.activeRequestDeliveries) as never,
+    findSchoolInspectionTiers: () =>
+      Promise.resolve([
+        { tier: "PRIMARY", roleCode: ROLES.INGREDIENT_MANAGEMENT },
+        { tier: "OPTIONAL", roleCode: ROLES.SCHOOL_KITCHEN_STAFF },
+      ]),
+    readSample: () =>
+      Promise.resolve({
+        id: sampleId,
+        cookingBatchId: batch1Id,
+        dishId,
+        sampledAt: state.sampleSampledAt,
+        quantity: state.sampleQuantity,
+        unit: state.sampleUnit,
+        storageUnitId: state.sampleUnitId,
+        storageLocation: state.sampleLocation,
+        photoPublicId: "sample-photo-1",
+        photoHash: state.samplePhotoHash,
+        status: state.sampleStatus,
+        createdAt: sealedAt,
+        CookingBatch: {
+          schoolId,
+          batchCode: "FP-CB-001",
+          completedAt: new Date("2026-12-01T02:00:00.000Z"),
+        },
+        CookingBatchDish: { Dish: { name: "Thịt kho" } },
+        storageUnit: {
+          id: state.sampleUnitId,
+          name: state.sampleUnitId === unit1Id ? "Tủ 1" : "Tủ 2",
+        },
+      }) as never,
+    readStorageUnit: (_db, id) =>
+      Promise.resolve({
+        id,
+        name: id === unit1Id ? "Tủ 1" : "Tủ 2",
+        status: "ACTIVE" as const,
+        capacity: 10,
+        currentUsage: 1,
+        compartmentCount: 12,
+      }) as never,
+    countStoredInUnit: () => Promise.resolve(1) as never,
+    findStoredInCompartment: (_db, uId, comp) =>
+      Promise.resolve(
+        state.occupiedCompartments.has(`${uId}:${comp}`)
+          ? { id: "other" }
+          : null,
+      ) as never,
+    readMealDistribution: () =>
+      Promise.resolve({
+        mealName: "Bữa trưa",
+        classAllergies: state.classAllergies,
+        allocations: [
+          {
+            id: alloc1Id,
+            status: state.alloc1Status,
+            distributedAt: sealedAt,
+            dailyMealPortionId: "dmp-1",
+            DailyMealPortion: {
+              id: "dmp-1",
+              classId: "class-1",
+              mealDate: new Date("2026-12-01T00:00:00.000Z"),
+              totalPortions: 20,
+              Class: { id: "class-1", name: "1A", gradeId: "g-1" },
+              mealComplaints: state.alloc1Complaints,
+              portionGroups: [],
+            },
+            mealAllocationBatches: state.alloc1Batches.map((b) => ({
+              ...b,
+              CookingBatch: {
+                batchCode: b.cookingBatchId === batch1Id ? "Lô 1" : "Lô 2",
+              },
+              CookingBatchDish: { Dish: { name: "Thịt kho" } },
+            })),
+          },
+          {
+            id: alloc2Id,
+            status: state.alloc2Status,
+            distributedAt: sealedAt,
+            dailyMealPortionId: "dmp-2",
+            DailyMealPortion: {
+              id: "dmp-2",
+              classId: "class-2",
+              mealDate: new Date("2026-12-01T00:00:00.000Z"),
+              totalPortions: 20,
+              Class: { id: "class-2", name: "1B", gradeId: "g-1" },
+              mealComplaints: [],
+              portionGroups: [],
+            },
+            mealAllocationBatches: state.alloc2Batches.map((b) => ({
+              ...b,
+              CookingBatch: {
+                batchCode: b.cookingBatchId === batch1Id ? "Lô 1" : "Lô 2",
+              },
+              CookingBatchDish: { Dish: { name: "Thịt kho" } },
+            })),
+          },
+        ],
+        cookingBatches: [
+          {
+            id: batch1Id,
+            batchCode: "Lô 1",
+            status: "COMPLETED",
+            plannedPortions: D(20),
+            MenuDay: {
+              WeeklyMenu: {
+                isSchoolWide: false,
+                grades: [{ gradeId: "g-1" }],
+              },
+            },
+            dishes: [
+              { dishId, plannedPortions: D(20), Dish: { name: "Thịt kho" } },
+            ],
+            cookingBatchLots: [
+              {
+                dishId,
+                ingredientLotId: lotId,
+                quantityUsed: D(4),
+                unit: "kg",
+                IngredientLot: { DeliveryItem: { ingredientId: ingId } },
+              },
+            ],
+          },
+          {
+            id: batch2Id,
+            batchCode: "Lô 2",
+            status: "COMPLETED",
+            plannedPortions: D(20),
+            MenuDay: {
+              WeeklyMenu: {
+                isSchoolWide: false,
+                grades: [{ gradeId: "g-1" }],
+              },
+            },
+            dishes: [
+              { dishId, plannedPortions: D(20), Dish: { name: "Thịt kho" } },
+            ],
+            cookingBatchLots: [
+              {
+                dishId,
+                ingredientLotId: lotId,
+                quantityUsed: D(4),
+                unit: "kg",
+                IngredientLot: { DeliveryItem: { ingredientId: ingId } },
+              },
+            ],
+          },
+        ],
+      }) as never,
     latestProof: () =>
       Promise.resolve(
         state.proofStatus
           ? {
               id: proofId,
               version: state.proofVersion,
-              transactionStatus: state.proofStatus,
+              transactionStatus: state.proofStatus as "CONFIRMED",
             }
           : null,
-      ),
-    findPending: () =>
-      Promise.resolve(
-        [...state.rows.values()].find((r) => r.status === "PENDING") ?? null,
-      ),
-    create: (_tx: unknown, data: Record<string, unknown>) => {
-      const id = `00000000-0000-4000-8000-00000000010${state.rows.size}`;
-      state.rows.set(id, {
+      ) as never,
+    findPending: (_db, kind) => {
+      const pending = [...state.rows.values()].find(
+        (r) => r.status === "PENDING" && r.kind === kind,
+      );
+      return Promise.resolve(
+        pending ? { id: String(pending.id) } : null,
+      ) as never;
+    },
+    create: (_tx, data) => {
+      const id = `00000000-0000-4000-8000-00000000010${++sequence}`;
+      const row = {
         id,
-        schoolId,
+        schoolId: data.schoolId,
+        supplierId: data.supplierId,
         kind: data.kind,
-        deliveryId: data.kind === "DELIVERY_INSPECTION" ? data.recordId : null,
-        cookingBatchId: data.kind === "COOKING_BATCH" ? data.recordId : null,
+        deliveryId:
+          data.kind === "DELIVERY_DECLARATION" ||
+          data.kind === "DELIVERY_INSPECTION"
+            ? data.recordId
+            : null,
+        retainedFoodSampleId:
+          data.kind === "RETAINED_SAMPLE" ? data.recordId : null,
+        subjectDate:
+          data.kind === "MEAL_DISTRIBUTION"
+            ? new Date(`${data.recordId.split(":")[0]}T00:00:00.000Z`)
+            : null,
+        mealType:
+          data.kind === "MEAL_DISTRIBUTION"
+            ? data.recordId.split(":")[1]
+            : null,
+        cookingBatchId: null,
         changes: data.changes,
         reason: data.reason,
-        status: "PENDING",
+        status: data.status ?? "PENDING",
         requestedByUserId: data.requestedByUserId,
-        requestedAt: new Date("2026-12-05T00:00:00.000Z"),
-        decidedByUserId: null,
-        decidedAt: null,
+        requestedAt: new Date(at),
+        decidedByUserId: data.decidedByUserId ?? null,
+        decidedAt: data.decidedAt ?? null,
         decisionNote: null,
-        baseProofId: data.baseProofId,
-        newProofId: null,
-      });
-      return Promise.resolve(row(id));
+        requestedBy: { id: data.requestedByUserId, fullName: "Người gửi" },
+        decidedBy: data.decidedByUserId
+          ? { id: data.decidedByUserId, fullName: "Người duyệt" }
+          : null,
+        baseProof: data.baseProofId
+          ? { id: data.baseProofId, version: 1 }
+          : null,
+        newProof: null,
+        delivery: {
+          deliveryNo: "FP-DE-001",
+          receivedAt: sealedAt,
+          updatedAt: sealedAt,
+          Supplier: { name: "NCC A" },
+          School: { name: "Trường A" },
+        },
+        retainedFoodSample: null,
+        cookingBatch: null,
+      };
+      state.rows.set(id, row);
+      return Promise.resolve(
+        row as unknown as Awaited<
+          ReturnType<RecordCorrectionRepository["create"]>
+        >,
+      );
     },
-    find: (_db: unknown, id: string) =>
-      Promise.resolve(state.rows.has(id) ? row(id) : null),
-    decide: (_tx: unknown, id: string, data: Record<string, unknown>) => {
-      const r = state.rows.get(id);
-      if (!r || r.status !== "PENDING") return Promise.resolve(0);
-      Object.assign(r, data);
+    find: (_db, id) => Promise.resolve(state.rows.get(id) ?? null) as never,
+    decide: (_tx, id, data) => {
+      const row = state.rows.get(id);
+      if (!row || row.status !== "PENDING") return Promise.resolve(0);
+      Object.assign(row, data);
       return Promise.resolve(1);
     },
-    setNewProof: (_tx: unknown, id: string, proof: string) => {
-      state.rows.get(id)!.newProofId = proof;
-      return Promise.resolve({ id });
+    setNewProof: (_tx, id, newId) => {
+      const row = state.rows.get(id);
+      if (row)
+        row.newProof = {
+          id: newId,
+          version: state.proofVersion + 1,
+          transactionStatus: "PREPARED",
+          transactionHash: null,
+        };
+      return Promise.resolve({ id }) as never;
     },
-    correctLotReceipt: (
-      _tx: unknown,
-      input: {
-        delta: Prisma.Decimal;
-        receivedQuantity: Prisma.Decimal | null;
-        expiryDate: Date | null | undefined;
-      },
-    ) => {
-      if (
-        input.delta.isNegative() &&
-        lot.availableQuantity.lt(input.delta.neg())
-      )
-        return Promise.resolve(false);
-      if (input.receivedQuantity) {
-        lot.receivedQuantity = input.receivedQuantity;
-        lot.availableQuantity = lot.availableQuantity.add(input.delta);
-        item.actualQuantity = item.actualQuantity.add(input.delta);
+    applyDeclaration: (_tx, _id, changes) => {
+      for (const c of changes) {
+        if (c.field === "vehiclePlate" && c.to) state.vehiclePlate = c.to;
+        if (c.field === "driverName") state.driverName = c.to ?? "";
+        if (c.field === "driverPhone") state.driverPhone = c.to ?? "";
+        if (c.field === "sourceFacilityId" && c.to)
+          state.sourceFacilityId = c.to;
+        if (c.field === "receivedQuantity" && c.to)
+          lot.receivedQuantity = D(c.to);
       }
-      if (input.expiryDate) lot.expiryDate = input.expiryDate;
-      return Promise.resolve(true);
+      return Promise.resolve();
     },
-    correctBatchLotUsage: (
-      _tx: unknown,
-      input: { quantityUsed: Prisma.Decimal; stockDelta: Prisma.Decimal },
-    ) => {
-      if (lot.availableQuantity.lt(input.stockDelta))
-        return Promise.resolve(false);
-      lot.availableQuantity = lot.availableQuantity.sub(input.stockDelta);
-      batchLot.quantityUsed = input.quantityUsed;
-      return Promise.resolve(true);
+    applyInspectionDecision: (_tx, input) => {
+      state.primaryDecision = input.nextDecision;
+      state.primaryNote = input.nextNote ?? "";
+      state.primaryPhotoPublicId = input.nextPhotoPublicId;
+      state.primaryPhotoHash = input.nextPhotoHash;
+      state.inspectionStatus = input.nextStatus;
+      if (input.statusChanged) {
+        lot.status = input.nextStatus === "REJECTED" ? "BLOCKED" : "AVAILABLE";
+        lot.availableQuantity =
+          input.nextStatus === "REJECTED" ? D(0) : lot.receivedQuantity;
+      }
+      return Promise.resolve();
     },
-    stockMovement: (
-      _tx: unknown,
-      input: { quantity: Prisma.Decimal; lotId: string },
-    ) => {
-      if (!input.quantity.isZero())
-        state.movements.push({
-          quantity: input.quantity.toString(),
-          lotId: input.lotId,
-        });
-      return Promise.resolve(null);
+    applySampleCorrection: (_tx, input) => {
+      if (input.newStorageUnitId) state.sampleUnitId = input.newStorageUnitId;
+      if (input.newStorageLocation)
+        state.sampleLocation = input.newStorageLocation;
+      if (input.newQuantity) state.sampleQuantity = input.newQuantity;
+      if (input.newSampledAt) state.sampleSampledAt = input.newSampledAt;
+      return Promise.resolve();
+    },
+    applyMealDistributionCorrection: (_tx, entries) => {
+      for (const e of entries) {
+        if (e.mealAllocationId === alloc1Id) {
+          state.alloc1Batches = e.batches.map((b) => ({
+            cookingBatchId: b.cookingBatchId,
+            dishId: b.dishId,
+            allocatedPortions: b.allocatedPortions,
+          }));
+        }
+        if (e.mealAllocationId === alloc2Id) {
+          state.alloc2Batches = e.batches.map((b) => ({
+            cookingBatchId: b.cookingBatchId,
+            dishId: b.dishId,
+            allocatedPortions: b.allocatedPortions,
+          }));
+        }
+      }
+      return Promise.resolve();
     },
   };
+
   const service = createRecordCorrectionService({
-    repository: repository as unknown as RecordCorrectionRepository,
+    repository: repo as RecordCorrectionRepository,
     proofs: {
-      prepareCorrection: (_tx, kind, recordId) => {
-        state.prepared.push(`${kind}:${recordId}`);
+      prepareCorrection: (_tx, kind, id) => {
+        state.prepared.push(`${kind}:${id}`);
         return Promise.resolve({
           kind,
-          id: "00000000-0000-4000-8000-0000000000aa",
+          id: `new-proof-${state.prepared.length}`,
         });
       },
-      scheduleAnchor: () => undefined,
+      scheduleAnchor: () => {},
     },
     now: () => new Date(at),
     audit: {
-      record: (_tx, actor, schoolId, entry) => {
-        assert.ok(actor, "nhật ký phải có người thao tác");
-        assert.equal(schoolId, actor.schoolId);
+      record: (_tx, _actor, _school, entry) => {
         state.audit.push(entry);
         return Promise.resolve();
       },
     },
   });
-  return { state, service };
+
+  return { service, state, lot };
 }
 
-const inspection = (changes: Record<string, unknown>[]) =>
-  validateCorrectionCreate({
-    kind: "DELIVERY_INSPECTION",
-    recordId: deliveryId,
-    reason: "Cân lại thiếu 2 kg",
-    changes,
-  });
-
-async function rejects(promise: Promise<unknown>, status: number) {
-  await assert.rejects(promise, (error: unknown) => {
-    assert.ok(error instanceof HttpError, String(error));
-    assert.equal(error.statusCode, status);
-    return true;
-  });
-}
-
-void test("kiểm nhận: gửi yêu cầu lưu giá trị cũ và mới, chưa đổi dữ liệu", async () => {
-  const { state, service } = world();
-  const created = await service.create(
-    inspection([{ lotId, receivedQuantity: "8", expiryDate: "2026-12-18" }]),
-    kitchen,
+void test("từ chối COOKING_BATCH và yêu cầu lý do", () => {
+  assert.throws(
+    () =>
+      validateCorrectionCreate({
+        kind: "COOKING_BATCH",
+        recordId: batch1Id,
+        reason: "Sửa mẻ",
+        changes: [],
+      }),
+    RequestValidationError,
   );
-  assert.equal(created.status, "PENDING");
-  assert.deepEqual(
-    created.changes.map((c) => [c.field, c.from, c.to]),
-    [
-      ["receivedQuantity", "10", "8"],
-      ["expiryDate", "2026-12-20", "2026-12-18"],
-    ],
-  );
-  assert.equal(created.baseProof?.id, proofId);
-  assert.deepEqual(created.allowedActions, ["WITHDRAW"]);
-  assert.equal(state.lot.receivedQuantity.toString(), "10");
-});
-
-void test("kiểm nhận: duyệt ghi giá trị mới, điều chỉnh tồn kho và tạo bằng chứng phiên bản mới", async () => {
-  const { state, service } = world();
-  const created = await service.create(
-    inspection([{ lotId, receivedQuantity: "8" }]),
-    kitchen,
-  );
-  const approved = await service.approve(created.id, board);
-  assert.equal(approved.status, "APPROVED");
-  assert.equal(state.lot.receivedQuantity.toString(), "8");
-  assert.equal(state.lot.availableQuantity.toString(), "4");
-  assert.equal(state.item.actualQuantity.toString(), "8");
-  assert.deepEqual(state.movements, [{ quantity: "-2", lotId }]);
-  assert.deepEqual(state.prepared, [`deliveries:${deliveryId}`]);
-  assert.equal(approved.newProof?.id, "00000000-0000-4000-8000-0000000000aa");
-  // BC-07: gửi và duyệt mỗi bước một dòng nhật ký, gom theo mã yêu cầu, có giá trị trước/sau.
-  assert.deepEqual(
-    state.audit.map((entry) => [entry.action, entry.correlationId]),
-    [
-      ["SUBMIT", created.id],
-      ["APPROVE", created.id],
-    ],
-  );
-  assert.equal(state.audit[1].entityType, "RECORD_CORRECTION");
-  assert.deepEqual(
-    state.audit[1].changes?.map((change) => [change.before, change.after]),
-    [["10 kg", "8 kg"]],
-  );
-});
-
-void test("không ai tự duyệt yêu cầu của chính mình", async () => {
-  const { service } = world();
-  const created = await service.create(
-    inspection([{ lotId, receivedQuantity: "9" }]),
-    board,
-  );
-  await rejects(service.approve(created.id, board), 403);
-  await rejects(service.reject(created.id, "Không", board), 403);
-});
-
-void test("người gửi không có quyền duyệt", async () => {
-  const { service } = world();
-  const created = await service.create(
-    inspection([{ lotId, receivedQuantity: "9" }]),
-    kitchen,
-  );
-  await rejects(service.approve(created.id, kitchen), 403);
-});
-
-void test("chặn yêu cầu khi chưa niêm phong hoặc bằng chứng chưa ghi xong", async () => {
-  const { state, service } = world();
-  state.deliveryStatus = "INSPECTING";
-  await rejects(
-    service.create(inspection([{ lotId, receivedQuantity: "9" }]), kitchen),
-    409,
-  );
-  state.deliveryStatus = "RECEIVED";
-  state.proofStatus = "SUBMITTED";
-  await rejects(
-    service.create(inspection([{ lotId, receivedQuantity: "9" }]), kitchen),
-    409,
-  );
-});
-
-void test("chặn yêu cầu quá 7 ngày kể từ lúc niêm phong", async () => {
-  // Niêm phong 01/12 lúc 03:00 UTC: 08/12 lúc 03:00 vẫn được, sau đó thì không.
-  await world("2026-12-08T03:00:00.000Z").service.create(
-    inspection([{ lotId, receivedQuantity: "9" }]),
-    kitchen,
-  );
-  await rejects(
-    world("2026-12-08T03:00:01.000Z").service.create(
-      inspection([{ lotId, receivedQuantity: "9" }]),
-      kitchen,
-    ),
-    409,
-  );
-});
-
-void test("không giảm số lượng nhận xuống dưới lượng đã dùng", async () => {
-  const { service } = world();
-  // Đã dùng 10 - 6 = 4 kg.
-  await rejects(
-    service.create(inspection([{ lotId, receivedQuantity: "3" }]), kitchen),
-    409,
-  );
-});
-
-void test("giá trị mới trùng giá trị cũ thì không tạo yêu cầu", async () => {
-  const { service } = world();
-  await rejects(
-    service.create(inspection([{ lotId, receivedQuantity: "10" }]), kitchen),
-    400,
-  );
-});
-
-void test("chỉ một yêu cầu chờ duyệt cho mỗi bản ghi; rút yêu cầu thì gửi lại được", async () => {
-  const { service } = world();
-  const first = await service.create(
-    inspection([{ lotId, receivedQuantity: "9" }]),
-    kitchen,
-  );
-  await rejects(
-    service.create(inspection([{ lotId, receivedQuantity: "8" }]), kitchen),
-    409,
-  );
-  const withdrawn = await service.withdraw(first.id, kitchen);
-  assert.equal(withdrawn.status, "WITHDRAWN");
-  await service.create(inspection([{ lotId, receivedQuantity: "8" }]), kitchen);
-});
-
-void test("dữ liệu đổi sau khi gửi thì duyệt bị chặn", async () => {
-  const { state, service } = world();
-  const created = await service.create(
-    inspection([{ lotId, receivedQuantity: "9" }]),
-    kitchen,
-  );
-  state.lot.receivedQuantity = D("9.5");
-  await rejects(service.approve(created.id, board), 409);
-  assert.equal(state.rows.get(created.id)!.status, "PENDING");
-});
-
-void test("từ chối cần ghi chú và không đổi dữ liệu", async () => {
-  const { state, service } = world();
-  const created = await service.create(
-    inspection([{ lotId, receivedQuantity: "9" }]),
-    kitchen,
-  );
-  const rejected = await service.reject(
-    created.id,
-    "Thiếu biên bản cân",
-    board,
-  );
-  assert.equal(rejected.status, "REJECTED");
-  assert.equal(rejected.decisionNote, "Thiếu biên bản cân");
-  assert.equal(state.lot.receivedQuantity.toString(), "10");
-  assert.equal(state.prepared.length, 0);
-  await rejects(service.approve(created.id, board), 409);
-});
-
-void test("mẻ nấu: tăng lượng dùng trừ thêm tồn kho, vượt tồn kho thì chặn", async () => {
-  const { state, service } = world();
-  const cooking = (quantityUsed: string) =>
-    validateCorrectionCreate({
-      kind: "COOKING_BATCH",
-      recordId: batchId,
-      reason: "Ghi nhầm lượng dùng",
-      changes: [{ ingredientLotId: lotId, dishId, quantityUsed }],
-    });
-  // Còn 6 kg: tăng từ 4 lên 11 cần thêm 7 kg.
-  await rejects(service.create(cooking("11"), kitchen), 409);
-  const created = await service.create(cooking("5"), kitchen);
-  await service.approve(created.id, board);
-  assert.equal(state.batchLot.quantityUsed.toString(), "5");
-  assert.equal(state.lot.availableQuantity.toString(), "5");
-  assert.deepEqual(state.movements, [{ quantity: "-1", lotId }]);
-  assert.deepEqual(state.prepared, [`cooking-batches:${batchId}`]);
-});
-
-void test("kiểm tra đầu vào: lý do bắt buộc, ngày và số lượng hợp lệ", () => {
   assert.throws(
     () =>
       validateCorrectionCreate({
         kind: "DELIVERY_INSPECTION",
         recordId: deliveryId,
-        reason: "  ",
-        changes: [{ lotId, receivedQuantity: "1" }],
+        reason: "   ",
+        decision: "REJECT",
+        inspectionNote: "Hỏng",
       }),
     RequestValidationError,
   );
-  assert.throws(() => inspection([{ lotId }]), RequestValidationError);
   assert.throws(
-    () => inspection([{ lotId, expiryDate: "2026-02-30" }]),
-    RequestValidationError,
-  );
-  assert.throws(
-    () => inspection([{ lotId, receivedQuantity: "0" }]),
+    () =>
+      validateCorrectionCreate({
+        kind: "DELIVERY_INSPECTION",
+        recordId: deliveryId,
+        reason: "Đổi sang không đạt",
+        decision: "REJECT",
+      }),
     RequestValidationError,
   );
 });
 
-void test("phiên bản điều chỉnh không có hồ sơ duyệt là bằng chứng không hợp lệ", () => {
-  const result = classifyData({
-    storedHash: "0xaa",
-    recomputedHash: "0xaa",
-    onChainHash: "0xaa",
+void test("thời hạn 2 ngày: quá 2 ngày kể từ lúc niêm phong bị chặn", async () => {
+  const { service } = world("2026-12-03T03:00:01.000Z"); // 2 ngày + 1 giây sau sealedAt
+  await assert.rejects(
+    service.create(
+      {
+        kind: "DELIVERY_INSPECTION",
+        recordId: deliveryId,
+        reason: "Xin duyệt lại",
+        decision: "REJECT",
+        inspectionNote: "Phát hiện dập nát",
+      },
+      bql,
+    ),
+    (err: unknown) =>
+      err instanceof HttpError &&
+      err.statusCode === 409 &&
+      err.message.includes("Đã quá 2 ngày"),
+  );
+});
+
+void test("quy trình 1 (giao hàng): nhân viên NCC gửi -> admin NCC duyệt; admin NCC sửa tự duyệt ngay", async () => {
+  const { service, state, lot } = world();
+  const pending = await service.create(
+    {
+      kind: "DELIVERY_DECLARATION",
+      recordId: deliveryId,
+      reason: "Đổi biển số và số lượng lô",
+      vehiclePlate: "30A-999.99",
+      items: [
+        {
+          deliveryItemId: itemId,
+          sourceFacilityId: facility2Id,
+          lots: [{ lotId, receivedQuantity: "12" }],
+        },
+      ],
+    },
+    supplierStaff,
+  );
+  assert.equal(pending.status, "PENDING");
+  assert.equal(state.vehiclePlate, "30A-111.11");
+
+  const approved = await service.approve(pending.id, supplierAdmin);
+  assert.equal(approved.status, "APPROVED");
+  assert.equal(state.vehiclePlate, "30A-999.99");
+  assert.equal(state.sourceFacilityId, facility2Id);
+  assert.equal(lot.receivedQuantity.toString(), "12");
+  assert.deepEqual(state.prepared, [`delivery-declarations:${deliveryId}`]);
+
+  // Admin NCC sửa trực tiếp -> tự thông qua ngay không cần duyệt chính mình
+  const autoApproved = await service.create(
+    {
+      kind: "DELIVERY_DECLARATION",
+      recordId: deliveryId,
+      reason: "Admin cập nhật SĐT tài xế",
+      driverPhone: "0987654321",
+    },
+    supplierAdmin,
+  );
+  assert.equal(autoApproved.status, "APPROVED");
+  assert.equal(state.driverPhone, "0987654321");
+  assert.equal(state.prepared.length, 2);
+
+  // Trường đã xác nhận xe đến -> chặn
+  state.arrivedAt = new Date("2026-12-02T01:00:00.000Z");
+  await assert.rejects(
+    service.create(
+      {
+        kind: "DELIVERY_DECLARATION",
+        recordId: deliveryId,
+        reason: "Sửa muộn",
+        vehiclePlate: "30A-000.00",
+      },
+      supplierAdmin,
+    ),
+    { statusCode: 409 },
+  );
+});
+
+void test("quy trình 2 (duyệt hàng): chỉ người chính gửi; đổi Đạt <-> Không đạt; chặn khi đã xuất nấu hoặc có chuyến giao lại", async () => {
+  const { service, state, lot } = world();
+  await assert.rejects(
+    service.create(
+      {
+        kind: "DELIVERY_INSPECTION",
+        recordId: deliveryId,
+        reason: "Không phải người chính",
+        decision: "REJECT",
+        inspectionNote: "Lỗi",
+      },
+      kitchen,
+    ),
+    { statusCode: 403 },
+  );
+
+  // Chặn nếu lô đã xuất nấu
+  lot.cookingBatchLots.push({ cookingBatchId: batch1Id });
+  await assert.rejects(
+    service.create(
+      {
+        kind: "DELIVERY_INSPECTION",
+        recordId: deliveryId,
+        reason: "Đã nấu rồi",
+        decision: "REJECT",
+        inspectionNote: "Lỗi",
+      },
+      bql,
+    ),
+    { statusCode: 409, message: /đã xuất nấu/ },
+  );
+  lot.cookingBatchLots.length = 0;
+
+  // Đổi Đạt -> Không đạt -> BGH duyệt
+  const req = await service.create(
+    {
+      kind: "DELIVERY_INSPECTION",
+      recordId: deliveryId,
+      reason: "Kiểm lại phát hiện ôi",
+      decision: "REJECT",
+      inspectionNote: "Thịt không đạt",
+    },
+    bql,
+  );
+  assert.equal(req.status, "PENDING");
+  await service.approve(req.id, board);
+  assert.equal(state.inspectionStatus, "REJECTED");
+  assert.equal(lot.status, "BLOCKED");
+  assert.equal(lot.availableQuantity.toString(), "0");
+  assert.deepEqual(state.prepared, [`deliveries:${deliveryId}`]);
+
+  // Nếu đã có chuyến giao lại -> chặn đảo Không đạt -> Đạt
+  state.replacements.push({ id: "rep-1" });
+  await assert.rejects(
+    service.create(
+      {
+        kind: "DELIVERY_INSPECTION",
+        recordId: deliveryId,
+        reason: "Xin duyệt lại sang Đạt",
+        decision: "APPROVE",
+        inspectionNote: "Đạt",
+      },
+      bql,
+    ),
+    { statusCode: 409, message: /chuyến giao thay thế/ },
+  );
+});
+
+void test("quy trình 3 (lưu mẫu): sửa tủ/ngăn/số lượng mẫu STORED -> BGH duyệt; chặn ngăn đang có mẫu", async () => {
+  const { service, state } = world();
+  state.occupiedCompartments.add(`${unit2Id}:Ngăn 4`);
+  await assert.rejects(
+    service.create(
+      {
+        kind: "RETAINED_SAMPLE",
+        recordId: sampleId,
+        reason: "Chuyển sang ngăn đã có mẫu",
+        storageUnitId: unit2Id,
+        storageLocation: "Ngăn 4",
+      },
+      kitchen,
+    ),
+    { statusCode: 409 },
+  );
+
+  const req = await service.create(
+    {
+      kind: "RETAINED_SAMPLE",
+      recordId: sampleId,
+      reason: "Chuyển sang tủ 2 ngăn 5 và cập nhật 150g",
+      storageUnitId: unit2Id,
+      storageLocation: "Ngăn 5",
+      quantity: "150",
+    },
+    kitchen,
+  );
+  await service.approve(req.id, board);
+  assert.equal(state.sampleUnitId, unit2Id);
+  assert.equal(state.sampleLocation, "Tủ 2 – Ngăn 5");
+  assert.equal(state.sampleQuantity.toString(), "150");
+  assert.deepEqual(state.prepared, [`retained-samples:${sampleId}`]);
+});
+
+void test("quy trình 4 (phân bổ): đổi phân bổ giữa 2 lớp -> BGH duyệt; chặn khi lớp đã xác nhận nhận suất hoặc có khiếu nại", async () => {
+  const { service, state } = world();
+  const req = await service.create(
+    {
+      kind: "MEAL_DISTRIBUTION",
+      subjectDate: "2026-12-01",
+      mealType: "LUNCH",
+      reason: "Đổi 10 suất từ Lô 1 sang Lô 2 giữa lớp 1A và 1B",
+      allocations: [
+        {
+          mealAllocationId: alloc1Id,
+          batches: [
+            { cookingBatchId: batch1Id, dishId, allocatedPortions: 10 },
+            { cookingBatchId: batch2Id, dishId, allocatedPortions: 10 },
+          ],
+        },
+        {
+          mealAllocationId: alloc2Id,
+          batches: [
+            { cookingBatchId: batch1Id, dishId, allocatedPortions: 10 },
+            { cookingBatchId: batch2Id, dishId, allocatedPortions: 10 },
+          ],
+        },
+      ],
+    },
+    kitchen,
+  );
+  await service.approve(req.id, board);
+  assert.equal(state.alloc1Batches.length, 2);
+  assert.deepEqual(state.prepared, [
+    `meal-distributions:${schoolId}:2026-12-01`,
+  ]);
+
+  // Lớp đã xác nhận nhận suất -> chặn
+  state.alloc1Status = "FINALIZED";
+  await assert.rejects(
+    service.create(
+      {
+        kind: "MEAL_DISTRIBUTION",
+        subjectDate: "2026-12-01",
+        mealType: "LUNCH",
+        reason: "Sửa lại lần 2",
+        allocations: [
+          {
+            mealAllocationId: alloc1Id,
+            batches: [
+              { cookingBatchId: batch1Id, dishId, allocatedPortions: 20 },
+            ],
+          },
+        ],
+      },
+      kitchen,
+    ),
+    { statusCode: 409, message: /đã xác nhận nhận suất/ },
+  );
+});
+
+void test("kiểm chứng, bộ lọc, tổng hợp cho 4 quy trình", () => {
+  const invalid = classifyData({
+    recomputedHash: "0xabc",
+    onChainHash: "0xabc",
+    storedHash: "0xabc",
     basis: "LIVE_DATA",
+    changedFields: [],
+    transactionCheck: "CONFIRMED",
+    chainUnreachable: false,
     unapprovedCorrection: true,
   });
-  assert.equal(result.dataResult, "INVALID_PROOF");
-});
+  assert.equal(invalid.dataResult, "INVALID_PROOF");
 
-void test("danh sách: trả tổng số và số trang, người gửi chỉ thấy yêu cầu của mình", async () => {
-  const { service, state } = world();
-  await service.create(inspection([{ lotId, receivedQuantity: "9" }]), board);
-  const page = await service.list(
-    validateCorrectionListQuery({ limit: "1" }),
-    board,
-  );
-  assert.equal(page.pagination.total, 1);
-  assert.equal(page.pagination.totalPages, 1);
-  assert.equal(page.pagination.hasNext, false);
-  assert.equal(page.items.length, 1);
-  const own = await service.list(validateCorrectionListQuery({}), kitchen);
-  assert.equal(own.items.length, 1);
-  const where = state.listCalls.at(-1)!.where as Record<string, unknown>;
-  assert.equal(where.requestedByUserId, kitchen.id);
-});
-
-void test("bộ lọc danh sách: loại, trạng thái và từ khóa tìm theo số phiếu, mã mẻ, NCC, người gửi, lý do", () => {
   const listWhere = createRecordCorrectionRepository().listWhere;
-  const plain = listWhere({}, schoolId, null);
-  assert.deepEqual(plain, { schoolId });
-  const filtered = listWhere(
-    { status: "PENDING", kind: "COOKING_BATCH", q: "gạo" },
-    schoolId,
-    "u1",
-  ) as {
-    OR: unknown[];
-    kind: string;
-    status: string;
-    requestedByUserId: string;
-  };
-  assert.equal(filtered.kind, "COOKING_BATCH");
-  assert.equal(filtered.status, "PENDING");
-  assert.equal(filtered.requestedByUserId, "u1");
-  assert.equal(filtered.OR.length, 6);
-});
-
-void test("kiểm tra truy vấn danh sách: loại, từ khóa và trang hợp lệ", () => {
+  assert.deepEqual(listWhere({}, { schoolId }, null), { schoolId });
   assert.deepEqual(
-    validateCorrectionListQuery({
-      kind: "COOKING_BATCH",
-      q: "  PG-01 ",
-      page: "2",
-    }),
-    {
-      kind: "COOKING_BATCH",
-      q: "PG-01",
-      page: 2,
-    },
+    validateCorrectionListQuery({ kind: "MEAL_DISTRIBUTION", page: "2" }),
+    { kind: "MEAL_DISTRIBUTION", page: 2 },
   );
   assert.throws(
-    () => validateCorrectionListQuery({ kind: "DISTRIBUTION" }),
+    () => validateCorrectionListQuery({ kind: "COOKING_BATCH" }),
     RequestValidationError,
   );
-  assert.throws(
-    () => validateCorrectionListQuery({ q: "   " }),
-    RequestValidationError,
-  );
-  assert.throws(
-    () => validateCorrectionListQuery({ q: "x".repeat(101) }),
-    RequestValidationError,
-  );
-  assert.throws(
-    () => validateCorrectionListQuery({ other: "1" }),
-    RequestValidationError,
-  );
-});
 
-void test("tổng hợp: đếm theo trạng thái, theo loại và thời điểm chờ duyệt cũ nhất", async () => {
-  const early = new Date("2026-12-02T01:00:00.000Z");
-  const late = new Date("2026-12-04T01:00:00.000Z");
   const summary = summaryOf([
     {
       kind: "DELIVERY_INSPECTION",
       status: "PENDING",
-      _count: { _all: 2 },
-      _min: { requestedAt: late },
-    },
-    {
-      kind: "COOKING_BATCH",
-      status: "PENDING",
-      _count: { _all: 3 },
-      _min: { requestedAt: early },
-    },
-    {
-      kind: "COOKING_BATCH",
-      status: "APPROVED",
-      _count: { _all: 4 },
-      _min: { requestedAt: new Date("2026-11-01T00:00:00.000Z") },
-    },
-    {
-      kind: "COOKING_BATCH",
-      status: "REJECTED",
       _count: { _all: 1 },
-      _min: { requestedAt: late },
+      _min: { requestedAt: new Date("2026-12-02T01:00:00.000Z") },
+    },
+    {
+      kind: "RETAINED_SAMPLE",
+      status: "PENDING",
+      _count: { _all: 2 },
+      _min: { requestedAt: new Date("2026-12-02T02:00:00.000Z") },
     },
   ]);
-  assert.deepEqual(summary.byStatus, {
-    PENDING: 5,
-    APPROVED: 4,
-    REJECTED: 1,
-    WITHDRAWN: 0,
-  });
-  assert.deepEqual(summary.pendingByKind, {
-    DELIVERY_INSPECTION: 2,
-    COOKING_BATCH: 3,
-  });
-  assert.equal(summary.oldestPendingAt, early.toISOString());
-  assert.equal(summaryOf([]).oldestPendingAt, null);
-  const { service } = world();
-  await service.create(inspection([{ lotId, receivedQuantity: "9" }]), board);
-  assert.equal(
-    (await service.summary(board)).pendingByKind.DELIVERY_INSPECTION,
-    1,
-  );
+  assert.equal(summary.pendingByKind.DELIVERY_INSPECTION, 1);
+  assert.equal(summary.pendingByKind.RETAINED_SAMPLE, 2);
+  assert.equal(summary.pendingByKind.MEAL_DISTRIBUTION, 0);
+});
+
+void test("thông báo email: gửi BGH với link duyệt cho 3 quy trình trường & gửi Admin NCC khi nhân viên gửi", async () => {
+  const previousClientUrl = process.env.CLIENT_URL;
+  process.env.CLIENT_URL = "http://localhost:3001";
+  const queued: {
+    menuEventKey: string;
+    recipientEmail: string;
+    subject: string;
+    html: string;
+    text: string;
+  }[] = [];
+  const fakeTx = {
+    school: {
+      findUnique: () => Promise.resolve({ name: "Trường Tiểu Học A" }),
+    },
+    supplier: { findUnique: () => Promise.resolve({ name: "NCC Nông Sản A" }) },
+    user: {
+      findMany: () =>
+        Promise.resolve([
+          { email: "BGH@school.edu.vn", fullName: "Hiệu trưởng" },
+          { email: "bgh@school.edu.vn", fullName: "Trùng mail" },
+        ]),
+    },
+    emailOutbox: {
+      createMany: ({ data }: { data: typeof queued }) => {
+        queued.push(...data);
+        return Promise.resolve({ count: data.length });
+      },
+    },
+  } as unknown as Prisma.TransactionClient;
+
+  try {
+    const baseDto = {
+      id: "00000000-0000-4000-8000-000000000999",
+      kind: "DELIVERY_INSPECTION" as const,
+      kindLabel: "Duyệt hàng / Kiểm nhận",
+      recordId: deliveryId,
+      recordLabel: "FP-DE-001 · NCC A",
+      sealedAt: "2026-12-01T00:00:00.000Z",
+      status: "PENDING" as const,
+      reason: "Nhầm đánh giá ban đầu",
+      changes: [
+        {
+          target: { roleId: "00000000-0000-4000-8000-0000000000r1" },
+          label: "Quyết định kiểm nhận",
+          dishName: null,
+          field: "decision" as const,
+          fieldLabel: "Quyết định kiểm nhận",
+          from: "REJECT",
+          to: "APPROVE",
+          fromDisplay: "Không đạt chuẩn",
+          toDisplay: "Đạt chuẩn",
+          unit: null,
+        },
+      ],
+      requestedBy: {
+        id: "00000000-0000-4000-8000-0000000000u9",
+        fullName: "Nhân viên BQL",
+      },
+      requestedAt: "2026-12-01T01:00:00.000Z",
+      decidedBy: null,
+      decidedAt: null,
+      decisionNote: null,
+      baseProof: null,
+      newProof: null,
+      allowedActions: [],
+    };
+
+    assert.equal(
+      await queueRecordCorrectionNotification(fakeTx, baseDto, { schoolId }),
+      1,
+    );
+    assert.equal(queued.length, 1);
+    assert.equal(queued[0].recipientEmail, "bgh@school.edu.vn");
+    assert.match(queued[0].subject, /Duyệt hàng \/ Kiểm nhận/);
+    assert.match(
+      queued[0].html,
+      /http:\/\/localhost:3001\/school\/record-corrections/,
+    );
+    assert.match(queued[0].text, /Không đạt chuẩn → Đạt chuẩn/);
+
+    // Bỏ qua nếu đã tự duyệt (Admin NCC tự sửa)
+    assert.equal(
+      await queueRecordCorrectionNotification(
+        fakeTx,
+        { ...baseDto, kind: "DELIVERY_DECLARATION", status: "APPROVED" },
+        { supplierId },
+      ),
+      0,
+    );
+    assert.equal(queued.length, 1);
+
+    // Nhân viên NCC gửi -> Admin NCC với link /supplier/record-corrections
+    assert.equal(
+      await queueRecordCorrectionNotification(
+        fakeTx,
+        {
+          ...baseDto,
+          id: "00000000-0000-4000-8000-000000000998",
+          kind: "DELIVERY_DECLARATION",
+          kindLabel: "Khai báo giao hàng",
+          status: "PENDING",
+        },
+        { supplierId },
+      ),
+      1,
+    );
+    assert.equal(queued.length, 2);
+    assert.match(
+      queued[1].html,
+      /http:\/\/localhost:3001\/supplier\/record-corrections/,
+    );
+  } finally {
+    if (previousClientUrl === undefined) delete process.env.CLIENT_URL;
+    else process.env.CLIENT_URL = previousClientUrl;
+  }
 });

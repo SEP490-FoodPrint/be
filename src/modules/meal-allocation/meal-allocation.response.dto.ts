@@ -118,6 +118,7 @@ export interface AllocationDayResponse {
       mealType: string;
       requiredPortions: number;
       allocatedPortions: number;
+      mealAllocationId?: string | null;
       allocationStatus:
         "ALLOCATED" | "DISTRIBUTED" | "FINALIZED" | "CANCELLED" | null;
       demandFinalized: boolean;

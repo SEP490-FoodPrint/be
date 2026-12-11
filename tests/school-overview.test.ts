@@ -71,7 +71,7 @@ function fixture() {
     recordCorrection: {
       groupBy: read("corrections", [
         {
-          kind: "COOKING_BATCH",
+          kind: "RETAINED_SAMPLE",
           status: "PENDING",
           _count: { _all: 2 },
           _min: { requestedAt: new Date("2026-12-01T00:00:00.000Z") },
@@ -105,7 +105,12 @@ void test("overview scopes every data source to the authenticated school and ser
   assert.deepEqual(result.suppliers, [{ status: "ACTIVE", count: 2 }]);
   assert.deepEqual(result.corrections, {
     byStatus: { PENDING: 2, APPROVED: 0, REJECTED: 0, WITHDRAWN: 0 },
-    pendingByKind: { DELIVERY_INSPECTION: 0, COOKING_BATCH: 2 },
+    pendingByKind: {
+      DELIVERY_DECLARATION: 0,
+      DELIVERY_INSPECTION: 0,
+      RETAINED_SAMPLE: 2,
+      MEAL_DISTRIBUTION: 0,
+    },
     oldestPendingAt: "2026-12-01T00:00:00.000Z",
   });
 });

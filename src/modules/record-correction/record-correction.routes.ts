@@ -2,18 +2,19 @@ import { Router } from "express";
 import type { RequestHandler } from "express";
 import { authenticate } from "../../middlewares/auth.middleware";
 import { requirePermission } from "../../middlewares/permission.middleware";
+import { receivePhoto } from "../../utils/record-photo";
 import { createRecordCorrectionController } from "./record-correction.controller";
 import {
   APPROVE_PERMISSION,
   REQUEST_PERMISSION,
+  SUPPLIER_APPROVE_PERMISSION,
+  SUPPLIER_REQUEST_PERMISSION,
   recordCorrectionService,
   type RecordCorrectionService,
 } from "./record-correction.service";
 
 /**
- * Điều chỉnh dữ liệu đã niêm phong (specs/blockchain-correction-workflow). The route gate is
- * coarse; the service checks the exact permission per record kind, the school scope and
- * that nobody decides their own request.
+ * Điều chỉnh dữ liệu đã niêm phong cho 4 quy trình (giao hàng NCC, kiểm nhận, mẫu lưu, phân bổ).
  */
 export function createRecordCorrectionRouter(
   service: RecordCorrectionService = recordCorrectionService,
@@ -23,12 +24,17 @@ export function createRecordCorrectionRouter(
   const controller = createRecordCorrectionController(service);
   const anyRole = requirePermission(
     APPROVE_PERMISSION,
+    SUPPLIER_APPROVE_PERMISSION,
+    SUPPLIER_REQUEST_PERMISSION,
     ...Object.values(REQUEST_PERMISSION),
   );
-  const approver = requirePermission(APPROVE_PERMISSION);
+  const approver = requirePermission(
+    APPROVE_PERMISSION,
+    SUPPLIER_APPROVE_PERMISSION,
+  );
 
   router.get("/", authHandler, anyRole, controller.list);
-  router.post("/", authHandler, anyRole, controller.create);
+  router.post("/", authHandler, anyRole, receivePhoto, controller.create);
   router.get(
     "/records/:kind/:recordId",
     authHandler,
