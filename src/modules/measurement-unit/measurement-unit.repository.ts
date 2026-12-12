@@ -63,6 +63,19 @@ export const measurementUnitRepository = {
   find(tx: Tx, id: string) {
     return tx.measurementUnit.findUnique({ where: { id }, select });
   },
+  async codeOrAliasExists(tx: Tx, value: string) {
+    const [unit, alias] = await Promise.all([
+      tx.measurementUnit.findUnique({
+        where: { code: value },
+        select: { id: true },
+      }),
+      tx.measurementUnitAlias.findUnique({
+        where: { alias: value },
+        select: { alias: true },
+      }),
+    ]);
+    return Boolean(unit || alias);
+  },
   async actor(tx: Tx, id: string) {
     await tx.$queryRaw`SELECT id FROM foodprint.users WHERE id=${id}::uuid FOR UPDATE`;
     await tx.$queryRaw`SELECT id FROM foodprint.roles WHERE id=(SELECT role_id FROM foodprint.users WHERE id=${id}::uuid) FOR SHARE`;

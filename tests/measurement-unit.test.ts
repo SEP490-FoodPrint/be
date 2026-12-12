@@ -9,6 +9,7 @@ import type { Prisma } from "../src/generated/prisma/client";
 import {
   createMeasurementUnitService,
   measurementUnitGroups,
+  slugifyUnitCode,
 } from "../src/modules/measurement-unit/measurement-unit.service";
 import { testAdmin } from "./helpers/authorization";
 
@@ -75,6 +76,15 @@ void test("unit catalogue validates precision, normalization and immutable field
   assert.throws(() => validateUnitUpdate({}), { statusCode: 400 });
   assert.equal(validateUnitQuery({}).status, "ACTIVE");
   assert.throws(() => validateUnitQuery({ limit: 101 }), { statusCode: 400 });
+
+  assert.deepEqual(validateUnitCreate({ name: "Hũ" }), {
+    name: "Hũ",
+    group: "COUNT",
+    aliases: [],
+  });
+  assert.equal(slugifyUnitCode("Đĩa lớn (500g)"), "dia-lon-500g");
+  assert.equal(slugifyUnitCode("Hũ"), "hu");
+  assert.equal(slugifyUnitCode("---"), "dv");
 });
 void test("unit mutations reject non-system roles and missing permission before connecting", async () => {
   let connected = false;

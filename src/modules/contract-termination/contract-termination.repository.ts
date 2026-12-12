@@ -209,6 +209,66 @@ export const contractTerminationRepository = {
     });
   },
 
+  /** Thông tin ngắn gọn của nhà cung cấp. */
+  supplier(db: Db, supplierId: string) {
+    return db.supplier.findUnique({
+      where: { id: supplierId },
+      select: { id: true, name: true, status: true },
+    });
+  },
+
+  /** Nguyên liệu của một NCC cụ thể đang bán cho trường (kích hoạt sau chấm dứt). */
+  candidateEntriesForSupplier(
+    db: Db,
+    schoolId: string,
+    supplierId: string,
+    today: Date,
+  ): Promise<EntryRow[]> {
+    return db.ingredientEntry.findMany({
+      where: {
+        schoolId,
+        status: "ACTIVE",
+        Ingredient: {
+          status: "ACTIVE",
+          supplierId,
+          Supplier: { status: "ACTIVE" },
+          contractItems: {
+            some: {
+              contract: {
+                schoolId,
+                status: "ACTIVE",
+                endsOn: { gt: today },
+                relationship: { status: "ACTIVE" },
+                terminations: {
+                  none: {
+                    status: "PENDING",
+                    effectiveOn: { lte: today },
+                  },
+                },
+              },
+            },
+          },
+        },
+      },
+      select: entrySelect,
+      orderBy: { Ingredient: { name: "asc" } },
+    });
+  },
+
+  /** Các hợp đồng đã chấm dứt hoàn tất của trường với NCC khác để ghép bổ sung khi liên kết NCC mới. */
+  completedOfSchool(db: Db, schoolId: string, excludeSupplierId: string) {
+    return db.supplierContractTermination.findMany({
+      where: {
+        schoolId,
+        status: "COMPLETED",
+        supplierId: { not: excludeSupplierId },
+      },
+      include: terminationInclude,
+      orderBy: [{ completedAt: "desc" }, { requestedAt: "desc" }],
+      take: 20,
+    });
+  },
+
   entries(db: Db, schoolId: string, ids: string[]): Promise<EntryRow[]> {
     return db.ingredientEntry.findMany({
       where: { schoolId, id: { in: ids } },
