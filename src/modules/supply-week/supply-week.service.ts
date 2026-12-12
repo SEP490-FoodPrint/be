@@ -169,7 +169,19 @@ export function mapSupplyWeek(
 ): SupplyWeekResponseDTO {
   const days: SupplyWeekDayDTO[] = row.requests.flatMap((request) => {
     if (!request.requestedDeliveryDate) return [];
-    const delivery = request.deliveries[0] ?? null;
+    const replacedIds = new Set(
+      request.deliveries
+        .map((item) => item.replacesDeliveryId)
+        .filter((id): id is string => Boolean(id)),
+    );
+    const activeDeliveries = request.deliveries.filter(
+      (item) => !replacedIds.has(item.id),
+    );
+    const delivery =
+      activeDeliveries.find((item) => item.status !== "REJECTED") ??
+      activeDeliveries[0] ??
+      request.deliveries[0] ??
+      null;
     const rejectedCount = request.deliveries.filter(
       (item) => item.status === "REJECTED",
     ).length;
@@ -208,6 +220,7 @@ export function mapSupplyWeek(
                 ? {
                     canRedeliver:
                       OPEN_REQUEST_STATUSES.includes(request.status) &&
+                      !replacedIds.has(delivery.id) &&
                       rejectedCount <= 2,
                   }
                 : {}),

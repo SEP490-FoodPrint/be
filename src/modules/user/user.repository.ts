@@ -115,6 +115,21 @@ export function createUserRepository(read: ListReader = readFromDatabase) {
         select: childSelect,
       });
     },
+    async findActiveSchoolManagementBoard(
+      tx: Prisma.TransactionClient,
+      schoolId: string,
+      excludeUserId?: string,
+    ) {
+      return tx.user.findFirst({
+        where: {
+          schoolId,
+          roleCode: ROLES.SCHOOL_MANAGEMENT_BOARD,
+          status: "ACTIVE",
+          ...(excludeUserId ? { id: { not: excludeUserId } } : {}),
+        },
+        select: { id: true },
+      });
+    },
     async createSchoolUser(
       tx: Prisma.TransactionClient,
       data: Prisma.UserUncheckedCreateInput,

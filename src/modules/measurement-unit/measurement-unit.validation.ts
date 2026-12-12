@@ -6,15 +6,13 @@ import {
 } from "../../utils/request-validation";
 export const normalizedUnitText = (value: string) =>
   value.trim().normalize("NFC").toLowerCase();
+export const hasControlChar = (value: string) =>
+  Array.from(value).some(
+    (char) => char.charCodeAt(0) < 32 || char.charCodeAt(0) === 127,
+  );
 const token = requiredText(30)
   .transform(normalizedUnitText)
-  .refine(
-    (v) =>
-      !Array.from(v).some(
-        (char) => char.charCodeAt(0) < 32 || char.charCodeAt(0) === 127,
-      ),
-    "Đơn vị không hợp lệ",
-  );
+  .refine((v) => !hasControlChar(v), "Đơn vị không hợp lệ");
 export const unitQuerySchema = z.strictObject({
   page: z.coerce.number().int().min(1).max(1000000).default(1),
   limit: z.coerce.number().int().min(1).max(100).default(20),
@@ -24,13 +22,15 @@ export const unitQuerySchema = z.strictObject({
 });
 export const unitParamsSchema = z.strictObject({ id: requestUuidSchema });
 export const unitCreateSchema = z.strictObject({
-  code: token.refine(
-    (v) => /^[a-z0-9][a-z0-9_-]*$/.test(v),
-    "Mã chỉ gồm chữ thường, số, gạch nối hoặc gạch dưới",
-  ),
+  code: token
+    .refine(
+      (v) => /^[a-z0-9][a-z0-9_-]*$/.test(v),
+      "Mã chỉ gồm chữ thường, số, gạch nối hoặc gạch dưới",
+    )
+    .optional(),
   name: requiredText(100),
-  symbol: token,
-  group: z.enum(["MASS", "VOLUME", "COUNT", "OTHER"]),
+  symbol: token.optional(),
+  group: z.enum(["MASS", "VOLUME", "COUNT", "OTHER"]).default("COUNT"),
   aliases: z.array(token).max(30).default([]),
 });
 export const unitUpdateSchema = z

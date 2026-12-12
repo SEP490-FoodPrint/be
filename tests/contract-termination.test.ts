@@ -20,6 +20,7 @@ import {
 } from "../src/modules/contract-termination/contract-termination.rules";
 import {
   autoTarget,
+  createContractTerminationService,
   hiddenAllergyMessage,
   mappingParty,
   noticeParty,
@@ -27,6 +28,8 @@ import {
   suggestTarget,
   writeParty,
 } from "../src/modules/contract-termination/contract-termination.service";
+import type { ContractTerminationRepository } from "../src/modules/contract-termination/contract-termination.repository";
+import { opportunitiesQuery } from "../src/modules/contract-termination/contract-termination.validation";
 import { testStaff } from "./helpers/authorization";
 
 // specs/supplier-contract-termination
@@ -431,16 +434,14 @@ void test("FR-018: tự ghép chỉ nguyên liệu trùng tên, cùng cách xử
   );
 });
 
-void test("FR-016, FR-019, FR-020: quyền ghép nguyên liệu và xem cảnh báo", () => {
+void test("FR-016, FR-019, FR-020: quyền ghép nguyên liệu (chỉ BGH) và xem cảnh báo", () => {
   const nutrition = {
     ...testStaff,
     role: "SCHOOL_NUTRITION_OFFICER",
     permissions: ["menu.view", "menu.update"],
   };
-  assert.deepEqual(mappingParty(nutrition), {
-    side: "SCHOOL",
-    schoolId: testStaff.schoolId,
-  });
+  // Nhân viên dinh dưỡng: xem cảnh báo, danh sách, chi tiết; không chọn nguyên liệu thay thế.
+  assert.throws(() => mappingParty(nutrition), { statusCode: 403 });
   assert.equal(noticeParty(nutrition), testStaff.schoolId);
   assert.equal(readParty(nutrition).side, "SCHOOL");
   const board = {
@@ -713,4 +714,133 @@ void test("FR-021: ghép muộn sau khi chấm dứt thì dị ứng hiện lạ
   assert.ok(has("classAllergy.findUnique", '"ingredientEntryId":"B"'));
   assert.ok(has("classAllergyArchive.deleteMany", '"arc-1"'));
   assert.ok(has("dish.updateMany", '"status":"ACTIVE"'));
+});
+
+void test("Chấm dứt hợp đồng PENDING: cảnh báo không đòi chọn nguyên liệu trước khi hợp đồng kết thúc", async () => {
+  const board = {
+    ...testStaff,
+    role: "SCHOOL_MANAGEMENT_BOARD",
+    permissions: ["supplier_relationship.manage", "menu.view"],
+  };
+  const service = createContractTerminationService({
+    connect: () =>
+      Promise.resolve({
+        schoolMealPause: { findMany: () => Promise.resolve([]) },
+      } as never),
+    now: () => day("2026-12-11"),
+    repository: {
+      notices: () =>
+        Promise.resolve([
+          {
+            id: "term-1",
+            contractId: "c-1",
+            schoolId: testStaff.schoolId!,
+            supplierId: "sup-old",
+            status: "PENDING",
+            urgent: false,
+            effectiveOn: day("2026-12-12"),
+            completedAt: null,
+            outcome: null,
+            contract: {
+              number: "HD-OLD",
+              supplier: { name: "NCC Ba Vì" },
+            },
+            noticeDismissals: [],
+          },
+        ] as never),
+    } as Partial<ContractTerminationRepository> as ContractTerminationRepository,
+  });
+
+  const notices = await service.notices(board);
+  assert.equal(notices.length, 1);
+  assert.equal(notices[0].stage, "PENDING");
+  assert.deepEqual(notices[0].items, []);
+  assert.match(notices[0].message, /Ban Giám hiệu/);
+  assert.match(notices[0].message, /liên kết nhà cung cấp mới/);
+  assert.doesNotMatch(notices[0].message, /nếu không chọn trước/i);
+});
+
+void test("Liên kết NCC mới: chỉ gợi ý nguyên liệu từ hợp đồng COMPLETED tương thích đơn vị & cách xử lý", async () => {
+  const board = {
+    ...testStaff,
+    role: "SCHOOL_MANAGEMENT_BOARD",
+    permissions: ["supplier_relationship.manage", "menu.view"],
+  };
+  const oldSupId = "00000000-0000-4000-8000-000000000101";
+  const newSupId = "00000000-0000-4000-8000-000000000202";
+  const oldEntries: EntryRow[] = [
+    entry("old-fish", "Cá basa", {
+      supplierId: oldSupId,
+      category: "Thủy sản",
+    }),
+    entry("old-egg", "Trứng gà", {
+      supplierId: oldSupId,
+      category: "Trứng",
+      unit: "quả",
+    }),
+    entry("old-rice", "Gạo tẻ", {
+      supplierId: oldSupId,
+      handlingType: "DRY_STOCK",
+    }),
+  ];
+  const newCandidates: EntryRow[] = [
+    entry("new-fish", "Cá basa", {
+      supplierId: newSupId,
+      category: "Thủy sản",
+      unit: "g",
+    }),
+    entry("new-egg-bad-unit", "Trứng gà", {
+      supplierId: newSupId,
+      category: "Trứng",
+      unit: "kg",
+    }),
+  ];
+  const service = createContractTerminationService({
+    connect: () => Promise.resolve({} as never),
+    now: () => day("2026-12-12"),
+    repository: {
+      supplier: () =>
+        Promise.resolve({
+          id: newSupId,
+          name: "NCC Mới",
+          status: "ACTIVE",
+        }) as never,
+      candidateEntriesForSupplier: () => Promise.resolve(newCandidates),
+      completedOfSchool: () =>
+        Promise.resolve([
+          {
+            id: "term-done",
+            schoolId: testStaff.schoolId!,
+            supplierId: oldSupId,
+            effectiveOn: day("2026-12-11"),
+            contract: {
+              number: "HD-CU",
+              supplier: { name: "NCC Cũ" },
+            },
+          },
+        ] as never),
+      affectedEntries: () => Promise.resolve(oldEntries),
+      replacements: () => Promise.resolve([]),
+      usage: () =>
+        Promise.resolve({
+          dishes: new Map([["old-fish", 2]]),
+          allergies: new Map([["old-fish", 1]]),
+          stock: new Map(),
+        }),
+    } as unknown as ContractTerminationRepository,
+  });
+
+  assert.equal(opportunitiesQuery({ supplierId: newSupId }), newSupId);
+  assert.throws(() => opportunitiesQuery({}), { statusCode: 400 });
+
+  const result = await service.opportunitiesForSupplier(board, newSupId);
+  assert.equal(result.supplier.name, "NCC Mới");
+  assert.equal(result.terminations.length, 1);
+  // Chỉ "Cá basa" tương thích (kg <-> g), "Trứng gà" (quả vs kg) và "Gạo tẻ" (không có mặt hàng) được loại.
+  assert.equal(result.terminations[0].unmappedTotal, 3);
+  assert.equal(result.terminations[0].items.length, 1);
+  assert.equal(result.terminations[0].items[0].entryId, "old-fish");
+  assert.equal(result.terminations[0].items[0].autoToEntryId, "new-fish");
+  assert.equal(result.terminations[0].items[0].dishCount, 2);
+  assert.equal(result.terminations[0].items[0].allergyCount, 1);
 });

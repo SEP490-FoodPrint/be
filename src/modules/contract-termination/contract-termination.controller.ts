@@ -4,6 +4,7 @@ import { uuid } from "../../utils/auth-validation";
 import { sendSuccess } from "../../utils/response";
 import type { ContractTerminationService } from "./contract-termination.service";
 import {
+  opportunitiesQuery,
   replacementsPayload,
   requestPayload,
   statusQuery,
@@ -50,6 +51,15 @@ export function createContractTerminationController(
     }),
     notices: asyncHandler(async (req, res) => {
       sendSuccess(res, await service.notices(requirePrincipal(req)));
+    }),
+    opportunities: asyncHandler(async (req, res) => {
+      sendSuccess(
+        res,
+        await service.opportunitiesForSupplier(
+          requirePrincipal(req),
+          opportunitiesQuery(req.query),
+        ),
+      );
     }),
     dismiss: asyncHandler(async (req, res) => {
       sendSuccess(

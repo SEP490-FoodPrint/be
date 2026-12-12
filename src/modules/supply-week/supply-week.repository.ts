@@ -54,11 +54,12 @@ export const supplyWeekSelect = {
       deliveries: {
         where: { status: { not: "CANCELLED" } },
         orderBy: [{ createdAt: "desc" }, { id: "desc" }],
-        take: 5,
+        take: 10,
         select: {
           id: true,
           deliveryNo: true,
           status: true,
+          replacesDeliveryId: true,
           expectedArrivalAt: true,
           arrivedAt: true,
           vehiclePlate: true,

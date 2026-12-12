@@ -11,7 +11,10 @@ import {
   measurementUnitRepository as repo,
   type MeasurementUnitRow,
 } from "./measurement-unit.repository";
-import { normalizedUnitText } from "./measurement-unit.validation";
+import {
+  hasControlChar,
+  normalizedUnitText,
+} from "./measurement-unit.validation";
 import type {
   UnitQueryRequest,
   UnitParamsRequest,
@@ -22,6 +25,19 @@ import type {
   MeasurementUnitResponse,
   MeasurementUnitPageResponse,
 } from "./measurement-unit.response.dto";
+export function slugifyUnitCode(source: string): string {
+  const ascii = source
+    .trim()
+    .normalize("NFC")
+    .replace(/[đĐ]/g, "d")
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase()
+    .replace(/[^a-z0-9_-]+/g, "-")
+    .replace(/^[-_]+|[-_]+$/g, "");
+  return ascii ? ascii.slice(0, 30).replace(/[-_]+$/, "") || "dv" : "dv";
+}
+
 function unitAliases(r: MeasurementUnitRow): string[] {
   return [
     ...new Set([r.code, r.symbol, ...r.aliases.map((item) => item.alias)]),
@@ -139,14 +155,32 @@ export function createMeasurementUnitService(connect = getPrisma) {
       }, connect);
     },
     create(input: UnitCreateRequest, principal: AuthPrincipal) {
-      return write(principal, async (tx) =>
-        dto(
+      return write(principal, async (tx) => {
+        const symbol =
+          input.symbol ?? normalizedUnitText(input.name).slice(0, 30).trim();
+        if (!symbol || hasControlChar(symbol))
+          throw new HttpError(400, "Đơn vị không hợp lệ");
+        let code = input.code;
+        if (!code) {
+          const base = slugifyUnitCode(input.name);
+          code = base;
+          let seq = 2;
+          while (await repo.codeOrAliasExists(tx, code)) {
+            const suffix = `-${seq++}`;
+            const stem =
+              base.slice(0, 30 - suffix.length).replace(/[-_]+$/, "") || "dv";
+            code = `${stem}${suffix}`;
+          }
+        }
+        return dto(
           await repo.create(tx, {
             ...input,
-            aliases: [...new Set([input.code, input.symbol, ...input.aliases])],
+            code,
+            symbol,
+            aliases: [...new Set([code, symbol, ...input.aliases])],
           }),
-        ),
-      );
+        );
+      });
     },
     update(
       params: UnitParamsRequest,

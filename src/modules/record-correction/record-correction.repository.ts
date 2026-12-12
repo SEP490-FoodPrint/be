@@ -523,7 +523,7 @@ export function createRecordCorrectionRepository() {
             },
           }),
           db.schoolMeal.findFirst({
-            where: { schoolId, ...mealWhere },
+            where: { schoolId, code: mealType },
             select: { name: true },
           }),
         ]);

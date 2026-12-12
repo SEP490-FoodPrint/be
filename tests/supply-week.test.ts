@@ -1121,6 +1121,7 @@ void test("dueDeliveries bỏ qua chuyến giao lại và chuyến đang chờ l
             id: "del-rej-1",
             deliveryNo: "FP-DE-001",
             status: "REJECTED",
+            replacesDeliveryId: null,
             expectedArrivalAt: new Date("2026-12-07T00:00:00.000Z"),
             arrivedAt: new Date("2026-12-07T00:00:00.000Z"),
             vehiclePlate: "51C-12345",
@@ -1146,4 +1147,18 @@ void test("dueDeliveries bỏ qua chuyến giao lại và chuyến đang chờ l
   );
   const capped = mapSupplyWeek(baseRow, new Date("2026-12-06T00:00:00.000Z"));
   assert.equal(capped.days[0].delivery?.canRedeliver, false);
+
+  // Chuyến giao lại (replacesDeliveryId trỏ về chuyến bị từ chối) luôn được ưu tiên hiển thị thay cho chuyến REJECTED.
+  baseRow.requests[0].deliveries.push({
+    ...baseRow.requests[0].deliveries[0],
+    id: "del-rep-1",
+    deliveryNo: "FP-DE-002",
+    status: "PREPARING",
+    replacesDeliveryId: "del-rej-1",
+    expectedArrivalAt: null,
+    arrivedAt: null,
+  });
+  const replaced = mapSupplyWeek(baseRow, new Date("2026-12-06T00:00:00.000Z"));
+  assert.equal(replaced.days[0].delivery?.id, "del-rep-1");
+  assert.equal(replaced.days[0].delivery?.canRedeliver, undefined);
 });
