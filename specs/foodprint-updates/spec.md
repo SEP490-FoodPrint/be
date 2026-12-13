@@ -114,3 +114,57 @@ Nút và link trong email trỏ tới `PUBLIC_TRACE_ORIGIN` (cổng backend, ví
 ### Tiêu chí thành công
 
 - **SC-001**: Test `complaint-email`: `readEmailAppUrl` theo `CLIENT_URL`, mặc định cổng 3001, bỏ nút khi sai hoặc HTTP ở production; HTML có media query điện thoại, màn hình lớn và khung co theo màn hình.
+
+## 8. Sửa lỗi sau đợt kiểm thử E2E (danh sách lỗi L1-L16)
+
+### Bối cảnh
+
+Đợt chạy kịch bản E2E phát hiện các lỗi ở phía backend; nhóm lỗi giao diện sửa ở repo FE.
+
+### Yêu cầu
+
+- **FR-001**: `GET /registrations` nhận thêm `status`, `requestType`, `fromDate`, `toDate` (ngày nộp theo giờ Việt Nam, gồm hai đầu); giá trị sai trả 400.
+- **FR-002**: Gửi thư xác minh email không thành công thì mở lại thời gian chờ của đúng lượt đó (ngân sách theo giờ giữ nguyên) để gửi lại ngay, không bị 429.
+- **FR-003**: Niên khóa của một trường không được chồng khoảng ngày (tạo và sửa), lỗi 409 nêu niên khóa bị chồng.
+- **FR-004**: Tủ lưu mẫu không trùng tên (không phân biệt hoa thường) trong một trường (tạo và sửa), lỗi 409.
+- **FR-005**: Đơn vị tính đang được dùng (nguyên liệu, món, công thức, lô, phiếu giao, đơn đặt) không ngừng sử dụng được; thêm `DELETE /measurement-units/:id` chỉ xóa đơn vị chưa dùng.
+- **FR-006**: Danh sách lô kho xếp theo hạn sử dụng gần nhất trước (lô không có hạn xuống cuối).
+- **FR-007**: Tìm phiếu kiểm nhận theo mã yêu cầu nhập hàng gốc; tồn kho trong bảng thay thế nguyên liệu làm tròn 3 chữ số.
+
+### Tiêu chí thành công
+
+- **SC-001**: Test `modules` (bộ lọc đăng ký), `school-academic-year` (chồng ngày), `sample-storage` (trùng tên) qua; `tsc`, ESLint, Prettier sạch.
+
+## 9. Quy chế điều chỉnh 4 quy trình niêm phong blockchain (hạn 2 ngày)
+
+### Bối cảnh
+
+Quy chế cũ mới chỉ mở điều chỉnh cho `DELIVERY_INSPECTION` (sửa số lượng/NSX/HSD lô) và `COOKING_BATCH` (sửa lượng dùng) trong 7 ngày, trong khi luồng giao hàng theo tuần tự cho sửa khi `IN_TRANSIT` không cần duyệt, và mẫu lưu / phân bổ suất chưa có đường điều chỉnh có duyệt. Chủ dự án chốt chuẩn hóa lại 4 quy trình được điều chỉnh với thời hạn 2 ngày, đều nối bằng chứng phiên bản mới (`v(n+1)`) trỏ `previous_proof_id` về phiên bản trước (`v(n)`).
+
+### Yêu cầu
+
+- **FR-001 (Quy chế chung)**:
+  - Thời hạn gửi/duyệt yêu cầu điều chỉnh là **2 ngày** (`CORRECTION_WINDOW_DAYS = 2`) kể từ lúc niêm phong.
+  - Bỏ điều chỉnh mẻ nấu (`COOKING_BATCH`); API từ chối tạo yêu cầu mới cho `COOKING_BATCH`.
+  - Khi tắt chính sách blockchain, vẫn bắt buộc đi qua quy trình gửi & duyệt (chỉ bỏ qua bước sinh dòng `blockchain_proofs`).
+- **FR-002 (Quy trình 1 – Giao hàng `DELIVERY_DECLARATION`)**:
+  - Áp dụng thống nhất mọi luồng (theo tuần hay theo ngày, tự động hay thủ công); bỏ cơ chế tự sửa không cần duyệt ở luồng tuần.
+  - Chỉ cho sửa khi chuyến đang `IN_TRANSIT` và chưa xác nhận xe đến (`ARRIVED`) / kiểm nhận; cho phép sửa toàn bộ thông tin khai báo giao hàng (cơ sở nguồn, biển số xe, tài xế, SĐT, thông tin lô/số lượng/NSX/HSD của các dòng giao).
+  - Nhân viên NCC (`INGREDIENT_SUPPLIER_STAFF`) gửi yêu cầu → Admin NCC (`INGREDIENT_SUPPLIER_ADMIN`) duyệt; chính Admin NCC sửa → tự thông qua ngay (tạo hồ sơ `APPROVED` và sinh `DELIVERY_DECLARATION` phiên bản kế tiếp nối `v1`) kèm lý do bắt buộc.
+  - Bổ sung quyền `supplier_delivery_correction.request` (cho Admin + Staff NCC) và `supplier_delivery_correction.approve` (chỉ Admin NCC).
+- **FR-003 (Quy trình 2 – Duyệt hàng / Kiểm nhận `DELIVERY_INSPECTION`)**:
+  - Bỏ logic cũ sửa số lượng/NSX/HSD của lô; chỉ cho **người duyệt chính (`PRIMARY`)** gửi yêu cầu **duyệt lại** lên `BGH` để đổi quyết định (`APPROVE` ↔ `REJECT`) và đổi ảnh / ghi chú kiểm nhận.
+  - Chặn hoàn toàn nếu phiếu `RECEIVED` đã có lô xuất nấu (`cooking_batch_lots`) hoặc phiếu `REJECTED` đã có chuyến giao lại thay thế (`replacesDeliveryId`).
+  - Khi duyệt đổi `Đạt → Không đạt`, đồng bộ hoàn trả/khóa lại trạng thái lô và tồn kho nhập từ phiếu đó trong cùng transaction; khi duyệt đổi `Không đạt → Đạt`, kiểm tra điều kiện tiếp nhận và mở khóa lô + nhập kho như khi kiểm nhận Đạt, rồi sinh `DELIVERY_INSPECTION` phiên bản kế tiếp.
+- **FR-004 (Quy trình 3 – Lưu mẫu `RETAINED_SAMPLE`)**:
+  - Chỉ cho phép sửa bản ghi **mẫu lưu (`retained_food_samples`, trạng thái `STORED`)** — đổi tủ/ngăn lưu, số lượng mẫu, ảnh, thời điểm lấy mẫu → `BGH` duyệt → cập nhật tồn chứa tủ cũ/mới và sinh `RETAINED_SAMPLE` (`STORED`) phiên bản kế tiếp.
+  - Tủ lưu mẫu (`sample_storage_units`) vẫn bị chặn sửa khi còn mẫu `STORED` (chỉ sửa được khi hết mẫu đã hủy đủ 24h).
+- **FR-005 (Quy trình 4 – Phân bổ suất ăn `MEAL_DISTRIBUTION`)**:
+  - Sau khi đã bàn giao (`DISTRIBUTED`), cho phép `BEP` gửi yêu cầu điều chỉnh phân bổ suất ăn giữa các lớp/mẻ trong cùng bữa và ngày → `BGH` duyệt.
+  - Chặn nếu có lớp bị ảnh hưởng đã xác nhận nhận suất (`FINALIZED`) hoặc đã phát sinh khiếu nại suất ăn (`C03`). Kiểm tra dị ứng, tổng suất chốt và công suất mẻ nấu; khi duyệt cập nhật lại `meal_allocations`, `meal_allocation_batches`, `meal_allocation_materials` và sinh `MEAL_DISTRIBUTION` phiên bản kế tiếp.
+- **FR-006 (Kiểm chứng `verify`)**:
+  - Bản ghi cũ bị thay thế bởi điều chỉnh hợp lệ kiểm chứng theo `SNAPSHOT`; mọi phiên bản điều chỉnh (`version > 1`) của 4 quy trình (trừ `MEAL_DISTRIBUTION` chuyển bữa tiếp theo trong ngày) phải có hồ sơ điều chỉnh `APPROVED` tương ứng, nếu không báo `INVALID_PROOF`.
+
+### Tiêu chí thành công
+
+- **SC-001**: Migration chạy sạch trên DB local và sẵn sàng deploy lên Azure PostgreSQL (`chk_blockchain_proofs_event`, `record_corrections`, permissions); `npm run validate`, `npm run spec:check`, `npm run test:unit`, `npm run test:migrations` đều qua.

@@ -17,6 +17,7 @@ export function createContractTerminationRouter(
   router.get("/", controller.list);
   router.post("/", controller.request);
   router.get("/notices", controller.notices);
+  router.get("/replacement-opportunities", controller.opportunities);
   router.get("/:id", controller.detail);
   router.post("/:id/dismiss", controller.dismiss);
   router.post("/:id/withdraw", controller.withdraw);

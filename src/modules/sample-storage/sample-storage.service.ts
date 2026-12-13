@@ -141,6 +141,10 @@ export class SampleStorageService {
   async create(principal: AuthPrincipal, input: SampleStorageWriteInput) {
     const schoolId = this.resolveSchoolId(principal);
 
+    const sameName = await this.repository.findByName(schoolId, input.name);
+    if (sameName)
+      throw new HttpError(409, `Tên tủ "${input.name}" đã được dùng.`);
+
     const code = input.code;
     // Không nhập mã: hệ thống cấp mã thống nhất FP-SU-xxxxx (đánh số toàn hệ thống).
     if (!code) return this.repository.createWithGeneratedCode(schoolId, input);
@@ -171,6 +175,12 @@ export class SampleStorageService {
         409,
         `Tủ còn ${storedSamples} mẫu chưa hủy. Hủy hết mẫu rồi mới sửa tủ.`,
       );
+    }
+
+    if (input.name.trim().toLowerCase() !== current.name.trim().toLowerCase()) {
+      const sameName = await this.repository.findByName(schoolId, input.name);
+      if (sameName && sameName.id !== id)
+        throw new HttpError(409, `Tên tủ "${input.name}" đã được dùng.`);
     }
 
     const code = input.code || current.code;

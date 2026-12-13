@@ -165,7 +165,12 @@ export function buildLotExpiryEmail(
       { label: "Số lô", value: String(group.lots.length) },
     ],
     bullets: group.lots.map(lotExpiryLine),
-    ...(appUrl ? { action: { label: "Mở FoodPrint", url: appUrl } } : {}),
+    action: appUrl
+      ? {
+          label: "Mở kho nguyên liệu",
+          url: new URL("/school/warehouse-management", appUrl).toString(),
+        }
+      : null,
   };
 }
 

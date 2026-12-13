@@ -90,7 +90,13 @@ type Action = {
   id: string;
   incidentId: string;
   supplierId: string;
-  actionType: "PAUSE_INTAKE" | "LOCK_ACCOUNT" | "RESTORE";
+  sourceFacilityId?: string | null;
+  actionType:
+    | "SUSPEND_SOURCE"
+    | "RESTORE_SOURCE"
+    | "PAUSE_INTAKE"
+    | "LOCK_ACCOUNT"
+    | "RESTORE";
   evidenceInspectionId: string | null;
   requestReason: string;
   decisionStatus: "PENDING" | "APPROVED" | "REJECTED";
@@ -103,7 +109,8 @@ type Restriction = {
   id: string;
   supplierId: string;
   incidentId: string | null;
-  restrictionType: "PAUSE_INTAKE" | "ACCOUNT_LOCKED";
+  sourceFacilityId?: string | null;
+  restrictionType: "SOURCE_SUSPENDED" | "PAUSE_INTAKE" | "ACCOUNT_LOCKED";
   sourceActionId: string | null;
   isActive: boolean;
   activatedAt: Date;
@@ -180,6 +187,8 @@ function setup() {
       status: "UNDER_INSPECTION",
     },
     Supplier: { id: action.supplierId, name: "NCC A" },
+    sourceFacilityId: action.sourceFacilityId ?? null,
+    SourceFacility: null,
     EvidenceInspection: action.evidenceInspectionId
       ? {
           id: action.evidenceInspectionId,
@@ -201,17 +210,25 @@ function setup() {
         }
       : null,
   });
-  const active = (supplier: string, incident?: string): ActiveRestriction[] =>
+  const active = (
+    supplier: string,
+    incident?: string,
+    types?: readonly string[],
+  ): ActiveRestriction[] =>
     state.restrictions
       .filter(
         (item) =>
           item.supplierId === supplier &&
           item.isActive &&
-          (!incident || item.incidentId === incident),
+          (!incident || item.incidentId === incident) &&
+          (!types?.length || types.includes(item.restrictionType)),
       )
       .map((item) => ({
         id: item.id,
         incidentId: item.incidentId,
+        sourceFacilityId: item.sourceFacilityId ?? null,
+        sourceFacilityName: null,
+        sourceFacilityCode: null,
         restrictionType: item.restrictionType,
         activatedAt: item.activatedAt,
         lockedAccountCount: state.locks.filter(
@@ -231,6 +248,20 @@ function setup() {
           : null,
       );
     },
+    findIncidentCulprits: () =>
+      Promise.resolve([
+        {
+          nodeType: "SUPPLIER" as const,
+          ingredientLotId: null,
+          supplierId,
+          sourceFacilityId: null,
+        },
+      ]),
+    findSourceFacility: () => Promise.resolve(null),
+    findActiveSourceSuspension: () => Promise.resolve(null),
+    findAffectedStockLots: () => Promise.resolve([]),
+    findSupplierAdminRecipients: () => Promise.resolve([]),
+    enqueueEmails: () => Promise.resolve(),
     snapshotPayloads: () =>
       Promise.resolve([{ suppliers: [{ id: supplierId }] }]),
     schoolSupplierIds: () => Promise.resolve([]),
@@ -248,8 +279,12 @@ function setup() {
         finding: supplier === supplierId ? found.finding : null,
       });
     },
-    activeRestrictions: (_db: unknown, supplier: string, incident?: string) =>
-      Promise.resolve(active(supplier, incident)),
+    activeRestrictions: (
+      _db: unknown,
+      supplier: string,
+      incident?: string,
+      types?: readonly string[],
+    ) => Promise.resolve(active(supplier, incident, types)),
     hasPending: (
       _db: unknown,
       incident: string,
@@ -540,6 +575,7 @@ void test("PR6b catalog: request for officer, decide for System Admin", () => {
   );
   assert.deepEqual(grants.map(([role, code]) => `${role}:${code}`).sort(), [
     "COMMUNE_FOOD_SAFETY_OFFICER:supplier_enforcement.request",
+    "COMMUNE_FOOD_SAFETY_OFFICER:supplier_enforcement.suspend_source",
     "SYSTEM_ADMIN:supplier_enforcement.decide",
   ]);
 });
@@ -620,7 +656,7 @@ void test("PR6b request rules: supplier, evidence, duplicates, restore precondit
       }),
       officer,
     ),
-    invalid("supplierId"),
+    status(409),
   );
   await assert.rejects(
     f.request(incidentA, "LOCK_ACCOUNT", inspectionB),

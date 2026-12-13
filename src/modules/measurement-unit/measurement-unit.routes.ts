@@ -16,5 +16,6 @@ export function createMeasurementUnitRouter(
   router.get("/:id", c.get);
   router.post("/", c.create);
   router.patch("/:id", c.update);
+  router.delete("/:id", c.remove);
   return router;
 }

@@ -3,6 +3,7 @@ import { createSupplyRoundRouter } from "../modules/supply-round/supply-round.ro
 import { createSupplierStaffRouter } from "../modules/supplier-staff/supplier-staff.routes";
 import { createSupplierSchoolRouter } from "../modules/supplier-school/supplier-school.routes";
 import { createContractTerminationRouter } from "../modules/contract-termination/contract-termination.routes";
+import { createContractSourceRequestRouter } from "../modules/contract-source-request/contract-source-request.routes";
 import { createMealPauseRouter } from "../modules/meal-pause/meal-pause.routes";
 import { createClassSchoolRouter } from "../modules/class/class.routes";
 import { createSchoolSupplierSchoolRouter } from "../modules/school-supplier/school-supplier.routes";
@@ -119,6 +120,11 @@ export function createApiRouter(
   router.use(
     "/contract-terminations",
     createContractTerminationRouter(undefined, authHandler),
+  );
+  // specs/food-safety-incident-v2
+  router.use(
+    "/contract-source-requests",
+    createContractSourceRequestRouter(undefined, authHandler),
   );
   // specs/meal-pause-on-urgent-termination
   router.use("/meal-pauses", createMealPauseRouter(undefined, authHandler));

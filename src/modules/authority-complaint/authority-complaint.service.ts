@@ -180,14 +180,16 @@ function toDetail(
       complaintType: source.complaintType,
       description: source.Complaint.description,
       submittedAt: source.Complaint.submittedAt.toISOString(),
-      meal: {
-        dailyMealPortionId: portion.id,
-        classId: portion.Class.id,
-        className: portion.Class.name,
-        mealDate: portion.mealDate.toISOString().slice(0, 10),
-        mealType: mealCodeOf(portion),
-        mealName: portion.schoolMeal.name ?? null,
-      },
+      meal: portion
+        ? {
+            dailyMealPortionId: portion.id,
+            classId: portion.Class.id,
+            className: portion.Class.name,
+            mealDate: portion.mealDate.toISOString().slice(0, 10),
+            mealType: mealCodeOf(portion),
+            mealName: portion.schoolMeal.name ?? null,
+          }
+        : null,
       attachments: mapTicketAttachments(source.Complaint.attachments, storage),
       comments: mapTicketComments(source.Complaint.comments, storage),
     },

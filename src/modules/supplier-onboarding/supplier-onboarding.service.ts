@@ -33,27 +33,40 @@ import type {
   contractPayload,
   listQuery,
 } from "./supplier-onboarding.validation";
+import { ROLES } from "../../constants/roles";
+import {
+  assertSourceFacilitiesNotSuspended,
+  findSuspendedSourceFacilityIds,
+  type SourceGuardDb,
+} from "../../utils/source-facility-guard";
 import {
   contractInclude,
+  contractSourceRepository,
   ingredientHandlingRepository,
   lockSupplier,
   supplierOrderRepository,
+  type ContractSourceRepository,
 } from "./supplier-onboarding.repository";
 import { roundSampleRepository } from "../supply-round/supply-round.repository";
 import { createIntakeAccessRepository } from "../account-lifecycle/intake-access.repository";
 import { createIntakeAccessService } from "../account-lifecycle/intake-access.service";
 import type {
+  AddContractItemSourceBodyRequestDTO,
+  ContractItemSourceParamsRequestDTO,
   ContractItemsRequestDTO,
   IngredientHandlingParamsRequestDTO,
   IngredientHandlingRequestDTO,
   OrderDraftRequestDTO,
   OrderSendParamsRequestDTO,
   OrderSendRequestDTO,
+  RemoveContractItemSourceParamsRequestDTO,
 } from "./supplier-onboarding.request.dto";
 import type {
+  ContractApprovedSourceResponseDTO,
   IngredientHandlingResponseDTO,
   OrderDraftResponseDTO,
   OrderSendResponseDTO,
+  RemoveContractItemSourceResponseDTO,
   SuppliedIngredientResponseDTO,
 } from "./supplier-onboarding.response.dto";
 
@@ -92,20 +105,84 @@ export function assertContractManager(principal: AuthPrincipal) {
   return schoolId;
 }
 
-function contractDto(contract: ContractRow) {
+export function assertContractSourceManager(principal: AuthPrincipal) {
+  const schoolId = schoolScope(
+    principal,
+    "contract_source.approve",
+    "supplier_relationship.manage",
+  );
+  if (principal.role !== ROLES.SCHOOL_MANAGEMENT_BOARD)
+    throw new HttpError(
+      403,
+      "Chỉ Ban Giám hiệu mới được thêm hoặc gỡ nguồn cung trực tiếp trên hợp đồng.",
+    );
+  return schoolId;
+}
+
+function collectContractSourceFacilityIds(
+  contracts: readonly ContractRow[],
+): string[] {
+  const ids: string[] = [];
+  for (const contract of contracts) {
+    for (const item of contract.items) {
+      for (const src of item.approvedSources ?? []) {
+        ids.push(src.sourceFacilityId);
+      }
+    }
+  }
+  return ids;
+}
+
+function hasSourceRestrictionQuery(db: unknown): boolean {
+  if (!db || typeof db !== "object") return false;
+  const delegate = (db as Record<string, unknown>).supplierRestriction;
+  return (
+    Boolean(delegate) &&
+    typeof (delegate as Record<string, unknown>).findMany === "function"
+  );
+}
+
+async function loadSuspendedFacilityIds(
+  db: SourceGuardDb,
+  facilityIds: readonly string[],
+): Promise<Set<string>> {
+  if (!facilityIds.length || !hasSourceRestrictionQuery(db)) return new Set();
+  return findSuspendedSourceFacilityIds(db, facilityIds);
+}
+
+export function contractDto(
+  contract: ContractRow,
+  suspendedIds: ReadonlySet<string> = new Set(),
+) {
   const issues = currentContractIssues(contract, activationDate(contract));
+  const items = contract.items.map((item) => {
+    const { ingredientCategory, ...ingredient } = item.ingredient;
+    const approvedSources: ContractApprovedSourceResponseDTO[] = (
+      item.approvedSources ?? []
+    ).map((src) => ({
+      id: src.id,
+      sourceFacilityId: src.sourceFacilityId,
+      name: src.sourceFacility.name,
+      facilityCode: src.sourceFacility.facilityCode,
+      address: src.sourceFacility.address,
+      suspended: suspendedIds.has(src.sourceFacilityId),
+      origin: src.origin,
+      approvedAt: src.approvedAt.toISOString(),
+    }));
+    return {
+      ...item,
+      ingredient: {
+        ...ingredient,
+        category: ingredientCategory?.categoryName ?? null,
+      },
+      approvedSources,
+      missingApprovedSources: approvedSources.length === 0,
+    };
+  });
   return {
     ...contract,
-    items: contract.items.map((item) => {
-      const { ingredientCategory, ...ingredient } = item.ingredient;
-      return {
-        ...item,
-        ingredient: {
-          ...ingredient,
-          category: ingredientCategory?.categoryName ?? null,
-        },
-      };
-    }),
+    items,
+    missingApprovedSources: items.some((item) => item.missingApprovedSources),
     issues,
     eligible: contract.status === "ACTIVE" && issues.length === 0,
   };
@@ -385,7 +462,13 @@ async function findContract(principal: AuthPrincipal, id: string) {
 }
 
 export async function getContract(principal: AuthPrincipal, id: string) {
-  return contractDto(await findContract(principal, id));
+  const contract = await findContract(principal, id);
+  const db = await getPrisma();
+  const suspendedIds = await loadSuspendedFacilityIds(
+    db,
+    collectContractSourceFacilityIds([contract]),
+  );
+  return contractDto(contract, suspendedIds);
 }
 
 async function validateScope(tx: Tx, supplierId: string, draft: Draft) {
@@ -405,6 +488,27 @@ async function validateScope(tx: Tx, supplierId: string, draft: Draft) {
     }))
   )
     throw new HttpError(400, "Chứng nhận không thuộc nhà cung cấp này.");
+  const sourceFacilityIds = [
+    ...new Set(draft.items.flatMap((item) => item.sourceFacilityIds ?? [])),
+  ];
+  if (sourceFacilityIds.length > 0) {
+    const validFacilities =
+      await contractSourceRepository.findActiveVisibleSourceFacilities(
+        tx,
+        supplierId,
+        sourceFacilityIds,
+      );
+    if (validFacilities.length !== sourceFacilityIds.length)
+      throw new HttpError(
+        400,
+        "Cơ sở nguồn cung phải thuộc nhà cung cấp, đang hoạt động và hiển thị.",
+      );
+    await assertSourceFacilitiesNotSuspended(
+      tx,
+      sourceFacilityIds,
+      "đăng ký nguồn cung trong hợp đồng",
+    );
+  }
 }
 
 export async function directory(principal: AuthPrincipal, query: Filters) {
@@ -585,8 +689,9 @@ export async function supplierDetail(
       },
       supplierCertifications: { orderBy: { createdAt: "desc" } },
       sourceFacilities: {
-        where: { status: "ACTIVE" },
-        select: { id: true, name: true, address: true },
+        where: { status: "ACTIVE", isVisible: true },
+        orderBy: { name: "asc" },
+        select: { id: true, name: true, facilityCode: true, address: true },
       },
     },
   });
@@ -617,9 +722,18 @@ export async function supplierDetail(
         take: 50,
       })
     : [];
+  const suspendedIds = await loadSuspendedFacilityIds(db, [
+    ...supplier.sourceFacilities.map((facility) => facility.id),
+    ...collectContractSourceFacilityIds(contracts),
+  ]);
+  const mappedSourceFacilities = supplier.sourceFacilities.map((facility) => ({
+    ...facility,
+    suspended: suspendedIds.has(facility.id),
+  }));
   return {
     supplier: {
       ...supplier,
+      sourceFacilities: mappedSourceFacilities,
       ingredients: supplier.ingredients.map(
         ({ ingredientCategory, ...ingredient }) => ({
           ...ingredient,
@@ -627,20 +741,24 @@ export async function supplierDetail(
         }),
       ),
     },
+    sourceFacilities: mappedSourceFacilities,
     relationships: canRead
       ? relationships
       : relationships.map(({ id, status }) => ({ id, status })),
-    contracts: contracts.map((contract) => ({
-      ...contractDto(contract),
-      eligible:
-        supplier.status === "ACTIVE" &&
-        relationships.some(
-          (relationship) =>
-            relationship.id === contract.relationshipId &&
-            relationship.status === "ACTIVE",
-        ) &&
-        contractDto(contract).eligible,
-    })),
+    contracts: contracts.map((contract) => {
+      const dto = contractDto(contract, suspendedIds);
+      return {
+        ...dto,
+        eligible:
+          supplier.status === "ACTIVE" &&
+          relationships.some(
+            (relationship) =>
+              relationship.id === contract.relationshipId &&
+              relationship.status === "ACTIVE",
+          ) &&
+          dto.eligible,
+      };
+    }),
     suppliedIngredients,
     events,
     canManage:
@@ -694,16 +812,25 @@ export async function partners(principal: AuthPrincipal, query: Filters) {
       take: query.limit,
     }),
   ]);
+  const suspendedIds = await loadSuspendedFacilityIds(
+    db,
+    collectContractSourceFacilityIds(rows.flatMap((row) => row.contracts)),
+  );
   return {
-    items: rows.map(({ Supplier, contracts, ...row }) => ({
-      ...row,
-      supplier: Supplier,
-      contracts: contracts.map(contractDto),
-      eligible:
-        row.status === "ACTIVE" &&
-        Supplier.status === "ACTIVE" &&
-        contracts.some((contract) => contractDto(contract).eligible),
-    })),
+    items: rows.map(({ Supplier, contracts, ...row }) => {
+      const mappedContracts = contracts.map((contract) =>
+        contractDto(contract, suspendedIds),
+      );
+      return {
+        ...row,
+        supplier: Supplier,
+        contracts: mappedContracts,
+        eligible:
+          row.status === "ACTIVE" &&
+          Supplier.status === "ACTIVE" &&
+          mappedContracts.some((contract) => contract.eligible),
+      };
+    }),
     pagination: {
       page: query.page,
       limit: query.limit,
@@ -736,6 +863,7 @@ export async function saveDraft(
           "Nhà cung cấp chưa hoạt động hoặc đã bị khóa.",
         );
       await validateScope(tx, supplierId, draft);
+      const at = new Date();
       if (id) {
         const current = await tx.supplierContract.findFirst({
           where: { id, schoolId, status: "DRAFT", revision: draft.revision },
@@ -745,21 +873,18 @@ export async function saveDraft(
             409,
             "Hồ sơ đã đổi hoặc đã kích hoạt. Vui lòng tải lại.",
           );
-        await tx.supplierContractItem.deleteMany({ where: { contractId: id } });
+        await contractSourceRepository.syncDraftItemsAndSources(
+          tx,
+          id,
+          draft.items,
+          actor.id,
+          at,
+        );
         return tx.supplierContract.update({
           where: { id },
           data: {
             ...draft.data,
             revision: { increment: 1 },
-            items: {
-              create: draft.items.map(
-                ({ ingredientId, handlingType, dryStockKind }) => ({
-                  ingredientId,
-                  handlingType,
-                  dryStockKind,
-                }),
-              ),
-            },
           },
           select: { id: true },
         });
@@ -772,10 +897,27 @@ export async function saveDraft(
           createdByUserId: actor.id,
           items: {
             create: draft.items.map(
-              ({ ingredientId, handlingType, dryStockKind }) => ({
+              ({
                 ingredientId,
                 handlingType,
                 dryStockKind,
+                sourceFacilityIds,
+              }) => ({
+                ingredientId,
+                handlingType,
+                dryStockKind,
+                ...(sourceFacilityIds && sourceFacilityIds.length > 0
+                  ? {
+                      approvedSources: {
+                        create: sourceFacilityIds.map((sourceFacilityId) => ({
+                          sourceFacilityId,
+                          approvedByUserId: actor.id,
+                          approvedAt: at,
+                          origin: "CONTRACT_CREATION" as const,
+                        })),
+                      },
+                    }
+                  : {}),
               }),
             ),
           },
@@ -784,7 +926,7 @@ export async function saveDraft(
       });
     },
   );
-  return contractDto(await findContract(principal, result.id));
+  return getContract(principal, result.id);
 }
 
 export async function uploadDocument(
@@ -818,7 +960,7 @@ export async function uploadDocument(
       data: { revision: { increment: 1 } },
     });
   });
-  return contractDto(await findContract(principal, id));
+  return getContract(principal, id);
 }
 
 export async function downloadDocument(principal: AuthPrincipal, id: string) {
@@ -856,7 +998,7 @@ export async function removeDocument(principal: AuthPrincipal, id: string) {
       data: { revision: { increment: 1 } },
     });
   });
-  return contractDto(await findContract(principal, owner.id));
+  return getContract(principal, owner.id);
 }
 
 export async function activateContract(
@@ -994,7 +1136,7 @@ export async function activateContract(
       id,
     );
   });
-  return contractDto(await findContract(principal, id));
+  return getContract(principal, id);
 }
 
 // Trường kết thúc hợp đồng: gửi yêu cầu chấm dứt (contract-termination), không đóng ngay.
@@ -1544,3 +1686,199 @@ export function createIngredientHandlingService(
 }
 
 export const { updateIngredientHandling } = createIngredientHandlingService();
+
+export function createContractSourceService(
+  dependencies: {
+    repository?: ContractSourceRepository;
+    connect?: typeof getPrisma;
+    loadActor?: typeof loadPrincipal;
+    lockParents?: typeof intakeRepository.lockParents;
+    lockPair?: typeof lockSupplier;
+    assertNotSuspended?: typeof assertSourceFacilitiesNotSuspended;
+    now?: () => Date;
+  } = {},
+) {
+  const repository = dependencies.repository ?? contractSourceRepository;
+  const connect = dependencies.connect ?? getPrisma;
+  const loadActor = dependencies.loadActor ?? loadPrincipal;
+  const lockParents =
+    dependencies.lockParents ??
+    ((tx: Tx, ids: Parameters<typeof intakeRepository.lockParents>[1]) =>
+      intakeRepository.lockParents(tx, ids));
+  const lockPair = dependencies.lockPair ?? lockSupplier;
+  const assertNotSuspended =
+    dependencies.assertNotSuspended ?? assertSourceFacilitiesNotSuspended;
+  const now = dependencies.now ?? (() => new Date());
+
+  async function writeSource<T>(
+    principal: AuthPrincipal,
+    contractId: string,
+    operation: (
+      tx: Tx,
+      actor: AuthPrincipal,
+      contract: {
+        id: string;
+        schoolId: string;
+        supplierId: string;
+        status: string;
+      },
+    ) => Promise<T>,
+  ): Promise<T> {
+    const schoolId = assertContractSourceManager(principal);
+    const db = await databaseOperation(connect);
+    return authorizationTransaction(db, async (tx) => {
+      let actor = await loadActor(principal.id, tx);
+      const currentSchool = assertContractSourceManager(actor);
+      if (currentSchool !== schoolId)
+        throw new HttpError(
+          403,
+          "Phạm vi tài khoản đã thay đổi. Vui lòng tải lại trang.",
+        );
+      const preContract = await repository.findContractForSourceMutation(
+        tx,
+        contractId,
+        schoolId,
+      );
+      if (!preContract)
+        throw new HttpError(404, "Không tìm thấy hồ sơ hợp đồng của trường.");
+      await lockParents(tx, {
+        schoolId,
+        supplierId: preContract.supplierId,
+        userIds: [actor.id],
+        roleIds: [actor.roleId],
+      });
+      await lockPair(tx, schoolId, preContract.supplierId);
+      actor = await loadActor(principal.id, tx);
+      const lockedSchool = assertContractSourceManager(actor);
+      if (lockedSchool !== schoolId)
+        throw new HttpError(
+          403,
+          "Phạm vi tài khoản đã thay đổi. Vui lòng tải lại trang.",
+        );
+      const contract = await repository.findContractForSourceMutation(
+        tx,
+        contractId,
+        schoolId,
+      );
+      if (!contract)
+        throw new HttpError(404, "Không tìm thấy hồ sơ hợp đồng của trường.");
+      if (contract.status !== "DRAFT" && contract.status !== "ACTIVE")
+        throw new HttpError(
+          409,
+          "Chỉ được cập nhật nguồn cung trên hợp đồng nháp hoặc đang hiệu lực.",
+        );
+      return operation(tx, actor, contract);
+    });
+  }
+
+  async function addContractItemSource(
+    principal: AuthPrincipal,
+    params: ContractItemSourceParamsRequestDTO,
+    body: AddContractItemSourceBodyRequestDTO,
+  ): Promise<ContractApprovedSourceResponseDTO> {
+    return writeSource(principal, params.id, async (tx, actor, contract) => {
+      const item = await repository.findContractItem(
+        tx,
+        contract.id,
+        params.ingredientId,
+      );
+      if (!item)
+        throw new HttpError(
+          404,
+          "Không tìm thấy nguyên liệu này trong hợp đồng.",
+        );
+      const facility = await repository.findSourceFacilityById(
+        tx,
+        body.sourceFacilityId,
+      );
+      if (!facility || facility.supplierId !== contract.supplierId)
+        throw new HttpError(
+          404,
+          "Không tìm thấy cơ sở nguồn cung thuộc nhà cung cấp của hợp đồng.",
+        );
+      if (facility.status !== "ACTIVE" || !facility.isVisible)
+        throw new HttpError(
+          409,
+          "Cơ sở nguồn cung đang ngừng hoạt động hoặc bị ẩn.",
+        );
+      await assertNotSuspended(
+        tx,
+        [facility.id],
+        "thêm nguồn cung vào hợp đồng",
+      );
+      const existing = await repository.findItemSource(
+        tx,
+        contract.id,
+        params.ingredientId,
+        facility.id,
+      );
+      if (existing)
+        throw new HttpError(
+          409,
+          "Nguồn cung này đã có trong danh sách đã duyệt của nguyên liệu.",
+        );
+      try {
+        const created = await repository.createItemSource(tx, {
+          contractId: contract.id,
+          ingredientId: params.ingredientId,
+          sourceFacilityId: facility.id,
+          approvedByUserId: actor.id,
+          approvedAt: now(),
+          origin: "SCHOOL_ADDED",
+        });
+        return {
+          id: created.id,
+          sourceFacilityId: created.sourceFacilityId,
+          name: created.sourceFacility.name,
+          facilityCode: created.sourceFacility.facilityCode,
+          address: created.sourceFacility.address,
+          suspended: false,
+          origin: created.origin,
+          approvedAt: created.approvedAt.toISOString(),
+        };
+      } catch (error) {
+        if (
+          error &&
+          typeof error === "object" &&
+          "code" in error &&
+          error.code === "P2002"
+        )
+          throw new HttpError(
+            409,
+            "Nguồn cung này đã có trong danh sách đã duyệt của nguyên liệu.",
+          );
+        throw error;
+      }
+    });
+  }
+
+  async function removeContractItemSource(
+    principal: AuthPrincipal,
+    params: RemoveContractItemSourceParamsRequestDTO,
+  ): Promise<RemoveContractItemSourceResponseDTO> {
+    return writeSource(principal, params.id, async (tx, _actor, contract) => {
+      const removedCount = await repository.deleteItemSource(
+        tx,
+        contract.id,
+        params.ingredientId,
+        params.sourceFacilityId,
+      );
+      if (removedCount === 0)
+        throw new HttpError(
+          404,
+          "Không tìm thấy nguồn cung đã duyệt cho nguyên liệu này trong hợp đồng.",
+        );
+      return {
+        removed: true,
+        contractId: contract.id,
+        ingredientId: params.ingredientId,
+        sourceFacilityId: params.sourceFacilityId,
+      };
+    });
+  }
+
+  return { addContractItemSource, removeContractItemSource };
+}
+
+export const { addContractItemSource, removeContractItemSource } =
+  createContractSourceService();

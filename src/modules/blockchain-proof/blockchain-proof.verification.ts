@@ -362,6 +362,8 @@ export interface ChainSummary {
     broken: number;
     notLinked: number;
     unverifiable: number;
+    /** Links whose source step the school chose not to record (BC-08). */
+    policyOff: number;
   };
   coverage: {
     /** Proof rows the chain holds. */
@@ -410,7 +412,13 @@ export function summariseChain(
     pending: 0,
     missingProof: 0,
   };
-  const linkIntegrity = { ok: 0, broken: 0, notLinked: 0, unverifiable: 0 };
+  const linkIntegrity = {
+    ok: 0,
+    broken: 0,
+    notLinked: 0,
+    unverifiable: 0,
+    policyOff: 0,
+  };
   const coverage: ChainSummary["coverage"] = {
     proofs: nodes.length,
     anchored: 0,
@@ -441,6 +449,9 @@ export function summariseChain(
         link.result ?? (link.status === "MATCH" ? "MATCH" : link.status);
       if (isLinkViolation(verdict)) linkIntegrity.broken += 1;
       else if (verdict === "NOT_LINKED") linkIntegrity.notLinked += 1;
+      // Already reported as a POLICY_OFF gap, which keeps the chain from VERIFIED; it
+      // is not one more thing left unproven.
+      else if (verdict === "SOURCE_POLICY_OFF") linkIntegrity.policyOff += 1;
       else if (verdict === "MATCH") linkIntegrity.ok += 1;
       else linkIntegrity.unverifiable += 1;
     }
@@ -541,6 +552,8 @@ export type LinkResult =
   | "SOURCE_MISSING"
   | "SOURCE_PENDING"
   | "NOT_LINKED"
+  /** The source step was not recorded because the school had blockchain off (BC-08). */
+  | "SOURCE_POLICY_OFF"
   | "UNVERIFIABLE";
 
 export interface LinkInput {
@@ -572,8 +585,39 @@ export const LINK_REASONS: Record<LinkResult, string> = {
   SOURCE_MISSING: "Không tìm thấy bằng chứng nguồn cho tham chiếu này",
   SOURCE_PENDING: "Bằng chứng nguồn chưa được ghi lên blockchain",
   NOT_LINKED: "Bản ghi được tạo trước khi có liên kết bằng chứng",
+  SOURCE_POLICY_OFF:
+    "Công đoạn nguồn không ghi blockchain theo chính sách của trường",
   UNVERIFIABLE: "Chưa kiểm chứng được liên kết với blockchain",
 };
+
+/**
+ * A reference that pinned nothing because its source step was never recorded, by the
+ * school's choice, reads as that choice instead of "created before links existed"
+ * (BC-08). Only an unpinned reference with no source row qualifies: a pinned hash whose
+ * source is gone stays `SOURCE_MISSING`, which is worth looking into.
+ */
+export function markPolicyOffLinks<
+  T extends {
+    result: LinkResult;
+    reason: string;
+    sourceProofId: string | null;
+    sourceRecordId: string | null;
+  },
+>(links: T[], policyOffRecordIds: ReadonlySet<string>): T[] {
+  if (policyOffRecordIds.size === 0) return links;
+  return links.map((link) =>
+    link.result === "NOT_LINKED" &&
+    link.sourceProofId === null &&
+    link.sourceRecordId !== null &&
+    policyOffRecordIds.has(link.sourceRecordId)
+      ? {
+          ...link,
+          result: "SOURCE_POLICY_OFF",
+          reason: LINK_REASONS.SOURCE_POLICY_OFF,
+        }
+      : link,
+  );
+}
 
 /** Links that say the data was tampered with, as opposed to merely unproven. */
 export const isLinkViolation = (result: LinkResult) =>

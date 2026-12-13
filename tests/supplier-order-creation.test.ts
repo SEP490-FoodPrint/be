@@ -3267,6 +3267,7 @@ void test("US4 source-facility options and labels endpoints enforce scope, snaps
       unit: "kg",
       qrUrl: "https://stored.trace.test/api/public/delivery-items/tok1",
       Ingredient: { name: "Gạo ST25 Đã Đổi Tên" },
+      ingredientLots: [],
     },
     {
       sampleTopUpQuantity: new Prisma.Decimal(0),
@@ -3280,6 +3281,7 @@ void test("US4 source-facility options and labels endpoints enforce scope, snaps
       unit: "kg",
       qrUrl: "https://stored.trace.test/api/public/delivery-items/tok2",
       Ingredient: { name: "Rau cải ngọt" },
+      ingredientLots: [],
     },
   ];
   const legacyId = uid(888);
@@ -4628,6 +4630,7 @@ void test("US3 canonical v2 equivalence, field-level conflict matrix, legacy bas
           actualQuantity: item.actualQuantity,
           unit: item.unit,
           Ingredient: item.Ingredient,
+          ingredientLots: [],
         })),
       );
     },
@@ -6079,6 +6082,7 @@ void test("US4 labels support PREPARING 6A+4B multi-source items with distinct U
           unit: "kg",
           qrUrl: urlA,
           Ingredient: { name: "Thịt gà sạch" },
+          ingredientLots: [],
         },
         {
           sampleTopUpQuantity: new Prisma.Decimal(0),
@@ -6092,6 +6096,7 @@ void test("US4 labels support PREPARING 6A+4B multi-source items with distinct U
           unit: "kg",
           qrUrl: urlB,
           Ingredient: { name: "Thịt gà sạch" },
+          ingredientLots: [],
         },
       ]);
     },

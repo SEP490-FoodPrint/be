@@ -267,6 +267,7 @@ function pipelineFixture(stage: PipelineStage, existingSampleCount?: string) {
     measurementUnitAlias: measurementUnitMock,
     schoolAcademicYear: {
       findFirst: () => Promise.resolve(calendar),
+      findMany: () => Promise.resolve([calendar]),
       update: ({ data }: Prisma.SchoolAcademicYearUpdateArgs) =>
         save({ ...calendar, ...data }),
     },

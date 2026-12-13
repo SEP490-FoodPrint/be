@@ -243,6 +243,7 @@ function projectDistribution(
       mealType: mealCodeOf(demand),
       requiredPortions: demand.totalPortions,
       allocatedPortions,
+      mealAllocationId: allocation?.id ?? null,
       allocationStatus: allocation?.status ?? null,
       demandFinalized: demand.status === "FINALIZED",
       batches,

@@ -2727,6 +2727,98 @@ void test("BC-08: sealed steps without a proof say why, from the school's policy
   assert.deepEqual(days.sort(), ["2026-12-12", "2026-12-15"]);
 });
 
+void test("BC-08: a batch using a lot from a week the school had off links to it as 'not recorded by policy'", async () => {
+  const lot = "0b0b0b0b-0000-4000-8000-000000000001";
+  const subjects = {
+    schoolId: C,
+    date: "2026-12-15",
+    cookingBatchIds: [B],
+    sampleIds: [],
+    deliveryIds: [A],
+    lotDeliveries: new Map([[lot, A]]),
+    batchLots: new Map([[B, new Set([lot])]]),
+    meal: {
+      gradeId: A,
+      gradeName: "Khối 3",
+      mealType: "LUNCH",
+      mealName: null,
+      portions: 30,
+      status: "DISTRIBUTED",
+      distributedAt: null,
+      classes: [],
+    },
+    steps: {
+      deliveries: [
+        {
+          id: A,
+          deliveryNo: "PG-1",
+          supplierName: "NCC",
+          status: "RECEIVED",
+          vehiclePlate: null,
+          // Thứ Sáu 12/12: tuần trường tắt.
+          expectedArrivalAt: "2026-12-11T23:00:00.000Z",
+          receivedAt: "2026-12-12T01:00:00.000Z",
+        },
+      ],
+      cookingBatches: [],
+      retainedSamples: [],
+      distribution: { recordId: `${C}:2026-12-15`, date: "2026-12-15" },
+    },
+  };
+  const batchRow = {
+    id: B,
+    kind: "cooking-batches",
+    recordId: B,
+    eventType: "COOKING_COMPLETED",
+    version: 1,
+    previousVersionId: null,
+    dataHash: `0x${"1".repeat(64)}`,
+    snapshot: {
+      cookingBatchId: B,
+      // Phiếu giao không có bằng chứng nên lúc niêm phong mẻ không có gì để ghim.
+      lots: [{ ingredientLotId: lot, deliveryInspectionHash: null }],
+    },
+    hashAlgorithm: "KECCAK-256",
+    changeReason: null,
+    transactionStatus: "PREPARED",
+    transactionHash: null,
+    blockNumber: null,
+    networkName: "localhost",
+    contractAddress: null,
+    recordedAt: null,
+    lastError: null,
+    verificationStatus: "NOT_VERIFIED",
+    verificationResult: null,
+    verifiedAt: null,
+    createdAt: new Date("2026-12-15T05:00:00.000Z"),
+  };
+  const service = createBlockchainProofService({
+    policy: {
+      decide: () => Promise.resolve({ record: true, policyId: null }),
+      // Tuần 08/12 tắt, từ 14/12 bật lại.
+      stateAt: (_db, _school, day) =>
+        Promise.resolve(day >= new Date("2026-12-14") ? "ON" : "OFF"),
+    },
+    connect: () => Promise.resolve({} as never),
+    repository: {
+      chainSubjects: () => Promise.resolve(subjects),
+      listChain: () => Promise.resolve([batchRow]),
+    } as never,
+  });
+  const chain = await service.chain(
+    { mealAllocationId: A },
+    { verify: false },
+    verifier,
+  );
+  const link = chain.nodes[0].links.find((item) =>
+    item.field.endsWith("deliveryInspectionHash"),
+  );
+  assert.equal(link?.result, "SOURCE_POLICY_OFF");
+  assert.match(link?.reason ?? "", /theo chính sách của trường/);
+  assert.equal(chain.verification.linkIntegrity.policyOff, 1);
+  assert.equal(chain.verification.linkIntegrity.notLinked, 0);
+});
+
 void test("grade meals keep a school to its own grades", async () => {
   const queries: unknown[] = [];
   const service = createBlockchainProofService({

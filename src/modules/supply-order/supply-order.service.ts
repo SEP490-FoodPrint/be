@@ -77,21 +77,29 @@ function mapSupplierOrderProgress(
 ): SupplyOrderProgressResponseDTO | null {
   const canManage = hasSupplierOrderManagePermission(principal);
   const canRead = hasSupplierOrderReadPermission(principal);
-  if (order._count.deliveries === 0) {
-    if (order.status !== "ACCEPTED" && order.status !== "IN_PROGRESS") {
-      return null;
+  const deliveries = order.deliveries ?? [];
+  if (deliveries.length === 0) {
+    if (
+      order._count.deliveries === 0 &&
+      (order.status === "ACCEPTED" || order.status === "IN_PROGRESS")
+    ) {
+      return {
+        stage: "CONFIRMED",
+        statusLabel: "Đã xác nhận",
+        deliveryId: null,
+        nextAction: canManage ? "ADD_INGREDIENTS" : "NONE",
+      };
     }
-    return {
-      stage: "CONFIRMED",
-      statusLabel: "Đã xác nhận",
-      deliveryId: null,
-      nextAction: canManage ? "ADD_INGREDIENTS" : "NONE",
-    };
-  }
-  if (order._count.deliveries !== 1 || order.deliveries.length !== 1) {
     return null;
   }
-  const delivery = order.deliveries[0];
+  const hasRejected = deliveries.some((row) => row.status === "REJECTED");
+  if (
+    !hasRejected &&
+    (order._count.deliveries !== 1 || deliveries.length !== 1)
+  ) {
+    return null;
+  }
+  const delivery = deliveries[0];
   return {
     stage: delivery.status,
     statusLabel: getDeliveryStatusLabel(delivery.status),
@@ -126,6 +134,18 @@ function mapSupplierList(
   order: SupplierOrderListRow,
   principal: AuthPrincipal,
 ): SupplierOrderListItemResponseDTO {
+  const deliveries = order.deliveries ?? [];
+  const latestDelivery = deliveries[0];
+  const rejectedCount = deliveries.filter(
+    (row) => row.status === "REJECTED",
+  ).length;
+  const pendingRedeliveryId =
+    order.status === "IN_PROGRESS" &&
+    latestDelivery?.status === "REJECTED" &&
+    rejectedCount <= 2 &&
+    hasSupplierOrderManagePermission(principal)
+      ? latestDelivery.id
+      : null;
   return {
     id: order.id,
     requestNo: order.requestNo,
@@ -135,6 +155,7 @@ function mapSupplierList(
     status: order.status,
     ...mapOrderTypeBatch(order),
     orderProgress: mapSupplierOrderProgress(order, principal),
+    ...(pendingRedeliveryId ? { pendingRedeliveryId } : {}),
     requestedDeliveryDate:
       order.requestedDeliveryDate?.toISOString().slice(0, 10) ?? null,
     sentAt: order.sentAt?.toISOString() ?? null,

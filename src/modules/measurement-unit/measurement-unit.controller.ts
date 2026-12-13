@@ -38,5 +38,10 @@ export function createMeasurementUnitController(
         "Đã cập nhật đơn vị tính",
       );
     }),
+    remove: asyncHandler(async (req, res) => {
+      const params = validateUnitParams(req.params);
+      await service.remove(params, requirePrincipal(req));
+      sendSuccess(res, null, "Đã xóa đơn vị tính");
+    }),
   };
 }

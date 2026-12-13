@@ -86,8 +86,33 @@ function mapDetail(
   const mealNames = new Map(schoolMeals.map(({ code, name }) => [code, name]));
   const days = menu.menuDays.map((day) => {
     const dishesByMeal = new Map<string, MenuApprovalDishResponseDTO[]>();
+    const supplierOf = (placement: (typeof day.menuDayDishes)[number]) =>
+      [
+        ...new Set(
+          placement.ingredients.map((link) => link.ingredient.Supplier.name),
+        ),
+      ].join(", ") || null;
+    // Món thay thế (nhóm suất riêng dị ứng) hiện bên dưới món bị thay, không thành dòng riêng.
+    const pairs = new Map<string, ReturnType<typeof pairSubstituteDishes>>();
+    for (const mealType of new Set(day.menuDayDishes.map(mealCodeOf)))
+      pairs.set(
+        mealType,
+        pairSubstituteDishes(
+          day.menuDayDishes
+            .filter((row) => mealCodeOf(row) === mealType)
+            .map((row) => row.dishId),
+          (day.portionGroups ?? [])
+            .filter((group) => group.schoolMeal.code === mealType)
+            .map((group) => ({
+              isDefault: group.isDefault,
+              dishIds: group.dishes.map(({ dishId }) => dishId),
+            })),
+        ),
+      );
     for (const placement of day.menuDayDishes) {
       const mealType = mealCodeOf(placement);
+      const paired = pairs.get(mealType)!;
+      if (paired.nested.has(placement.dishId)) continue;
       const dishes = dishesByMeal.get(mealType) ?? [];
       const mealGroups = (day.portionGroups ?? []).filter(
         (group) => group.schoolMeal.code === mealType,
@@ -101,18 +126,22 @@ function mapDetail(
         : mealGroups
             .filter((group) => !group.isDefault && inGroup(group))
             .map((group) => group.name);
+      const substituteDishes = (
+        paired.substitutesOf.get(placement.dishId) ?? []
+      )
+        .map((dishId) => day.menuDayDishes.find((row) => row.dishId === dishId))
+        .filter((row): row is NonNullable<typeof row> => Boolean(row))
+        .map((row) => ({
+          name: row.Dish.name,
+          description: row.Dish.description,
+          supplier: supplierOf(row),
+        }));
       dishes.push({
         ...(specialPortionGroups.length ? { specialPortionGroups } : {}),
+        ...(substituteDishes.length ? { substituteDishes } : {}),
         name: placement.Dish.name,
         description: placement.Dish.description,
-        supplier:
-          [
-            ...new Set(
-              placement.ingredients.map(
-                (link) => link.ingredient.Supplier.name,
-              ),
-            ),
-          ].join(", ") || null,
+        supplier: supplierOf(placement),
       });
       dishesByMeal.set(mealType, dishes);
     }
@@ -250,6 +279,37 @@ function assertReady(menu: ApprovalDecisionRow): void {
 }
 
 export type MenuDecisionNotifier = typeof notifyMenuDecision;
+
+/**
+ * Ghép món thay thế với món bị thay trong một bữa: mỗi nhóm suất riêng có món mà nhóm thường không có (món thay thế)
+ * và thiếu món của nhóm thường (món bị thay). Ghép theo thứ tự món trong bữa; món thay thừa gắn vào món bị thay cuối.
+ * Nhóm chỉ thêm món (không bỏ món nào) thì không ghép, món đó vẫn hiện thành dòng riêng.
+ */
+export function pairSubstituteDishes(
+  order: readonly string[],
+  groups: readonly { isDefault: boolean; dishIds: readonly string[] }[],
+) {
+  const substitutesOf = new Map<string, string[]>();
+  const nested = new Set<string>();
+  const defaults = groups.find((group) => group.isDefault);
+  if (!defaults) return { substitutesOf, nested };
+  const defaultIds = new Set(defaults.dishIds);
+  for (const group of groups) {
+    if (group.isDefault) continue;
+    const ids = new Set(group.dishIds);
+    const removed = order.filter((id) => defaultIds.has(id) && !ids.has(id));
+    const added = order.filter((id) => ids.has(id) && !defaultIds.has(id));
+    if (!removed.length || !added.length) continue;
+    added.forEach((id, index) => {
+      const target = removed[Math.min(index, removed.length - 1)];
+      const list = substitutesOf.get(target) ?? [];
+      if (!list.includes(id)) list.push(id);
+      substitutesOf.set(target, list);
+      nested.add(id);
+    });
+  }
+  return { substitutesOf, nested };
+}
 
 export function createMenuApprovalService(
   repository: MenuApprovalRepository = menuApprovalRepository,

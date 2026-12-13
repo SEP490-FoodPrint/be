@@ -25,7 +25,7 @@ export interface ReplacementPlan {
   lastDay: Date;
 }
 
-const convertible = (from: string, to: string) => {
+export const convertible = (from: string, to: string) => {
   try {
     convertQuantity(new Prisma.Decimal(1), from, to);
     return true;

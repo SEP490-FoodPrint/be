@@ -1,12 +1,24 @@
-import { mealCodeOf, mealNameKey } from "../../utils/school-meal-code";
+import { createHash } from "node:crypto";
+import {
+  formatMealTime,
+  mealCodeOf,
+  mealNameKey,
+} from "../../utils/school-meal-code";
 import type { Prisma, PrismaClient } from "../../generated/prisma/client";
 import type { AuthPrincipal } from "../../types/auth";
 import { ROLES } from "../../constants/roles";
 import {
   assertPermission,
+  authorizationTransaction,
   databaseOperation,
+  loadPrincipal,
   withSchoolTransaction,
 } from "../../utils/authorization";
+import {
+  appAction,
+  readEmailLogoUrl,
+  renderLetterEmail,
+} from "../../utils/branded-email";
 import {
   canonicalizeJson,
   computeCanonicalHash,
@@ -25,40 +37,58 @@ import { RequestValidationError } from "../../utils/request-validation";
 import { listScopes } from "../../utils/resource-access";
 import {
   createFoodSafetyIncidentRepository,
+  type CulpritWriteInput,
   type FoodSafetyIncidentDetailRow,
   type FoodSafetyIncidentListRow,
   type FoodSafetyIncidentRepository,
   type FoodSafetyIncidentTarget,
   type IncidentActor,
   type IncidentAttachmentRow,
+  type IncidentCulpritRow,
   type IncidentRecipient,
+  type MealOptionCandidateRow,
+  type RelatedSchoolDeliveryItemRow,
+  type SchoolAlertStatRow,
   type SnapshotEvidenceRow,
   type TraceSnapshotRow,
   type TraceSourceRow,
 } from "./food-safety-incident.repository";
 import type {
-  AddFoodSafetyIncidentAllocationsRequestDTO,
   CancelFoodSafetyIncidentRequestDTO,
   DirectFoodSafetyIncidentRequestDTO,
   FoodSafetyIncidentListRequestDTO,
+  FoodSafetyIncidentMealOptionsRequestDTO,
   ForwardFoodSafetyIncidentRequestDTO,
   ReportFoodSafetyIncidentRequestDTO,
+  SendFoodSafetyIncidentSchoolAlertsRequestDTO,
+  UpdateFoodSafetyIncidentCulpritsRequestDTO,
 } from "./food-safety-incident.request.dto";
 import type {
+  CreatedIncidentSchoolAlertDTO,
   FoodSafetyIncidentActionDTO,
-  FoodSafetyIncidentAllocationsResponseDTO,
   FoodSafetyIncidentAttachmentDTO,
+  FoodSafetyIncidentClassDTO,
+  FoodSafetyIncidentCulpritDTO,
+  FoodSafetyIncidentCulpritsResponseDTO,
   FoodSafetyIncidentDetailResponseDTO,
   FoodSafetyIncidentFullDetailDTO,
   FoodSafetyIncidentListItemDTO,
   FoodSafetyIncidentListResponseDTO,
+  FoodSafetyIncidentMealOptionDTO,
+  FoodSafetyIncidentMealOptionsResponseDTO,
+  FoodSafetyIncidentRelatedSchoolsResponseDTO,
   FoodSafetyIncidentReporterDetailDTO,
+  FoodSafetyIncidentSchoolAlertsResponseDTO,
   FoodSafetyIncidentTraceSnapshotDTO,
   FoodSafetyIncidentTraceSnapshotSummaryDTO,
+  FoodSafetyIncidentTraceTreeResponseDTO,
+  RelatedSchoolItemDTO,
+  RelatedSchoolMatchLevelDTO,
   TraceCompletenessDTO,
   TraceMissingReasonDTO,
   TracePayloadV1DTO,
   TracePayloadV2DTO,
+  TraceTreeNodeDTO,
 } from "./food-safety-incident.response.dto";
 
 type Tx = Prisma.TransactionClient;
@@ -67,10 +97,39 @@ const NOT_FOUND = "Không tìm thấy hồ sơ sự cố";
 const ONLY_BOARD = "Chỉ Ban Giám hiệu được thực hiện thao tác này";
 const ONLY_REPORTER =
   "Chỉ phụ huynh (Ban đại diện) hoặc GVCN được báo cáo sự cố";
+const ONLY_OFFICER = "Chỉ cán bộ ATTP được thực hiện thao tác này";
 const NOT_PENDING = "Hồ sơ không còn ở bước Ban Giám hiệu xác minh";
-const FINISHED = "Hồ sơ đã đóng hoặc đã hủy";
-const SERVED = new Set(["DISTRIBUTED", "FINALIZED"]);
 const FINISHED_STATUSES = new Set(["CLOSED", "CANCELLED_BY_SCHOOL"]);
+const ALERTABLE_STATUSES = new Set([
+  "AUTHORITY_ACKNOWLEDGED",
+  "UNDER_INSPECTION",
+  "INSPECTION_COMPLETED",
+  "CLOSED",
+]);
+const MEAL_OPTION_ROLES = new Set<string>([
+  ROLES.SCHOOL_MANAGEMENT_BOARD,
+  ROLES.HOMEROOM_TEACHER,
+  ROLES.PARENTS_COMMITTEE,
+]);
+
+export const MEAL_WINDOW_HOURS = 24;
+export const MEAL_WINDOW_MS = MEAL_WINDOW_HOURS * 60 * 60 * 1000;
+const VN_OFFSET_MS = 7 * 60 * 60 * 1000;
+const MAX_FUTURE_OCCURRED_AT_MS = 5 * 60 * 1000;
+export const PORTION_COUNT_NOTE =
+  "Số suất ăn đã phân bổ theo mẻ nấu (không phải danh sách học sinh)";
+
+const MATCH_LEVEL_PRIORITY: Record<RelatedSchoolMatchLevelDTO, number> = {
+  SAME_LOT: 1,
+  SAME_SOURCE_SAME_DAY: 2,
+  SAME_SUPPLIER_SAME_DAY: 3,
+};
+
+const MATCH_LEVEL_LABELS: Record<RelatedSchoolMatchLevelDTO, string> = {
+  SAME_LOT: "Cùng lô nguyên liệu",
+  SAME_SOURCE_SAME_DAY: "Cùng nguồn cung trong ngày",
+  SAME_SUPPLIER_SAME_DAY: "Cùng nhà cung cấp trong ngày",
+};
 
 /** Q20: chỉ PH (Ban đại diện) và GVCN gửi báo cáo lên BGH. */
 export function reporterSource(
@@ -84,7 +143,7 @@ export function reporterSource(
 const isBoard = (p: AuthPrincipal) =>
   p.orgType === "SCHOOL" && p.role === ROLES.SCHOOL_MANAGEMENT_BOARD;
 
-/** Người xem rút gọn: mọi vai trò trường ngoài BGH (phạm vi đã giới hạn ở hồ sơ mình báo). */
+/** Người xem rút gọn: mọi vai trò trường ngoài BGH (phạm vi đã giới hạn ở hồ sơ mình báo hoặc lớp chủ nhiệm). */
 export function isReporterView(p: AuthPrincipal): boolean {
   return p.orgType === "SCHOOL" && !isBoard(p);
 }
@@ -102,6 +161,27 @@ export function isRecipientOfficer(
   );
 }
 
+function isAuthorityOfficer(
+  p: AuthPrincipal,
+): p is AuthPrincipal & { communeFoodSafetyUnitId: string } {
+  return (
+    p.orgType === "AUTHORITY" &&
+    p.role === ROLES.COMMUNE_FOOD_SAFETY_OFFICER &&
+    Boolean(p.communeFoodSafetyUnitId)
+  );
+}
+
+/** D10/D11: ATTP/SYSTEM luôn thấy thủ phạm; trường/GVCN/PH chỉ thấy từ INSPECTION_COMPLETED trở đi. */
+export function areCulpritsVisible(
+  principal: AuthPrincipal,
+  status: string,
+): boolean {
+  if (principal.orgType === "AUTHORITY" || principal.orgType === "SYSTEM") {
+    return true;
+  }
+  return status === "INSPECTION_COMPLETED" || status === "CLOSED";
+}
+
 export function allowedIncidentActions(
   principal: AuthPrincipal,
   status: string,
@@ -110,8 +190,6 @@ export function allowedIncidentActions(
   const has = (code: string) => principal.permissions.includes(code);
   if (isRecipientOfficer(principal, recipientUnitId)) {
     if (!has("food_safety_inspection.manage")) return [];
-    // Mỗi hồ sơ một đoàn kiểm tra (specs/simplified-inspection-result): lập khi vừa tiếp nhận,
-    // đang kiểm tra thì ghi kết quả hoặc sửa đoàn.
     if (status === "AUTHORITY_ACKNOWLEDGED") return ["PLAN_INSPECTION"];
     if (status === "UNDER_INSPECTION")
       return ["RECORD_INSPECTION_RESULT", "UPDATE_INSPECTION_TEAM"];
@@ -124,13 +202,93 @@ export function allowedIncidentActions(
     if (has("food_safety_incident.forward")) actions.push("FORWARD");
     if (has("food_safety_incident.manage")) actions.push("CANCEL");
   }
-  if (!FINISHED_STATUSES.has(status) && has("food_safety_incident.manage"))
-    actions.push("ADD_ALLOCATIONS");
   return actions;
 }
 
 const iso = (value: Date | null) => value?.toISOString() ?? null;
 const isoDate = (value: Date) => value.toISOString().slice(0, 10);
+
+/** Ngày lịch (YYYY-MM-DD) theo múi giờ Việt Nam (Asia/Ho_Chi_Minh, UTC+7). */
+export function vietnamDateKey(date: Date): string {
+  return new Date(date.getTime() + VN_OFFSET_MS).toISOString().slice(0, 10);
+}
+
+/**
+ * GĐ1 (D3): Xác định mốc thời gian thực tế của bữa ăn theo Asia/Ho_Chi_Minh (+07:00):
+ * ưu tiên `distributedAt`; nếu null thì ghép `mealDate` + `servingEnd ?? servingStart ?? "12:00"` (+07:00),
+ * fallback `createdAt`.
+ */
+export function resolveMealEventTime(input: {
+  distributedAt: Date | null;
+  mealDate: Date;
+  servingStart?: Date | null;
+  servingEnd?: Date | null;
+  createdAt?: Date | null;
+}): Date {
+  if (input.distributedAt) return input.distributedAt;
+  const hhmm =
+    formatMealTime(input.servingEnd ?? null) ??
+    formatMealTime(input.servingStart ?? null) ??
+    "12:00";
+  const parsed = new Date(`${isoDate(input.mealDate)}T${hhmm}:00+07:00`);
+  if (!Number.isNaN(parsed.getTime())) return parsed;
+  return input.createdAt ?? input.mealDate;
+}
+
+/** GĐ1 (D3): Kiểm tra bữa ăn nằm trong cửa sổ 24 giờ TRƯỚC `occurredAt`: `[occurredAt - 24h, occurredAt]`. */
+export function isMealWithin24HoursBefore(
+  mealTime: Date,
+  occurredAt: Date,
+): boolean {
+  const diff = occurredAt.getTime() - mealTime.getTime();
+  return diff >= 0 && diff <= MEAL_WINDOW_MS;
+}
+
+function mealDateQueryBounds(occurredAt: Date): {
+  fromMealDate: Date;
+  toMealDate: Date;
+} {
+  // Lấy rộng hơn 1 ngày mỗi đầu theo giờ Việt Nam để tránh sai lệch ranh giới nửa đêm UTC/VN.
+  const fromDay = vietnamDateKey(
+    new Date(occurredAt.getTime() - MEAL_WINDOW_MS - 24 * 60 * 60 * 1000),
+  );
+  const toDay = vietnamDateKey(
+    new Date(occurredAt.getTime() + 24 * 60 * 60 * 1000),
+  );
+  return {
+    fromMealDate: new Date(`${fromDay}T00:00:00.000Z`),
+    toMealDate: new Date(`${toDay}T00:00:00.000Z`),
+  };
+}
+
+const toPortionNumber = (value: unknown): number => {
+  const num = Number(value);
+  if (!Number.isFinite(num)) return 0;
+  return Math.round(num * 100) / 100;
+};
+
+/**
+ * Tính số suất phơi nhiễm cho một `MealAllocation` từ các dòng `MealAllocationBatch`:
+ * cộng dồn theo từng món rồi lấy giá trị lớn nhất giữa các món trong cùng bữa để tránh đếm trùng nhiều món.
+ */
+export function computeAllocationExposedPortions(
+  batches: readonly {
+    dishId: string;
+    allocatedPortions: string | number | { toString(): string };
+  }[],
+): number {
+  if (!batches.length) return 0;
+  const perDish = new Map<string, number>();
+  for (const batch of batches) {
+    const portion = toPortionNumber(batch.allocatedPortions.toString());
+    perDish.set(batch.dishId, (perDish.get(batch.dishId) ?? 0) + portion);
+  }
+  let maxPortions = 0;
+  for (const total of perDish.values()) {
+    if (total > maxPortions) maxPortions = total;
+  }
+  return Math.round(maxPortions * 100) / 100;
+}
 
 // ---- PR5b: snapshot truy xuất (specs/food-safety-incident-trace-snapshots) ----
 
@@ -370,6 +528,714 @@ export function hashTracePayload(payload: unknown): string {
   return computeCanonicalHash(payload).toLowerCase();
 }
 
+// ---- GĐ2: Cây truy xuất, xác thực thủ phạm & phân loại trường liên đới ----
+
+export interface TraceTreeCulpritInput {
+  nodeType: "INGREDIENT_LOT" | "SUPPLIER" | "SOURCE_FACILITY";
+  ingredientLotId: string | null;
+  supplierId: string | null;
+  sourceFacilityId: string | null;
+}
+
+export interface BuildTraceTreeOptions {
+  culprits?: readonly TraceTreeCulpritInput[];
+  culpritsVisible?: boolean;
+  suspendedSupplierIds?: ReadonlySet<string>;
+  suspendedSourceFacilityIds?: ReadonlySet<string>;
+  mealNames?: ReadonlyMap<string, string>;
+}
+
+/**
+ * GĐ2 (FR-201, FR-202, FR-206, FR-306): Hàm thuần dựng cây truy xuất 7 tầng bất biến
+ * từ payload của `FoodSafetyIncidentTraceSnapshot` mới nhất.
+ * Thứ tự tầng: CLASS → MEAL → DISH → COOKING_BATCH → INGREDIENT_LOT → SUPPLIER → SOURCE_FACILITY.
+ */
+export function buildTraceTreeFromSnapshot(
+  payload: TracePayloadV1DTO | TracePayloadV2DTO | null,
+  options: BuildTraceTreeOptions = {},
+): { nodes: TraceTreeNodeDTO[]; exposedPortionCount: number } {
+  if (!payload || !payload.allocations.length) {
+    return { nodes: [], exposedPortionCount: 0 };
+  }
+  const culpritsVisible = options.culpritsVisible ?? false;
+  const culprits = culpritsVisible ? (options.culprits ?? []) : [];
+  const flaggedLots = new Set<string>();
+  const flaggedSuppliers = new Set<string>();
+  const flaggedSources = new Set<string>();
+  for (const item of culprits) {
+    if (item.nodeType === "INGREDIENT_LOT" && item.ingredientLotId) {
+      flaggedLots.add(item.ingredientLotId);
+    } else if (item.nodeType === "SUPPLIER" && item.supplierId) {
+      flaggedSuppliers.add(item.supplierId);
+    } else if (item.nodeType === "SOURCE_FACILITY" && item.sourceFacilityId) {
+      flaggedSources.add(item.sourceFacilityId);
+    }
+  }
+  const suspendedSuppliers = options.suspendedSupplierIds ?? new Set<string>();
+  const suspendedSources =
+    options.suspendedSourceFacilityIds ?? new Set<string>();
+  const mealNames = options.mealNames ?? new Map<string, string>();
+
+  const batchesById = new Map(
+    payload.cookingBatches.map((batch) => [batch.id, batch]),
+  );
+  const lotsById = new Map(payload.ingredientLots.map((lot) => [lot.id, lot]));
+  const suppliersById = new Map(
+    payload.suppliers.map((supplier) => [supplier.id, supplier]),
+  );
+  const sourcesById = new Map(
+    payload.sourceFacilities.map((facility) => [facility.id, facility]),
+  );
+
+  // Gom lotUsages theo (cookingBatchId:dishId)
+  const usagesByBatchDish = new Map<
+    string,
+    TracePayloadV1DTO["lotUsages"][number][]
+  >();
+  for (const usage of payload.lotUsages) {
+    const key = `${usage.cookingBatchId}:${usage.dishId}`;
+    const list = usagesByBatchDish.get(key) ?? [];
+    list.push(usage);
+    usagesByBatchDish.set(key, list);
+  }
+
+  // Gom allocationBatches theo mealAllocationId
+  const allocBatchesByAlloc = new Map<
+    string,
+    TracePayloadV1DTO["allocationBatches"][number][]
+  >();
+  for (const link of payload.allocationBatches) {
+    const list = allocBatchesByAlloc.get(link.mealAllocationId) ?? [];
+    list.push(link);
+    allocBatchesByAlloc.set(link.mealAllocationId, list);
+  }
+
+  // Gom allocations theo classId
+  const classGroups = new Map<
+    string,
+    {
+      classId: string;
+      className: string;
+      allocations: TracePayloadV1DTO["allocations"][number][];
+    }
+  >();
+  for (const allocation of payload.allocations) {
+    const group = classGroups.get(allocation.classId) ?? {
+      classId: allocation.classId,
+      className: allocation.className,
+      allocations: [],
+    };
+    group.allocations.push(allocation);
+    classGroups.set(allocation.classId, group);
+  }
+
+  let totalExposedPortions = 0;
+  const classNodes: TraceTreeNodeDTO[] = [];
+
+  for (const group of [...classGroups.values()].sort(
+    byKeys(
+      (item) => item.className,
+      (item) => item.classId,
+    ),
+  )) {
+    let classPortionCount = 0;
+    const mealNodes: TraceTreeNodeDTO[] = [];
+
+    for (const allocation of [...group.allocations].sort(
+      byKeys(
+        (item) => item.mealDate,
+        (item) => item.mealType,
+        (item) => item.id,
+      ),
+    )) {
+      const allocBatches = allocBatchesByAlloc.get(allocation.id) ?? [];
+      const mealExposed = computeAllocationExposedPortions(allocBatches);
+      classPortionCount =
+        Math.round((classPortionCount + mealExposed) * 100) / 100;
+
+      // Gom theo dishId trong allocation
+      const dishGroups = new Map<
+        string,
+        {
+          dishId: string;
+          dishName: string;
+          links: TracePayloadV1DTO["allocationBatches"][number][];
+        }
+      >();
+      for (const link of allocBatches) {
+        const dishGroup = dishGroups.get(link.dishId) ?? {
+          dishId: link.dishId,
+          dishName: link.dishName,
+          links: [],
+        };
+        dishGroup.links.push(link);
+        dishGroups.set(link.dishId, dishGroup);
+      }
+
+      const dishNodes: TraceTreeNodeDTO[] = [];
+      for (const dishGroup of [...dishGroups.values()].sort(
+        byKeys(
+          (item) => item.dishName,
+          (item) => item.dishId,
+        ),
+      )) {
+        // Gom theo cookingBatchId trong (allocation, dish)
+        const batchPortions = new Map<string, number>();
+        for (const link of dishGroup.links) {
+          const current = batchPortions.get(link.cookingBatchId) ?? 0;
+          batchPortions.set(
+            link.cookingBatchId,
+            Math.round(
+              (current + toPortionNumber(link.allocatedPortions)) * 100,
+            ) / 100,
+          );
+        }
+
+        const batchNodes: TraceTreeNodeDTO[] = [];
+        for (const [cookingBatchId, portionCount] of [
+          ...batchPortions.entries(),
+        ].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))) {
+          const batchInfo = batchesById.get(cookingBatchId);
+          const usages =
+            usagesByBatchDish.get(`${cookingBatchId}:${dishGroup.dishId}`) ??
+            [];
+
+          const lotNodes: TraceTreeNodeDTO[] = [];
+          for (const usage of usages) {
+            const lot = lotsById.get(usage.ingredientLotId);
+            if (!lot) continue;
+
+            const supplier = suppliersById.get(lot.supplierId);
+            const sourceFacility = lot.sourceFacilityId
+              ? (sourcesById.get(lot.sourceFacilityId) ?? null)
+              : null;
+
+            const sourceNodes: TraceTreeNodeDTO[] = [];
+            if (sourceFacility) {
+              const directCulprit =
+                culpritsVisible && flaggedSources.has(sourceFacility.id);
+              sourceNodes.push({
+                type: "SOURCE_FACILITY",
+                id: sourceFacility.id,
+                label: sourceFacility.facilityCode
+                  ? `${sourceFacility.name} (${sourceFacility.facilityCode})`
+                  : sourceFacility.name,
+                meta: {
+                  facilityCode: sourceFacility.facilityCode,
+                  supplierId: sourceFacility.supplierId,
+                },
+                flagged: directCulprit,
+                directCulprit,
+                suspended: suspendedSources.has(sourceFacility.id),
+                children: [],
+              });
+            }
+
+            const supplierNodes: TraceTreeNodeDTO[] = [];
+            if (supplier) {
+              const directCulprit =
+                culpritsVisible && flaggedSuppliers.has(supplier.id);
+              const flagged =
+                directCulprit || sourceNodes.some((child) => child.flagged);
+              supplierNodes.push({
+                type: "SUPPLIER",
+                id: supplier.id,
+                label: supplier.name,
+                flagged,
+                directCulprit,
+                suspended: suspendedSuppliers.has(supplier.id),
+                children: sourceNodes,
+              });
+            }
+
+            const lotDirectCulprit = culpritsVisible && flaggedLots.has(lot.id);
+            const lotFlagged =
+              lotDirectCulprit || supplierNodes.some((child) => child.flagged);
+            lotNodes.push({
+              type: "INGREDIENT_LOT",
+              id: lot.id,
+              label: `${lot.ingredientName} — ${lot.lotCode}`,
+              meta: {
+                lotCode: lot.lotCode,
+                ingredientId: lot.ingredientId,
+                ingredientName: lot.ingredientName,
+                deliveryId: lot.deliveryId,
+                deliveryNo: lot.deliveryNo,
+                quantityUsed: usage.quantityUsed,
+                unit: usage.unit,
+                manufactureDate: lot.manufactureDate,
+                expiryDate: lot.expiryDate,
+              },
+              flagged: lotFlagged,
+              directCulprit: lotDirectCulprit,
+              children: supplierNodes,
+            });
+          }
+
+          batchNodes.push({
+            type: "COOKING_BATCH",
+            id: cookingBatchId,
+            label: batchInfo?.batchCode ?? cookingBatchId,
+            meta: {
+              batchCode: batchInfo?.batchCode ?? null,
+              status: batchInfo?.status ?? null,
+              completedAt: batchInfo?.completedAt ?? null,
+            },
+            portionCount,
+            flagged: lotNodes.some((child) => child.flagged),
+            directCulprit: false,
+            children: lotNodes,
+          });
+        }
+
+        dishNodes.push({
+          type: "DISH",
+          id: dishGroup.dishId,
+          label: dishGroup.dishName,
+          flagged: batchNodes.some((child) => child.flagged),
+          directCulprit: false,
+          children: batchNodes,
+        });
+      }
+
+      const mealName =
+        mealNames.get(
+          mealNameKey(payload.incident.schoolId, allocation.mealType),
+        ) ?? null;
+      mealNodes.push({
+        type: "MEAL",
+        id: allocation.id,
+        label: `${mealName ?? allocation.mealType} (${allocation.mealDate})`,
+        meta: {
+          dailyMealPortionId: allocation.dailyMealPortionId,
+          mealDate: allocation.mealDate,
+          mealType: allocation.mealType,
+          mealName,
+          status: allocation.status,
+          distributedAt: allocation.distributedAt,
+          totalPortions: allocation.totalPortions,
+        },
+        flagged: dishNodes.some((child) => child.flagged),
+        directCulprit: false,
+        children: dishNodes,
+      });
+    }
+
+    totalExposedPortions =
+      Math.round((totalExposedPortions + classPortionCount) * 100) / 100;
+    classNodes.push({
+      type: "CLASS",
+      id: group.classId,
+      label: group.className,
+      portionCount: classPortionCount,
+      flagged: mealNodes.some((child) => child.flagged),
+      directCulprit: false,
+      children: mealNodes,
+    });
+  }
+
+  return { nodes: classNodes, exposedPortionCount: totalExposedPortions };
+}
+
+/**
+ * Xác thực mọi đối tượng thủ phạm `(nodeType, targetId)` đều tồn tại trong payload snapshot mới nhất.
+ */
+export function validateCulpritsAgainstSnapshot(
+  culprits: readonly CulpritWriteInput[],
+  snapshotPayload: unknown,
+): void {
+  if (!culprits.length) return;
+  const payload =
+    snapshotPayload && typeof snapshotPayload === "object"
+      ? (snapshotPayload as Partial<TracePayloadV1DTO>)
+      : null;
+  const lotIds = new Set(
+    Array.isArray(payload?.ingredientLots)
+      ? payload.ingredientLots
+          .map((item) => item?.id)
+          .filter((id): id is string => typeof id === "string")
+      : [],
+  );
+  const supplierIds = new Set(
+    Array.isArray(payload?.suppliers)
+      ? payload.suppliers
+          .map((item) => item?.id)
+          .filter((id): id is string => typeof id === "string")
+      : [],
+  );
+  const sourceFacilityIds = new Set(
+    Array.isArray(payload?.sourceFacilities)
+      ? payload.sourceFacilities
+          .map((item) => item?.id)
+          .filter((id): id is string => typeof id === "string")
+      : [],
+  );
+
+  const issues: { field: string; message: string }[] = [];
+  for (const [index, culprit] of culprits.entries()) {
+    if (
+      culprit.nodeType === "INGREDIENT_LOT" &&
+      !lotIds.has(culprit.targetId)
+    ) {
+      issues.push({
+        field: `culprits.${index}.targetId`,
+        message: "Lô nguyên liệu không thuộc snapshot truy xuất của hồ sơ",
+      });
+    } else if (
+      culprit.nodeType === "SUPPLIER" &&
+      !supplierIds.has(culprit.targetId)
+    ) {
+      issues.push({
+        field: `culprits.${index}.targetId`,
+        message: "Nhà cung cấp không thuộc snapshot truy xuất của hồ sơ",
+      });
+    } else if (
+      culprit.nodeType === "SOURCE_FACILITY" &&
+      !sourceFacilityIds.has(culprit.targetId)
+    ) {
+      issues.push({
+        field: `culprits.${index}.targetId`,
+        message: "Cơ sở nguồn cung không thuộc snapshot truy xuất của hồ sơ",
+      });
+    }
+  }
+  if (issues.length) throw new RequestValidationError(issues);
+}
+
+export interface SnapshotIncidentLotSeed {
+  lotCode: string;
+  ingredientId: string;
+  supplierId: string;
+  sourceFacilityId: string | null;
+  deliveryDate: string | null;
+}
+
+/**
+ * GĐ2 (FR-208, D12): Hàm thuần phân loại các trường liên đới trên toàn hệ thống theo 3 mức ưu tiên giảm dần:
+ * 1. `SAME_LOT`: khớp `(supplierId, ingredientId, lotCode)` (và khớp `sourceFacilityId` nếu lô sự cố có nguồn cung).
+ * 2. `SAME_SOURCE_SAME_DAY`: cùng `sourceFacilityId` trong cùng ngày giao (Asia/Ho_Chi_Minh).
+ * 3. `SAME_SUPPLIER_SAME_DAY`: cùng `supplierId` trong cùng ngày giao (Asia/Ho_Chi_Minh).
+ * Mỗi trường xuất hiện tối đa 1 lần với mức hẹp nhất (`matchLevel`).
+ */
+export function classifyRelatedSchools(
+  incidentSchoolId: string,
+  incidentLots: readonly SnapshotIncidentLotSeed[],
+  candidates: readonly RelatedSchoolDeliveryItemRow[],
+  alertStats: readonly SchoolAlertStatRow[] = [],
+): RelatedSchoolItemDTO[] {
+  if (!incidentLots.length || !candidates.length) return [];
+
+  const sourceDayKeys = new Set<string>();
+  const supplierDayKeys = new Set<string>();
+  for (const lot of incidentLots) {
+    if (lot.deliveryDate) {
+      if (lot.sourceFacilityId) {
+        sourceDayKeys.add(`${lot.sourceFacilityId}|${lot.deliveryDate}`);
+      }
+      supplierDayKeys.add(`${lot.supplierId}|${lot.deliveryDate}`);
+    }
+  }
+
+  const statsBySchool = new Map(
+    alertStats.map((stat) => [stat.targetSchoolId, stat]),
+  );
+
+  type Bucket = {
+    schoolId: string;
+    schoolName: string;
+    wardName: string | null;
+    provinceName: string | null;
+    matchLevel: RelatedSchoolMatchLevelDTO;
+    ingredients: Set<string>;
+    lots: Set<string>;
+    suppliers: Set<string>;
+    sourceFacilities: Set<string>;
+  };
+
+  const buckets = new Map<string, Bucket>();
+
+  const ensureBucket = (
+    item: RelatedSchoolDeliveryItemRow,
+    level: RelatedSchoolMatchLevelDTO,
+  ): Bucket => {
+    const school = item.Delivery.School;
+    const existing = buckets.get(school.id);
+    if (existing) {
+      if (
+        MATCH_LEVEL_PRIORITY[level] < MATCH_LEVEL_PRIORITY[existing.matchLevel]
+      ) {
+        existing.matchLevel = level;
+      }
+      return existing;
+    }
+    const wardName = school.location?.name ?? null;
+    const provinceName =
+      school.location?.parent?.parent?.name ??
+      school.location?.parent?.name ??
+      null;
+    const bucket: Bucket = {
+      schoolId: school.id,
+      schoolName: school.name,
+      wardName,
+      provinceName,
+      matchLevel: level,
+      ingredients: new Set(),
+      lots: new Set(),
+      suppliers: new Set(),
+      sourceFacilities: new Set(),
+    };
+    buckets.set(school.id, bucket);
+    return bucket;
+  };
+
+  for (const item of candidates) {
+    const delivery = item.Delivery;
+    if (delivery.schoolId === incidentSchoolId) continue;
+    const deliveryDay = vietnamDateKey(
+      delivery.receivedAt ?? delivery.arrivedAt ?? delivery.createdAt,
+    );
+    const ingredientName = item.ingredientNameSnapshot ?? item.Ingredient.name;
+    const supplierName = delivery.Supplier.name;
+
+    // 1. Kiểm tra SAME_LOT trên từng IngredientLot của dòng giao hàng
+    let matchedAnyLot = false;
+    for (const lot of item.ingredientLots) {
+      const effectiveSourceId = lot.sourceFacilityId ?? item.sourceFacilityId;
+      const isSameLot = incidentLots.some(
+        (seed) =>
+          seed.supplierId === delivery.supplierId &&
+          seed.ingredientId === item.ingredientId &&
+          seed.lotCode === lot.lotCode &&
+          (seed.sourceFacilityId === null ||
+            seed.sourceFacilityId === effectiveSourceId),
+      );
+      if (isSameLot) {
+        matchedAnyLot = true;
+        const bucket = ensureBucket(item, "SAME_LOT");
+        bucket.ingredients.add(ingredientName);
+        bucket.lots.add(lot.lotCode);
+        bucket.suppliers.add(supplierName);
+        const sfName =
+          lot.SourceFacility?.name ??
+          item.SourceFacility?.name ??
+          item.sourceFacilityNameSnapshot;
+        if (sfName) bucket.sourceFacilities.add(sfName);
+      }
+    }
+
+    // 2. Kiểm tra SAME_SOURCE_SAME_DAY
+    const candidateSourceIds = new Map<string, string | null>();
+    if (item.sourceFacilityId) {
+      candidateSourceIds.set(
+        item.sourceFacilityId,
+        item.SourceFacility?.name ?? item.sourceFacilityNameSnapshot ?? null,
+      );
+    }
+    for (const lot of item.ingredientLots) {
+      if (lot.sourceFacilityId) {
+        candidateSourceIds.set(
+          lot.sourceFacilityId,
+          lot.SourceFacility?.name ??
+            item.SourceFacility?.name ??
+            item.sourceFacilityNameSnapshot ??
+            null,
+        );
+      }
+    }
+
+    let matchedSameSource = false;
+    for (const [sfId, sfName] of candidateSourceIds.entries()) {
+      if (sourceDayKeys.has(`${sfId}|${deliveryDay}`)) {
+        matchedSameSource = true;
+        const bucket = ensureBucket(item, "SAME_SOURCE_SAME_DAY");
+        bucket.ingredients.add(ingredientName);
+        bucket.suppliers.add(supplierName);
+        if (sfName) bucket.sourceFacilities.add(sfName);
+        for (const lot of item.ingredientLots) {
+          if ((lot.sourceFacilityId ?? item.sourceFacilityId) === sfId) {
+            bucket.lots.add(lot.lotCode);
+          }
+        }
+      }
+    }
+
+    // 3. Kiểm tra SAME_SUPPLIER_SAME_DAY
+    if (
+      !matchedAnyLot &&
+      !matchedSameSource &&
+      supplierDayKeys.has(`${delivery.supplierId}|${deliveryDay}`)
+    ) {
+      const bucket = ensureBucket(item, "SAME_SUPPLIER_SAME_DAY");
+      bucket.ingredients.add(ingredientName);
+      bucket.suppliers.add(supplierName);
+      const sfName =
+        item.SourceFacility?.name ?? item.sourceFacilityNameSnapshot;
+      if (sfName) bucket.sourceFacilities.add(sfName);
+      for (const lot of item.ingredientLots) {
+        bucket.lots.add(lot.lotCode);
+      }
+    }
+  }
+
+  return [...buckets.values()]
+    .sort((left, right) => {
+      const diff =
+        MATCH_LEVEL_PRIORITY[left.matchLevel] -
+        MATCH_LEVEL_PRIORITY[right.matchLevel];
+      if (diff !== 0) return diff;
+      if (left.schoolName !== right.schoolName) {
+        return left.schoolName < right.schoolName ? -1 : 1;
+      }
+      return left.schoolId < right.schoolId ? -1 : 1;
+    })
+    .map((bucket) => {
+      const stat = statsBySchool.get(bucket.schoolId);
+      return {
+        schoolId: bucket.schoolId,
+        schoolName: bucket.schoolName,
+        wardName: bucket.wardName,
+        provinceName: bucket.provinceName,
+        matchLevel: bucket.matchLevel,
+        matchedIngredients: [...bucket.ingredients].sort(),
+        matchedLots: [...bucket.lots].sort(),
+        matchedSuppliers: [...bucket.suppliers].sort(),
+        matchedSourceFacilities: [...bucket.sourceFacilities].sort(),
+        alertCount: stat?.alertCount ?? 0,
+        lastAlertedAt: stat?.lastAlertedAt?.toISOString() ?? null,
+      };
+    });
+}
+
+/** Tạo nội dung email cảnh báo trường liên đới (D13): TUYỆT ĐỐI không nêu tên trường nguồn, mã phiếu sự cố hay học sinh. */
+export function renderSchoolAlertEmail(input: {
+  recipientName: string;
+  alertCode: string;
+  matchLevel: RelatedSchoolMatchLevelDTO;
+  matchedIngredients: readonly string[];
+  matchedLots: readonly string[];
+  matchedSuppliers: readonly string[];
+  matchedSourceFacilities: readonly string[];
+  message: string;
+}): { subject: string; html: string; text: string } {
+  const subject = `[FoodPrint] Cảnh báo an toàn thực phẩm khẩn (${input.alertCode})`;
+  const fields: { label: string; value: string; block?: boolean }[] = [
+    { label: "Mã cảnh báo", value: input.alertCode },
+    { label: "Mức độ liên đới", value: MATCH_LEVEL_LABELS[input.matchLevel] },
+  ];
+  if (input.matchedIngredients.length) {
+    fields.push({
+      label: "Nguyên liệu liên quan",
+      value: input.matchedIngredients.join(", "),
+    });
+  }
+  if (input.matchedLots.length) {
+    fields.push({
+      label: "Mã lô liên quan",
+      value: input.matchedLots.join(", "),
+    });
+  }
+  if (input.matchedSuppliers.length) {
+    fields.push({
+      label: "Nhà cung cấp liên quan",
+      value: input.matchedSuppliers.join(", "),
+    });
+  }
+  if (input.matchedSourceFacilities.length) {
+    fields.push({
+      label: "Cơ sở nguồn cung liên quan",
+      value: input.matchedSourceFacilities.join(", "),
+    });
+  }
+  fields.push({
+    label: "Nội dung cảnh báo từ cơ quan ATTP",
+    value: input.message,
+    block: true,
+  });
+
+  const { html, text } = renderLetterEmail(
+    {
+      title: subject,
+      preheader: `Cảnh báo ATTP ${input.alertCode}: ${MATCH_LEVEL_LABELS[input.matchLevel]}`,
+      greeting: `Kính gửi ${input.recipientName},`,
+      intro: [
+        "Cơ quan quản lý An toàn thực phẩm vừa phát hành cảnh báo liên đới liên quan tới nguồn cung nguyên liệu đang có trong hệ thống của nhà trường. Đề nghị Ban Giám hiệu khẩn trương kiểm tra kho, tạm ngưng sử dụng các lô liên quan (nếu còn tồn) và phối hợp xử lý theo hướng dẫn.",
+      ],
+      fields,
+      action: appAction("Xem danh sách cảnh báo", "/incident-school-alerts"),
+      outro: [
+        "Đây là thông báo cảnh báo phòng ngừa nhằm bảo đảm an toàn bữa ăn học đường.",
+      ],
+    },
+    { logoUrl: readEmailLogoUrl() },
+  );
+
+  return { subject, html, text };
+}
+
+// ---- Mappers ----
+
+function mapCulprit(row: IncidentCulpritRow): FoodSafetyIncidentCulpritDTO {
+  return {
+    id: row.id,
+    nodeType: row.nodeType,
+    ingredientLotId: row.ingredientLotId,
+    supplierId: row.supplierId,
+    sourceFacilityId: row.sourceFacilityId,
+    note: row.note,
+    markedAt: row.markedAt.toISOString(),
+  };
+}
+
+function resolveClasses(row: {
+  classes?: readonly { Class: { id: string; name: string } }[];
+  ReportedClass?: { id: string; name: string } | null;
+}): FoodSafetyIncidentClassDTO[] {
+  if (row.classes && row.classes.length > 0) {
+    return row.classes.map((item) => ({
+      id: item.Class.id,
+      name: item.Class.name,
+    }));
+  }
+  if (row.ReportedClass) {
+    return [{ id: row.ReportedClass.id, name: row.ReportedClass.name }];
+  }
+  return [];
+}
+
+function resolveExposedPortionCount(
+  allocations?: readonly {
+    MealAllocation: {
+      mealAllocationBatches?: readonly {
+        dishId: string;
+        allocatedPortions: string | number | { toString(): string };
+      }[];
+    };
+  }[],
+): number {
+  if (!allocations || !allocations.length) return 0;
+  let total = 0;
+  for (const link of allocations) {
+    total += computeAllocationExposedPortions(
+      link.MealAllocation.mealAllocationBatches ?? [],
+    );
+  }
+  return Math.round(total * 100) / 100;
+}
+
+function resolveActorOrgType(
+  actorUser: {
+    schoolId?: string | null;
+    supplierId?: string | null;
+    communeFoodSafetyUnitId?: string | null;
+  } | null,
+): string | null {
+  if (!actorUser) return null;
+  if (actorUser.schoolId) return "SCHOOL";
+  if (actorUser.supplierId) return "SUPPLIER";
+  if (actorUser.communeFoodSafetyUnitId) return "AUTHORITY";
+  return "SYSTEM";
+}
+
 function mapSnapshotSummary(
   row: Omit<TraceSnapshotRow, "incidentId" | "payload">,
 ): FoodSafetyIncidentTraceSnapshotSummaryDTO {
@@ -410,7 +1276,9 @@ function mapSnapshot(
 
 function mapListItem(
   row: FoodSafetyIncidentListRow,
+  principal: AuthPrincipal,
 ): FoodSafetyIncidentListItemDTO {
+  const visible = areCulpritsVisible(principal, row.status);
   return {
     id: row.id,
     code: row.code,
@@ -421,6 +1289,11 @@ function mapListItem(
     status: row.status,
     source: row.source,
     reportedSymptomaticCount: row.reportedSymptomaticCount,
+    exposedPortionCount: resolveExposedPortionCount(
+      row.foodSafetyIncidentAllocations,
+    ),
+    classes: resolveClasses(row),
+    culprits: visible ? (row.culprits ?? []).map(mapCulprit) : [],
     recipientCommuneFoodSafetyUnitId: row.recipientCommuneFoodSafetyUnitId,
     occurredAt: iso(row.occurredAt),
     resolvedAt: iso(row.resolvedAt),
@@ -484,8 +1357,10 @@ function mapInspectionCore(
 
 function mapReporterDetail(
   row: FoodSafetyIncidentDetailRow,
+  principal: AuthPrincipal,
   storage: Pick<EvidenceStorage, "url">,
 ): FoodSafetyIncidentReporterDetailDTO {
+  const visible = areCulpritsVisible(principal, row.status);
   return {
     view: "REPORTER",
     id: row.id,
@@ -495,14 +1370,21 @@ function mapReporterDetail(
     status: row.status,
     source: row.source,
     reportedSymptomaticCount: row.reportedSymptomaticCount,
+    exposedPortionCount: resolveExposedPortionCount(
+      row.foodSafetyIncidentAllocations,
+    ),
     symptomDescription: row.symptomDescription,
     occurredAt: iso(row.occurredAt),
     reportedClass: row.ReportedClass,
+    classes: resolveClasses(row),
+    culprits: visible ? (row.culprits ?? []).map(mapCulprit) : [],
     cancellationReason: row.cancellationReason,
     cancellationNote: row.cancellationNote,
     histories: row.statusHistories.map((history) => ({
       fromStatus: history.fromStatus,
       toStatus: history.toStatus,
+      actorName: history.actorUser?.fullName ?? null,
+      actorOrgType: resolveActorOrgType(history.actorUser),
       createdAt: history.createdAt.toISOString(),
     })),
     inspections: row.inspections.map((inspection) => ({
@@ -526,7 +1408,7 @@ function mapFullDetail(
   principal: AuthPrincipal,
   storage: Pick<EvidenceStorage, "url">,
 ): FoodSafetyIncidentFullDetailDTO {
-  const base = mapReporterDetail(row, storage);
+  const base = mapReporterDetail(row, principal, storage);
   return {
     ...base,
     view: "FULL",
@@ -569,11 +1451,17 @@ function mapFullDetail(
     histories: row.statusHistories.map((history) => ({
       fromStatus: history.fromStatus,
       toStatus: history.toStatus,
+      actorName: history.actorUser?.fullName ?? null,
+      actorOrgType: resolveActorOrgType(history.actorUser),
       createdAt: history.createdAt.toISOString(),
       note: history.note,
       actor:
         history.actorUser && history.actorRoleCode
-          ? { ...history.actorUser, roleCode: history.actorRoleCode }
+          ? {
+              id: history.actorUser.id,
+              fullName: history.actorUser.fullName,
+              roleCode: history.actorRoleCode,
+            }
           : null,
     })),
     inspections: row.inspections.map((inspection) => ({
@@ -597,14 +1485,43 @@ function mapDetail(
   storage: Pick<EvidenceStorage, "url">,
 ): FoodSafetyIncidentDetailResponseDTO {
   return isReporterView(principal)
-    ? mapReporterDetail(row, storage)
+    ? mapReporterDetail(row, principal, storage)
     : mapFullDetail(row, principal, storage);
+}
+
+function mapMealOption(
+  row: MealOptionCandidateRow,
+): FoodSafetyIncidentMealOptionDTO {
+  return {
+    mealAllocationId: row.id,
+    dailyMealPortionId: row.dailyMealPortionId,
+    classId: row.DailyMealPortion.Class.id,
+    className: row.DailyMealPortion.Class.name,
+    mealDate: isoDate(row.DailyMealPortion.mealDate),
+    mealType: row.DailyMealPortion.schoolMeal.code,
+    mealName: row.DailyMealPortion.schoolMeal.name ?? null,
+    allocationStatus: row.status as "DISTRIBUTED" | "FINALIZED",
+    distributedAt: iso(row.distributedAt),
+    totalPortions: row.DailyMealPortion.totalPortions,
+    dishes: row.mealAllocationBatches.map((batch) => ({
+      dishId: batch.dishId,
+      dishName: batch.CookingBatchDish.Dish.name,
+      cookingBatchId: batch.cookingBatchId,
+      allocatedPortions: toPortionNumber(batch.allocatedPortions.toString()),
+    })),
+  };
 }
 
 const actorOf = (actor: AuthPrincipal): IncidentActor => ({
   id: actor.id,
   roleCode: actor.role,
 });
+
+const hashEmail = (email: string) =>
+  createHash("sha256")
+    .update(email.trim().toLowerCase())
+    .digest("hex")
+    .slice(0, 16);
 
 export function createFoodSafetyIncidentService(
   repository: FoodSafetyIncidentRepository = createFoodSafetyIncidentRepository(),
@@ -613,6 +1530,7 @@ export function createFoodSafetyIncidentService(
   storage: EvidenceStorage = cloudinaryEvidenceStorage,
 ) {
   const database = () => databaseOperation(() => connect());
+
   /** PR-G: upload trước transaction (transaction có thể thử lại), lỗi sau upload ⇒ xóa file. */
   const withEvidence = <T>(
     files: Parameters<typeof withStoredEvidence>[1],
@@ -637,12 +1555,12 @@ export function createFoodSafetyIncidentService(
     return row;
   }
 
-  function assertOccurredAt(occurredAt: Date | undefined, at: Date) {
-    if (occurredAt && occurredAt.getTime() > at.getTime())
+  function assertOccurredAt(occurredAt: Date, at: Date) {
+    if (occurredAt.getTime() > at.getTime() + MAX_FUTURE_OCCURRED_AT_MS)
       throw new RequestValidationError([
         {
           field: "occurredAt",
-          message: "Thời điểm xảy ra không được ở tương lai",
+          message: "Thời điểm xảy ra không được ở tương lai quá 5 phút",
         },
       ]);
   }
@@ -666,29 +1584,76 @@ export function createFoodSafetyIncidentService(
     return { unitId: unit.id, unitName: unit.name, officerId: officer.id };
   }
 
-  /** Kiểm tra lớp gắn với hồ sơ: GVCN bắt buộc lớp mình chủ nhiệm, vai trò khác tùy chọn. */
-  async function resolveClass(
-    tx: Tx,
+  /** GĐ1 (Q2): xác thực tập lớp active thuộc trường; GVCN chỉ được chọn lớp mình đang chủ nhiệm. */
+  async function validateClasses(
+    db: Pick<Tx, "class" | "classHomeroomAssignment">,
     actor: AuthPrincipal,
     schoolId: string,
-    classId: string | undefined,
+    classIds: readonly string[],
     at: Date,
-  ): Promise<string | null> {
-    if (!classId) {
-      if (actor.role === ROLES.HOMEROOM_TEACHER)
-        throw new RequestValidationError([
-          { field: "classId", message: "GVCN cần chọn lớp chủ nhiệm" },
-        ]);
-      return null;
+  ): Promise<void> {
+    const activeClasses = await repository.findActiveClasses(
+      db,
+      classIds,
+      schoolId,
+    );
+    if (activeClasses.length !== classIds.length) {
+      throw new HttpError(
+        404,
+        "Không tìm thấy lớp đang hoạt động trong trường",
+      );
     }
-    if (!(await repository.findActiveClass(tx, classId, schoolId)))
-      throw new HttpError(404, "Không tìm thấy lớp trong trường");
-    if (
-      actor.role === ROLES.HOMEROOM_TEACHER &&
-      !(await repository.isCurrentHomeroom(tx, classId, actor.id, at))
-    )
-      throw new HttpError(403, "GVCN chỉ báo cáo cho lớp mình chủ nhiệm");
-    return classId;
+    if (actor.role === ROLES.HOMEROOM_TEACHER) {
+      const homeroomIds = await repository.findCurrentHomeroomClassIds(
+        db,
+        classIds,
+        actor.id,
+        at,
+      );
+      if (homeroomIds.length !== classIds.length) {
+        throw new HttpError(403, "GVCN chỉ báo cáo cho lớp mình chủ nhiệm");
+      }
+    }
+  }
+
+  /** GĐ1 (D3): xác thực tập `mealSelections` hợp lệ cho `classIds` trong 24 giờ trước `occurredAt`. */
+  async function validateMealSelections(
+    tx: Tx,
+    schoolId: string,
+    classIds: readonly string[],
+    mealSelections: readonly string[],
+    occurredAt: Date,
+  ): Promise<void> {
+    const { fromMealDate, toMealDate } = mealDateQueryBounds(occurredAt);
+    const candidates = await repository.findMealAllocationCandidates(tx, {
+      schoolId,
+      classIds,
+      fromMealDate,
+      toMealDate,
+      mealAllocationIds: mealSelections,
+    });
+    const validIds = new Set(
+      candidates
+        .filter((row) =>
+          isMealWithin24HoursBefore(
+            resolveMealEventTime({
+              distributedAt: row.distributedAt,
+              mealDate: row.DailyMealPortion.mealDate,
+              servingStart: row.DailyMealPortion.schoolMeal.servingStart,
+              servingEnd: row.DailyMealPortion.schoolMeal.servingEnd,
+              createdAt: row.createdAt,
+            }),
+            occurredAt,
+          ),
+        )
+        .map((row) => row.id),
+    );
+    if (mealSelections.some((id) => !validIds.has(id))) {
+      throw new HttpError(
+        400,
+        "Danh sách bữa ăn nghi ngờ chứa bữa không hợp lệ, chưa phân bổ hoặc nằm ngoài cửa sổ 24 giờ trước thời điểm xảy ra",
+      );
+    }
   }
 
   /** Thao tác của BGH trên một hồ sơ: nạp lại actor, khóa dòng, kiểm tra phạm vi trường. */
@@ -725,6 +1690,7 @@ export function createFoodSafetyIncidentService(
     incident: { id: string; code: string | null; schoolId: string },
     actorId: string,
     at: Date,
+    syncIncidentCompleteness = true,
   ): Promise<{ id: string; version: number }> {
     const draft = buildTraceSnapshot(
       incident,
@@ -741,6 +1707,7 @@ export function createFoodSafetyIncidentService(
       payloadHash: hashTracePayload(draft.payload),
       createdByUserId: actorId,
       at,
+      syncIncidentCompleteness,
     });
     return { id: snapshotId, version };
   }
@@ -753,18 +1720,83 @@ export function createFoodSafetyIncidentService(
     return code ? `${code}/${version}` : null;
   }
 
-  /** FR-006: bản bổ sung gửi tới đơn vị đang nhận hồ sơ (không suy lại từ phường/xã). */
-  async function supplementRecipient(
-    tx: Tx,
-    unitId: string,
-  ): Promise<IncidentRecipient> {
-    const unit = await repository.findActiveUnit(tx, unitId);
-    if (!unit)
-      throw new HttpError(409, "Đơn vị ATTP nhận hồ sơ không còn hoạt động");
-    const officer = await repository.findUnitOfficer(tx, unit.id);
-    if (!officer)
-      throw new HttpError(409, "Đơn vị ATTP chưa có cán bộ đang hoạt động");
-    return { unitId: unit.id, unitName: unit.name, officerId: officer.id };
+  /** Tính danh sách trường liên đới cho một hồ sơ từ snapshot mới nhất. */
+  async function computeRelatedSchools(
+    db: Tx,
+    incidentId: string,
+    incidentSchoolId: string,
+  ): Promise<RelatedSchoolItemDTO[]> {
+    const snapshot = await repository.findLatestSnapshot(db, incidentId);
+    if (!snapshot) return [];
+    const payload = snapshot.payload as unknown as
+      TracePayloadV1DTO | TracePayloadV2DTO;
+    if (!payload?.ingredientLots?.length) return [];
+
+    const deliveryIds = [
+      ...new Set(
+        payload.ingredientLots.map((lot) => lot.deliveryId).filter(Boolean),
+      ),
+    ];
+    const deliveries = await repository.findDeliveryDates(db, deliveryIds);
+    const dateByDelivery = new Map<string, { day: string; instant: Date }>();
+    for (const delivery of deliveries) {
+      const instant =
+        delivery.receivedAt ?? delivery.arrivedAt ?? delivery.createdAt;
+      dateByDelivery.set(delivery.id, {
+        day: vietnamDateKey(instant),
+        instant,
+      });
+    }
+
+    const incidentLots: SnapshotIncidentLotSeed[] = payload.ingredientLots.map(
+      (lot) => ({
+        lotCode: lot.lotCode,
+        ingredientId: lot.ingredientId,
+        supplierId: lot.supplierId,
+        sourceFacilityId: lot.sourceFacilityId,
+        deliveryDate: dateByDelivery.get(lot.deliveryId)?.day ?? null,
+      }),
+    );
+
+    const supplierIds = [
+      ...new Set(incidentLots.map((lot) => lot.supplierId).filter(Boolean)),
+    ];
+    const sourceFacilityIds = [
+      ...new Set(
+        incidentLots
+          .map((lot) => lot.sourceFacilityId)
+          .filter((id): id is string => Boolean(id)),
+      ),
+    ];
+    const lotCodes = [
+      ...new Set(incidentLots.map((lot) => lot.lotCode).filter(Boolean)),
+    ];
+
+    const deliveryDays = [...dateByDelivery.values()]
+      .map((entry) => entry.day)
+      .sort();
+    const minDate = deliveryDays.length
+      ? new Date(`${deliveryDays[0]}T00:00:00+07:00`)
+      : null;
+    const maxDate = deliveryDays.length
+      ? new Date(`${deliveryDays[deliveryDays.length - 1]}T23:59:59.999+07:00`)
+      : null;
+
+    const candidates = await repository.findRelatedSchoolDeliveryItems(db, {
+      excludeSchoolId: incidentSchoolId,
+      supplierIds,
+      sourceFacilityIds,
+      lotCodes,
+      minDate,
+      maxDate,
+    });
+    const stats = await repository.findIncidentAlertStats(db, incidentId);
+    return classifyRelatedSchools(
+      incidentSchoolId,
+      incidentLots,
+      candidates,
+      stats,
+    );
   }
 
   return {
@@ -781,13 +1813,68 @@ export function createFoodSafetyIncidentService(
         query,
       );
       return {
-        items: page.items.map(mapListItem),
+        items: page.items.map((row) => mapListItem(row, principal)),
         pagination: {
           page: page.pagination.page,
           limit: page.pagination.limit,
           hasNext: page.pagination.hasNext,
         },
       };
+    },
+
+    /** GĐ1: Truy vấn các bữa đã phân bổ (DISTRIBUTED/FINALIZED) của các lớp trong 24 giờ trước `occurredAt`. */
+    async getMealOptions(
+      query: FoodSafetyIncidentMealOptionsRequestDTO,
+      principal: AuthPrincipal,
+    ): Promise<FoodSafetyIncidentMealOptionsResponseDTO> {
+      assertPermission(
+        principal,
+        "food_safety_incident.report",
+        "food_safety_incident.create",
+      );
+      if (
+        principal.orgType !== "SCHOOL" ||
+        !principal.schoolId ||
+        !MEAL_OPTION_ROLES.has(principal.role)
+      ) {
+        throw new HttpError(
+          403,
+          "Chỉ BGH, GVCN hoặc Ban đại diện phụ huynh trong trường được xem danh sách bữa ăn nghi ngờ",
+        );
+      }
+      const db = await database();
+      const at = now();
+      await validateClasses(
+        db,
+        principal,
+        principal.schoolId,
+        query.classIds,
+        at,
+      );
+      const { fromMealDate, toMealDate } = mealDateQueryBounds(
+        query.occurredAt,
+      );
+      const candidates = await repository.findMealAllocationCandidates(db, {
+        schoolId: principal.schoolId,
+        classIds: query.classIds,
+        fromMealDate,
+        toMealDate,
+      });
+      const items = candidates
+        .filter((row) =>
+          isMealWithin24HoursBefore(
+            resolveMealEventTime({
+              distributedAt: row.distributedAt,
+              mealDate: row.DailyMealPortion.mealDate,
+              servingStart: row.DailyMealPortion.schoolMeal.servingStart,
+              servingEnd: row.DailyMealPortion.schoolMeal.servingEnd,
+              createdAt: row.createdAt,
+            }),
+            query.occurredAt,
+          ),
+        )
+        .map(mapMealOption);
+      return { items };
     },
 
     async getOne(
@@ -798,6 +1885,298 @@ export function createFoodSafetyIncidentService(
       const row = await repository.findDetail(await database(), id, scope);
       if (!row) throw new HttpError(404, NOT_FOUND);
       return mapDetail(row, principal, storage);
+    },
+
+    /** GĐ2 (FR-201..FR-207, FR-306): Cây truy xuất 7 tầng từ snapshot mới nhất. */
+    async getTraceTree(
+      id: string,
+      principal: AuthPrincipal,
+    ): Promise<FoodSafetyIncidentTraceTreeResponseDTO> {
+      const scope = listScopes["food-safety-incident"](principal);
+      const db = await database();
+      const incident = await repository.findIncidentForTraceTree(db, id, scope);
+      if (!incident) throw new HttpError(404, NOT_FOUND);
+
+      const latestSnapshot = incident.traceSnapshots[0] ?? null;
+      const payload = latestSnapshot
+        ? (latestSnapshot.payload as unknown as
+            TracePayloadV1DTO | TracePayloadV2DTO)
+        : null;
+      const culpritsVisible = areCulpritsVisible(principal, incident.status);
+
+      const supplierIds = payload
+        ? payload.suppliers.map((item) => item.id)
+        : [];
+      const sourceFacilityIds = payload
+        ? payload.sourceFacilities.map((item) => item.id)
+        : [];
+      const [suspendedSupplierIds, suspendedSourceFacilityIds] =
+        await Promise.all([
+          repository.findSuspendedSupplierIds(db, supplierIds),
+          repository.findSuspendedSourceFacilityIds(db, sourceFacilityIds),
+        ]);
+
+      const mealCodes = payload
+        ? new Set(payload.allocations.map((allocation) => allocation.mealType))
+        : new Set<string>();
+      const mealNames =
+        payload && mealCodes.size
+          ? await repository.findSchoolMealNames(
+              db,
+              new Map([[payload.incident.schoolId, mealCodes]]),
+            )
+          : new Map<string, string>();
+
+      const { nodes, exposedPortionCount } = buildTraceTreeFromSnapshot(
+        payload,
+        {
+          culprits: incident.culprits,
+          culpritsVisible,
+          suspendedSupplierIds,
+          suspendedSourceFacilityIds,
+          mealNames,
+        },
+      );
+
+      return {
+        incidentId: incident.id,
+        incidentCode: incident.code,
+        incidentStatus: incident.status,
+        snapshotVersion: latestSnapshot?.version ?? null,
+        snapshotCreatedAt: latestSnapshot?.createdAt.toISOString() ?? null,
+        reportedSymptomaticCount: incident.reportedSymptomaticCount,
+        exposedPortionCount,
+        portionCountNote: PORTION_COUNT_NOTE,
+        culpritsVisible,
+        culprits: culpritsVisible ? incident.culprits.map(mapCulprit) : [],
+        nodes,
+      };
+    },
+
+    /** GĐ2 (FR-205): Cán bộ ATTP cập nhật danh sách nút thủ phạm khi phiếu chưa CLOSED/CANCELLED. */
+    async updateCulprits(
+      id: string,
+      body: UpdateFoodSafetyIncidentCulpritsRequestDTO,
+      principal: AuthPrincipal,
+    ): Promise<FoodSafetyIncidentCulpritsResponseDTO> {
+      if (!isAuthorityOfficer(principal)) {
+        throw new HttpError(403, ONLY_OFFICER);
+      }
+      assertPermission(principal, "food_safety_inspection.manage");
+      return authorizationTransaction(await database(), async (tx) => {
+        const actor = await loadPrincipal(principal.id, tx);
+        if (!isAuthorityOfficer(actor)) {
+          throw new HttpError(403, ONLY_OFFICER);
+        }
+        assertPermission(actor, "food_safety_inspection.manage");
+        if (
+          actor.communeFoodSafetyUnitId !== principal.communeFoodSafetyUnitId
+        ) {
+          throw new HttpError(403, "Phạm vi tài khoản đã thay đổi");
+        }
+        await repository.lockIncident(tx, id);
+        const target = await repository.findOfficerTarget(
+          tx,
+          id,
+          actor.communeFoodSafetyUnitId,
+        );
+        if (!target) throw new HttpError(404, NOT_FOUND);
+        if (FINISHED_STATUSES.has(target.status)) {
+          throw new HttpError(
+            409,
+            "Hồ sơ đã đóng hoặc đã hủy, không thể cập nhật nguyên nhân",
+          );
+        }
+        const latestSnapshot = await repository.findLatestSnapshot(tx, id);
+        validateCulpritsAgainstSnapshot(
+          body.culprits,
+          latestSnapshot?.payload ?? null,
+        );
+        const saved = await repository.replaceCulprits(
+          tx,
+          id,
+          body.culprits,
+          actor.id,
+          now(),
+        );
+        return {
+          incidentId: id,
+          culprits: saved.map(mapCulprit),
+        };
+      });
+    },
+
+    /** GĐ2 (FR-208): Cán bộ ATTP xem danh sách trường liên đới 3 mức trên toàn hệ thống. */
+    async getRelatedSchools(
+      id: string,
+      principal: AuthPrincipal,
+    ): Promise<FoodSafetyIncidentRelatedSchoolsResponseDTO> {
+      if (!isAuthorityOfficer(principal)) {
+        throw new HttpError(403, ONLY_OFFICER);
+      }
+      assertPermission(principal, "food_safety_incident.view_related_schools");
+      const db = await database();
+      const target = await repository.findOfficerTarget(
+        db,
+        id,
+        principal.communeFoodSafetyUnitId,
+      );
+      if (!target) throw new HttpError(404, NOT_FOUND);
+      const items = await computeRelatedSchools(db, target.id, target.schoolId);
+      return { incidentId: target.id, items };
+    },
+
+    /** GĐ2 (FR-209): Cán bộ ATTP gửi cảnh báo (mã FP-SA-NNNNN + email ẩn danh) tới các trường liên đới. */
+    async sendSchoolAlerts(
+      id: string,
+      body: SendFoodSafetyIncidentSchoolAlertsRequestDTO,
+      principal: AuthPrincipal,
+    ): Promise<FoodSafetyIncidentSchoolAlertsResponseDTO> {
+      if (!isAuthorityOfficer(principal)) {
+        throw new HttpError(403, ONLY_OFFICER);
+      }
+      assertPermission(principal, "food_safety_incident.alert_schools");
+      return authorizationTransaction(await database(), async (tx) => {
+        const actor = await loadPrincipal(principal.id, tx);
+        if (!isAuthorityOfficer(actor)) {
+          throw new HttpError(403, ONLY_OFFICER);
+        }
+        assertPermission(actor, "food_safety_incident.alert_schools");
+        if (
+          actor.communeFoodSafetyUnitId !== principal.communeFoodSafetyUnitId
+        ) {
+          throw new HttpError(403, "Phạm vi tài khoản đã thay đổi");
+        }
+        await repository.lockIncident(tx, id);
+        const target = await repository.findOfficerTarget(
+          tx,
+          id,
+          actor.communeFoodSafetyUnitId,
+        );
+        if (!target) throw new HttpError(404, NOT_FOUND);
+        if (!ALERTABLE_STATUSES.has(target.status)) {
+          throw new HttpError(
+            409,
+            "Chỉ gửi cảnh báo tới trường liên đới sau khi cơ quan ATTP đã tiếp nhận hồ sơ",
+          );
+        }
+
+        const related = await computeRelatedSchools(
+          tx,
+          target.id,
+          target.schoolId,
+        );
+        const relatedBySchool = new Map(
+          related.map((item) => [item.schoolId, item]),
+        );
+        const invalidIssues = body.schoolIds.flatMap((schoolId, index) =>
+          relatedBySchool.has(schoolId)
+            ? []
+            : [
+                {
+                  field: `schoolIds.${index}`,
+                  message:
+                    "Trường không nằm trong danh sách trường liên đới của sự cố",
+                },
+              ],
+        );
+        if (invalidIssues.length) {
+          throw new RequestValidationError(invalidIssues);
+        }
+
+        const at = now();
+        const boardUsers = await repository.findActiveSchoolBoardRecipients(
+          tx,
+          body.schoolIds,
+        );
+        const recipientsBySchool = new Map<
+          string,
+          { fullName: string; email: string }[]
+        >();
+        for (const user of boardUsers) {
+          if (!user.schoolId || !user.email?.trim()) continue;
+          const list = recipientsBySchool.get(user.schoolId) ?? [];
+          const normalized = user.email.trim().toLowerCase();
+          if (!list.some((item) => item.email.toLowerCase() === normalized)) {
+            list.push({ fullName: user.fullName, email: user.email.trim() });
+          }
+          recipientsBySchool.set(user.schoolId, list);
+        }
+
+        const createdItems: CreatedIncidentSchoolAlertDTO[] = [];
+        const emailRows: {
+          menuEventKey: string;
+          recipientEmail: string;
+          subject: string;
+          text: string;
+          html: string;
+        }[] = [];
+
+        for (const schoolId of body.schoolIds) {
+          const info = relatedBySchool.get(schoolId)!;
+          const alertCode = await repository.allocateSchoolAlertCode(tx);
+          const contextSummary = {
+            matchLevel: info.matchLevel,
+            matchedIngredients: info.matchedIngredients,
+            matchedLots: info.matchedLots,
+            matchedSuppliers: info.matchedSuppliers,
+            matchedSourceFacilities: info.matchedSourceFacilities,
+          };
+          const recipients = recipientsBySchool.get(schoolId) ?? [];
+          const status = recipients.length > 0 ? "SENT" : "PENDING";
+
+          const alert = await repository.createSchoolAlert(tx, {
+            code: alertCode,
+            incidentId: target.id,
+            targetSchoolId: schoolId,
+            sentByUserId: actor.id,
+            matchLevel: info.matchLevel,
+            contextSummary,
+            message: body.message,
+            status,
+            attemptedAt: at,
+            sentAt: status === "SENT" ? at : null,
+            createdAt: at,
+          });
+
+          for (const recipient of recipients) {
+            const email = renderSchoolAlertEmail({
+              recipientName: recipient.fullName,
+              alertCode,
+              matchLevel: info.matchLevel,
+              matchedIngredients: info.matchedIngredients,
+              matchedLots: info.matchedLots,
+              matchedSuppliers: info.matchedSuppliers,
+              matchedSourceFacilities: info.matchedSourceFacilities,
+              message: body.message,
+            });
+            emailRows.push({
+              menuEventKey: `school-alert/${alert.id}/${hashEmail(recipient.email)}`,
+              recipientEmail: recipient.email,
+              subject: email.subject,
+              text: email.text,
+              html: email.html,
+            });
+          }
+
+          createdItems.push({
+            id: alert.id,
+            code: alert.code,
+            incidentId: alert.incidentId,
+            targetSchoolId: alert.targetSchoolId,
+            targetSchoolName: info.schoolName,
+            matchLevel: info.matchLevel,
+            contextSummary,
+            message: alert.message,
+            status: alert.status,
+            recipientCount: recipients.length,
+            createdAt: alert.createdAt.toISOString(),
+          });
+        }
+
+        await repository.enqueueEmails(tx, emailRows);
+        return { incidentId: target.id, items: createdItems };
+      });
     },
 
     /** FR-008: payload snapshot cho BGH/ATTP/SYSTEM; người báo không xem (Q23). */
@@ -828,7 +2207,7 @@ export function createFoodSafetyIncidentService(
       return mapSnapshot(row, payload, names);
     },
 
-    /** US1: PH/GVCN báo cáo → PENDING_SCHOOL_REVIEW. */
+    /** GĐ1 (US1): PH/GVCN báo cáo → PENDING_SCHOOL_REVIEW + lưu lớp, bữa nghi ngờ & snapshot v1 ngay lúc tạo. */
     async report(
       body: ReportFoodSafetyIncidentRequestDTO,
       principal: AuthPrincipal,
@@ -847,12 +2226,13 @@ export function createFoodSafetyIncidentService(
             if (!source) throw new HttpError(403, ONLY_REPORTER);
             const at = now();
             assertOccurredAt(body.occurredAt, at);
-            const classId = await resolveClass(
+            await validateClasses(tx, actor, schoolId, body.classIds, at);
+            await validateMealSelections(
               tx,
-              actor,
               schoolId,
-              body.classId,
-              at,
+              body.classIds,
+              body.mealSelections,
+              body.occurredAt,
             );
             const code = await repository.allocateCode(tx);
             const id = await repository.create(tx, {
@@ -862,14 +2242,16 @@ export function createFoodSafetyIncidentService(
               status: "PENDING_SCHOOL_REVIEW",
               reportedByUserId: actor.id,
               reportedRoleCode: actor.role,
-              reportedClassId: classId,
+              reportedClassId: body.classIds[0],
               reportedSymptomaticCount: body.reportedSymptomaticCount,
               symptomDescription: body.symptomDescription ?? null,
               title: body.title,
               description: body.description,
-              occurredAt: body.occurredAt ?? null,
+              occurredAt: body.occurredAt,
               createdAt: at,
             });
+            await repository.addClasses(tx, id, body.classIds);
+            await repository.addAllocations(tx, id, body.mealSelections);
             await repository.recordHistory(tx, {
               incidentId: id,
               fromStatus: null,
@@ -884,13 +2266,14 @@ export function createFoodSafetyIncidentService(
               files,
               at,
             });
-            return mapReporterDetail(await readDetail(tx, id), storage);
+            await takeSnapshot(tx, { id, code, schoolId }, actor.id, at, false);
+            return mapReporterDetail(await readDetail(tx, id), actor, storage);
           },
         ),
       );
     },
 
-    /** US3: BGH tự lập hồ sơ (SCHOOL_DIRECT) gửi thẳng ATTP. */
+    /** GĐ1 (US3): BGH tự lập hồ sơ (SCHOOL_DIRECT) gửi thẳng ATTP + snapshot v1 ngay lúc tạo. */
     async createDirect(
       body: DirectFoodSafetyIncidentRequestDTO,
       principal: AuthPrincipal,
@@ -909,12 +2292,13 @@ export function createFoodSafetyIncidentService(
             assertPermission(actor, "food_safety_incident.forward");
             const at = now();
             assertOccurredAt(body.occurredAt, at);
-            const classId = await resolveClass(
+            await validateClasses(tx, actor, schoolId, body.classIds, at);
+            await validateMealSelections(
               tx,
-              actor,
               schoolId,
-              body.classId,
-              at,
+              body.classIds,
+              body.mealSelections,
+              body.occurredAt,
             );
             const recipient = await resolveRecipient(tx, schoolId);
             const code = await repository.allocateCode(tx);
@@ -925,12 +2309,12 @@ export function createFoodSafetyIncidentService(
               status: "SUBMITTED_TO_AUTHORITY",
               reportedByUserId: actor.id,
               reportedRoleCode: actor.role,
-              reportedClassId: classId,
+              reportedClassId: body.classIds[0],
               reportedSymptomaticCount: body.reportedSymptomaticCount,
               symptomDescription: body.symptomDescription ?? null,
               title: body.title,
               description: body.description,
-              occurredAt: body.occurredAt ?? null,
+              occurredAt: body.occurredAt,
               schoolPreliminaryAssessment: body.preliminaryAssessment,
               schoolPreliminaryNote: body.preliminaryNote ?? null,
               schoolReviewedByUserId: actor.id,
@@ -938,6 +2322,8 @@ export function createFoodSafetyIncidentService(
               recipientCommuneFoodSafetyUnitId: recipient.unitId,
               createdAt: at,
             });
+            await repository.addClasses(tx, id, body.classIds);
+            await repository.addAllocations(tx, id, body.mealSelections);
             await repository.recordHistory(tx, {
               incidentId: id,
               fromStatus: null,
@@ -972,7 +2358,7 @@ export function createFoodSafetyIncidentService(
       );
     },
 
-    /** US2: BGH ghi nhận định sơ bộ và chuyển ATTP (OUTSIDE_MEAL vẫn phải chuyển, Q4). */
+    /** GĐ1 (D6): BGH ghi nhận định sơ bộ và chuyển ATTP (JSON only, dùng snapshot đã lập). */
     async forward(
       id: string,
       body: ForwardFoodSafetyIncidentRequestDTO,
@@ -980,52 +2366,54 @@ export function createFoodSafetyIncidentService(
     ): Promise<FoodSafetyIncidentFullDetailDTO> {
       if (!isBoard(principal)) throw new HttpError(403, ONLY_BOARD);
       assertPermission(principal, "food_safety_incident.forward");
-      return withEvidence(body.files, principal, (files) =>
-        boardAction(
-          id,
-          principal,
-          "food_safety_incident.forward",
-          async (tx, actor, target, schoolId, at) => {
-            if (target.status !== "PENDING_SCHOOL_REVIEW")
-              throw new HttpError(409, NOT_PENDING);
-            const recipient = await resolveRecipient(tx, schoolId);
-            const changed = await repository.markForwarded(tx, id, {
-              assessment: body.preliminaryAssessment,
-              note: body.preliminaryNote ?? null,
-              reviewerId: actor.id,
-              unitId: recipient.unitId,
-              at,
-            });
-            if (changed !== 1) throw new HttpError(409, NOT_PENDING);
-            await repository.recordHistory(tx, {
-              incidentId: id,
-              fromStatus: "PENDING_SCHOOL_REVIEW",
-              toStatus: "SUBMITTED_TO_AUTHORITY",
-              actor: actorOf(actor),
-              at,
-            });
-            await repository.addAttachments(tx, {
-              incidentId: id,
-              stage: "SCHOOL_REVIEW",
-              uploaderUserId: actor.id,
-              files,
-              at,
-            });
-            const snapshot = await takeSnapshot(tx, target, actor.id, at);
-            await repository.createForwarding(tx, {
-              incidentId: id,
-              recipient,
-              forwardedByUserId: actor.id,
-              traceSnapshotId: snapshot.id,
-              referenceNumber: forwardingReference(
-                target.code,
-                snapshot.version,
-              ),
-              at,
-            });
-            return mapFullDetail(await readDetail(tx, id), actor, storage);
-          },
-        ),
+      return boardAction(
+        id,
+        principal,
+        "food_safety_incident.forward",
+        async (tx, actor, target, schoolId, at) => {
+          if (target.status !== "PENDING_SCHOOL_REVIEW")
+            throw new HttpError(409, NOT_PENDING);
+          const recipient = await resolveRecipient(tx, schoolId);
+          const changed = await repository.markForwarded(tx, id, {
+            assessment: body.preliminaryAssessment,
+            note: body.preliminaryNote ?? null,
+            reviewerId: actor.id,
+            unitId: recipient.unitId,
+            at,
+          });
+          if (changed !== 1) throw new HttpError(409, NOT_PENDING);
+          await repository.recordHistory(tx, {
+            incidentId: id,
+            fromStatus: "PENDING_SCHOOL_REVIEW",
+            toStatus: "SUBMITTED_TO_AUTHORITY",
+            actor: actorOf(actor),
+            at,
+          });
+          const existingSnapshot = await repository.findLatestSnapshot(tx, id);
+          let snapshot: { id: string; version: number };
+          if (existingSnapshot) {
+            await repository.setTraceCompleteness(
+              tx,
+              id,
+              existingSnapshot.completeness,
+            );
+            snapshot = {
+              id: existingSnapshot.id,
+              version: existingSnapshot.version,
+            };
+          } else {
+            snapshot = await takeSnapshot(tx, target, actor.id, at, true);
+          }
+          await repository.createForwarding(tx, {
+            incidentId: id,
+            recipient,
+            forwardedByUserId: actor.id,
+            traceSnapshotId: snapshot.id,
+            referenceNumber: forwardingReference(target.code, snapshot.version),
+            at,
+          });
+          return mapFullDetail(await readDetail(tx, id), actor, storage);
+        },
       );
     },
 
@@ -1053,63 +2441,6 @@ export function createFoodSafetyIncidentService(
             at,
           });
           return mapFullDetail(await readDetail(tx, id), actor, storage);
-        },
-      );
-    },
-
-    /** US4: BGH gắn suất ăn đã phát của trường (chỉ thêm, không gỡ). */
-    async addAllocations(
-      id: string,
-      body: AddFoodSafetyIncidentAllocationsRequestDTO,
-      principal: AuthPrincipal,
-    ): Promise<FoodSafetyIncidentAllocationsResponseDTO> {
-      return boardAction(
-        id,
-        principal,
-        "food_safety_incident.manage",
-        async (tx, actor, target, schoolId, at) => {
-          if (FINISHED_STATUSES.has(target.status))
-            throw new HttpError(409, FINISHED);
-          const allocations = await repository.findSchoolAllocations(
-            tx,
-            body.mealAllocationIds,
-            schoolId,
-          );
-          if (allocations.length !== body.mealAllocationIds.length)
-            throw new HttpError(404, "Không tìm thấy suất ăn trong trường");
-          if (allocations.some((row) => !SERVED.has(row.status)))
-            throw new HttpError(409, "Chỉ gắn được suất ăn đã phát cho lớp");
-          const added = await repository.addAllocations(
-            tx,
-            id,
-            body.mealAllocationIds,
-          );
-          // FR-006: sau khi đã gửi ATTP, mỗi lần bổ sung suất ăn mới → snapshot mới + bản chuyển bổ sung.
-          if (added > 0 && target.status !== "PENDING_SCHOOL_REVIEW") {
-            const recipient = target.recipientCommuneFoodSafetyUnitId
-              ? await supplementRecipient(
-                  tx,
-                  target.recipientCommuneFoodSafetyUnitId,
-                )
-              : null;
-            const snapshot = await takeSnapshot(tx, target, actor.id, at);
-            if (recipient)
-              await repository.createForwarding(tx, {
-                incidentId: id,
-                recipient,
-                forwardedByUserId: actor.id,
-                traceSnapshotId: snapshot.id,
-                referenceNumber: forwardingReference(
-                  target.code,
-                  snapshot.version,
-                ),
-                at,
-              });
-          }
-          return {
-            added,
-            incident: mapFullDetail(await readDetail(tx, id), actor, storage),
-          };
         },
       );
     },

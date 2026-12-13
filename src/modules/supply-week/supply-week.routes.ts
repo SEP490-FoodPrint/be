@@ -19,7 +19,6 @@ export function createSupplyWeekRouter(
   router.get("/", authHandler, requireResource("supply-week"), controller.list);
   router.post("/", authHandler, controller.create);
   router.get("/:id", authHandler, controller.detail);
-  router.patch("/:id/days/:date", authHandler, controller.updateDay);
   router.post("/:id/accept", authHandler, controller.accept);
   router.patch(
     "/:id/deliveries/:deliveryId",

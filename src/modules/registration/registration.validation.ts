@@ -20,6 +20,17 @@ const registrationSearchSchema = z
   .transform((value) => value || undefined)
   .optional();
 
+function registrationDateSchema(name: string) {
+  const message = `${name} phải có dạng YYYY-MM-DD`;
+  return z
+    .string({ error: message })
+    .regex(/^\d{4}-\d{2}-\d{2}$/, { error: message })
+    .refine((value) => !Number.isNaN(Date.parse(`${value}T00:00:00+07:00`)), {
+      error: message,
+    })
+    .optional();
+}
+
 export const registrationListQuerySchema = z
   .strictObject(
     {
@@ -28,11 +39,23 @@ export const registrationListQuerySchema = z
         error: "limit tối đa 100",
       }),
       search: registrationSearchSchema,
+      status: z
+        .enum(["PENDING", "APPROVED", "REJECTED"], {
+          error: "status phải là PENDING, APPROVED hoặc REJECTED",
+        })
+        .optional(),
+      requestType: z
+        .enum(["SCHOOL", "SUPPLIER"], {
+          error: "requestType phải là SCHOOL hoặc SUPPLIER",
+        })
+        .optional(),
+      fromDate: registrationDateSchema("fromDate"),
+      toDate: registrationDateSchema("toDate"),
     },
     {
       error: (issue) =>
         issue.code === "unrecognized_keys"
-          ? "Chỉ hỗ trợ tham số page, limit và search"
+          ? "Chỉ hỗ trợ tham số page, limit, search, status, requestType, fromDate và toDate"
           : "Tham số danh sách đăng ký không hợp lệ",
     },
   )

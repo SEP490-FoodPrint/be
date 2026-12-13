@@ -6,10 +6,7 @@ import { HttpError } from "../src/utils/http-error";
 import { applyWaitingWasteRates } from "../src/modules/waste-rate-request/waste-rate-apply";
 import type { WasteRateRequestRepository } from "../src/modules/waste-rate-request/waste-rate-request.repository";
 import { createWasteRateRequestService } from "../src/modules/waste-rate-request/waste-rate-request.service";
-import {
-  wasteRateRequestCreateSchema,
-  wasteRateRequestRejectSchema,
-} from "../src/modules/waste-rate-request/waste-rate-request.validation";
+import { wasteRateRequestCreateSchema } from "../src/modules/waste-rate-request/waste-rate-request.validation";
 
 const tx = {} as Prisma.TransactionClient;
 const uuid = (n: number) => `00000000-0000-4000-8000-00000000000${n}`;
@@ -83,7 +80,7 @@ void test("TASK-30 Q2: áp dụng nguyên liệu mở khoá, giữ chờ nguyên
   assert.equal(audits.length, 1);
 });
 
-void test("TASK-30: validate đề xuất (lý do bắt buộc, không trùng nguyên liệu) và từ chối cần lý do", () => {
+void test("Bếp tự quản lý: validate thay đổi (lý do không bắt buộc, không trùng nguyên liệu)", () => {
   assert.equal(
     wasteRateRequestCreateSchema.parse({
       reason: "Rau mùa mưa hao nhiều",
@@ -91,8 +88,14 @@ void test("TASK-30: validate đề xuất (lý do bắt buộc, không trùng ng
     }).items[0].wasteRate,
     "0.2500",
   );
+  // Lý do để trống vẫn hợp lệ (service dùng lý do mặc định)
+  assert.equal(
+    wasteRateRequestCreateSchema.safeParse({
+      items: [{ ingredientEntryId: uuid(1), wasteRate: 0.2 }],
+    }).success,
+    true,
+  );
   for (const body of [
-    { reason: " ", items: [{ ingredientEntryId: uuid(1), wasteRate: 0.2 }] },
     { reason: "x", items: [] },
     {
       reason: "x",
@@ -104,10 +107,6 @@ void test("TASK-30: validate đề xuất (lý do bắt buộc, không trùng ng
     { reason: "x", items: [{ ingredientEntryId: uuid(1), wasteRate: 1 }] },
   ])
     assert.equal(wasteRateRequestCreateSchema.safeParse(body).success, false);
-  assert.equal(
-    wasteRateRequestRejectSchema.safeParse({ note: "" }).success,
-    false,
-  );
 });
 
 const kitchen: AuthPrincipal = {
@@ -148,33 +147,100 @@ function connectAs(actor: AuthPrincipal) {
     } as unknown as PrismaClient);
 }
 
-void test("TASK-30: mỗi trường một đề xuất chờ; đề xuất phải có tỷ lệ khác số đang dùng", async () => {
-  const input = {
-    reason: "Đổi mùa",
-    items: [{ ingredientEntryId: uuid(1), wasteRate: "0.1000" }],
-  };
-  const pending = createWasteRateRequestService(
-    {
-      findPendingId: () => Promise.resolve({ id: "p" }),
-    } as unknown as WasteRateRequestRepository,
-    connectAs(kitchen),
-  );
-  await assert.rejects(
-    pending.create(input, kitchen),
-    (error: unknown) => error instanceof HttpError && error.statusCode === 409,
-  );
+const currentEntries = () =>
+  Promise.resolve([{ id: uuid(1), wasteRate: new Prisma.Decimal("0.1") }]);
+
+void test("Bếp lưu tỷ lệ phải khác số đang dùng", async () => {
   const same = createWasteRateRequestService(
     {
-      findPendingId: () => Promise.resolve(null),
-      findActiveEntries: () =>
-        Promise.resolve([
-          { id: uuid(1), wasteRate: new Prisma.Decimal("0.1") },
-        ]),
+      findActiveEntries: currentEntries,
     } as unknown as WasteRateRequestRepository,
     connectAs(kitchen),
   );
   await assert.rejects(
-    same.create(input, kitchen),
+    same.create(
+      {
+        reason: "Đổi mùa",
+        items: [{ ingredientEntryId: uuid(1), wasteRate: "0.1000" }],
+      },
+      kitchen,
+    ),
     (error: unknown) => error instanceof HttpError && error.statusCode === 400,
   );
+});
+
+void test("Bếp lưu tỷ lệ: ghi nhận Bếp quyết định và áp dụng ngay, không cần BGH duyệt", async () => {
+  const calls: string[] = [];
+  const row = {
+    id: "r1",
+    status: "APPROVED",
+    reason: "Bếp cập nhật tỷ lệ hao hụt",
+    requestedAt: new Date("2026-12-10T00:00:00Z"),
+    reviewedAt: new Date("2026-12-10T00:00:00Z"),
+    reviewNote: null,
+    requestedBy: { id: kitchen.id, fullName: "Bếp" },
+    reviewedBy: { id: kitchen.id, fullName: "Bếp" },
+    items: [],
+  };
+  const repository = {
+    findActiveEntries: currentEntries,
+    create: (_tx: unknown, input: { reason: string }) => {
+      calls.push(`create:${input.reason}`);
+      return Promise.resolve(row);
+    },
+    closePending: (
+      _tx: unknown,
+      _school: string,
+      _id: string,
+      data: { status: string; reviewedByUserId?: string },
+    ) => {
+      calls.push(`close:${data.status}:${data.reviewedByUserId}`);
+      return Promise.resolve(1);
+    },
+    supersedeOlderWaiting: () => {
+      calls.push("supersede");
+      return Promise.resolve({ count: 0 });
+    },
+    findById: () => Promise.resolve(row),
+  } as unknown as WasteRateRequestRepository;
+  const service = createWasteRateRequestService(
+    repository,
+    connectAs(kitchen),
+    () => {
+      calls.push("apply");
+      return Promise.resolve({ applied: 1, waiting: [] });
+    },
+  );
+  const result = await service.create(
+    { items: [{ ingredientEntryId: uuid(1), wasteRate: "0.2000" }] },
+    kitchen,
+  );
+  assert.equal(result.status, "APPROVED");
+  assert.deepEqual(calls, [
+    "create:Bếp cập nhật tỷ lệ hao hụt",
+    `close:APPROVED:${kitchen.id}`,
+    "supersede",
+    "apply",
+  ]);
+});
+
+void test("Chỉ Bếp (quyền manage) được lưu; BGH không còn thao tác duyệt", async () => {
+  const board = {
+    ...kitchen,
+    role: "SCHOOL_MANAGEMENT_BOARD",
+    permissions: [],
+  } as unknown as AuthPrincipal;
+  const service = createWasteRateRequestService(
+    {} as unknown as WasteRateRequestRepository,
+    connectAs(board),
+  );
+  await assert.rejects(
+    service.create(
+      { items: [{ ingredientEntryId: uuid(1), wasteRate: "0.2000" }] },
+      board,
+    ),
+    (error: unknown) => error instanceof HttpError && error.statusCode === 403,
+  );
+  assert.equal("approve" in service, false);
+  assert.equal("reject" in service, false);
 });

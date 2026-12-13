@@ -39,7 +39,7 @@ export interface AuthorityComplaintSourceDTO {
     mealDate: string;
     mealType: string;
     mealName: string | null;
-  };
+  } | null;
   /** File gửi kèm lúc tạo C03 gốc (plan v6 Q32); file trong bình luận nằm ở `comments[].attachments`. */
   attachments: TicketAttachmentDTO[];
   comments: TicketCommentDTO[];

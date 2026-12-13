@@ -6,12 +6,14 @@ import type {
   dispatchSupplierOrderBodySchema,
   requestSourceSelectionSchema,
   standaloneDeliveryItemSchema,
+  supplierIngredientOptionsQuerySchema,
   supplierOrderDetailParamsSchema,
   supplierOrderEmptyQuerySchema,
   supplierOrderLabelsQuerySchema,
   supplierOrderListQuerySchema,
   supplierOrderOptionsQuerySchema,
   supplierSchoolOptionsQuerySchema,
+  supplierSourceFacilityOptionsQuerySchema,
   supplierTopUpSchema,
 } from "./supplier-order.validation";
 
@@ -42,6 +44,14 @@ export type CreateSupplierOrderRequestDTO = {
 
 export type SupplierOrderOptionsQueryDTO = z.infer<
   typeof supplierOrderOptionsQuerySchema
+>;
+
+export type SupplierIngredientOptionsQueryDTO = z.infer<
+  typeof supplierIngredientOptionsQuerySchema
+>;
+
+export type SupplierSourceFacilityOptionsQueryDTO = z.infer<
+  typeof supplierSourceFacilityOptionsQuerySchema
 >;
 
 export type SupplierSchoolOptionsQueryDTO = z.infer<

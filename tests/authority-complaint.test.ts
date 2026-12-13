@@ -428,8 +428,8 @@ void test("escalate: khóa C03, đóng ESCALATED, ghi chú lý do, cấp FP-AC v
 void test("TC19-28 chi tiết khiếu nại ATTP trả mã bữa của suất nguồn", async () => {
   const { service } = escalateHarness({ schoolMeal: { code: "MEAL_3" } });
   const detail = await service.escalate({ mealComplaintId }, parent);
-  assert.equal(detail.escalatedFrom.meal.mealType, "MEAL_3");
-  assert.equal(detail.escalatedFrom.meal.mealName, "Bữa sáng");
+  assert.equal(detail.escalatedFrom.meal?.mealType, "MEAL_3");
+  assert.equal(detail.escalatedFrom.meal?.mealName, "Bữa sáng");
 });
 
 void test("escalate: từ chối khi không phải C03 của mình, sai trạng thái/hạn, đã chuyển, thiếu địa bàn hoặc đơn vị", async () => {

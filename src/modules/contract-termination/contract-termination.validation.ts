@@ -71,3 +71,9 @@ export function statusQuery(query: Record<string, unknown>) {
     ? undefined
     : text(query.status, 20);
 }
+
+/** GET /contract-terminations/replacement-opportunities?supplierId=... */
+export function opportunitiesQuery(query: Record<string, unknown>) {
+  objectBody(query, ["supplierId"]);
+  return uuid(query.supplierId);
+}

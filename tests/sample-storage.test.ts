@@ -218,6 +218,12 @@ void test("SampleStorageService.create prevents duplicate codes within school", 
       }
       return Promise.resolve(null);
     },
+    findByName: (schoolId, name) =>
+      Promise.resolve(
+        name === "Tủ trùng tên"
+          ? storedUnit({ id: "same-name", schoolId, code: "TU-OTHER" })
+          : null,
+      ),
     create: (schoolId, data) => {
       return Promise.resolve(writeUnit(schoolId, data));
     },
@@ -231,6 +237,21 @@ void test("SampleStorageService.create prevents duplicate codes within school", 
       service.create(kitchenStaff, {
         code: "TU-EXISTS",
         name: "Trùng mã",
+        location: "Bếp",
+        temperatureRange: "2°C - 8°C",
+        capacity: 40,
+        compartmentCount: 3,
+        status: "ACTIVE",
+      }),
+    { statusCode: 409 },
+  );
+
+  // Duplicate name (cùng trường) should throw 409
+  await assert.rejects(
+    () =>
+      service.create(kitchenStaff, {
+        code: "TU-NEW-2",
+        name: "Tủ trùng tên",
         location: "Bếp",
         temperatureRange: "2°C - 8°C",
         capacity: 40,
@@ -256,6 +277,7 @@ void test("SampleStorageService.create prevents duplicate codes within school", 
 void test("SampleStorageService.create cấp mã FP-SU khi không nhập mã", async () => {
   let generatedFor: string | undefined;
   const mockRepo: Partial<SampleStorageRepository> = {
+    findByName: () => Promise.resolve(null),
     createWithGeneratedCode: (schoolId, data) => {
       generatedFor = schoolId;
       return Promise.resolve(
@@ -310,6 +332,7 @@ void test("SampleStorageService.update is blocked until every sample in the unit
         retainedSamples: [],
       }),
     findByCode: () => Promise.resolve(null),
+    findByName: () => Promise.resolve(null),
     countActiveStoredSamples: () => Promise.resolve(stored),
     update: (id, data) => {
       updated++;
@@ -365,6 +388,7 @@ void test("SampleStorage router handles HTTP CRUD endpoints with authentications
     list: () => Promise.resolve([dummyUnit]),
     findById: () => Promise.resolve(dummyUnit),
     findByCode: () => Promise.resolve(null),
+    findByName: () => Promise.resolve(null),
     create: (schoolId, data) => Promise.resolve(writeUnit(schoolId, data)),
     update: (_id, data) => Promise.resolve(writeUnit(dummyUnit.schoolId, data)),
     countActiveStoredSamples: () => Promise.resolve(0),
@@ -774,4 +798,63 @@ void test("TC7 lưu 0.5 cái từ kế hoạch mẫu với mức trường là 2
   const sample = await fixture.create();
   assert.equal(sample.quantity, "0.5");
   assert.equal(sample.unit, "cái");
+});
+
+void test("SampleStorage router rejects limit > 100 and non-UUID :id params with HTTP 400", async () => {
+  const mockRepo: Partial<SampleStorageRepository> = {
+    list: () => Promise.resolve([]),
+    findById: () => Promise.resolve(null),
+  };
+  const service = new SampleStorageService(mockRepo as SampleStorageRepository);
+  const app = express();
+  app.use(express.json());
+  app.use(
+    "/v1/sample-storage-units",
+    createSampleStorageRouter(service, (req, _res, next) => {
+      req.auth = kitchenStaff;
+      next();
+    }),
+  );
+  app.use(globalErrorHandler);
+
+  const http = await startHttp(app);
+  try {
+    const overLimit = await http.request(
+      "/v1/sample-storage-units?page=1&limit=101",
+    );
+    assert.equal(overLimit.status, 400);
+
+    const validQuery = await http.request(
+      "/v1/sample-storage-units?page=1&limit=20",
+    );
+    assert.equal(validQuery.status, 200);
+
+    const invalidGet = await http.request(
+      "/v1/sample-storage-units/not-a-uuid",
+    );
+    assert.equal(invalidGet.status, 400);
+
+    const invalidPut = await http.request(
+      "/v1/sample-storage-units/not-a-uuid",
+      {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          name: "Tủ test",
+          location: "Bếp",
+        }),
+      },
+    );
+    assert.equal(invalidPut.status, 400);
+
+    const invalidDelete = await http.request(
+      "/v1/sample-storage-units/not-a-uuid",
+      {
+        method: "DELETE",
+      },
+    );
+    assert.equal(invalidDelete.status, 400);
+  } finally {
+    await http.close();
+  }
 });

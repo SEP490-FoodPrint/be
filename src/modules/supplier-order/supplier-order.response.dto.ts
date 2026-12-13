@@ -15,6 +15,15 @@ export interface SupplierOrderSourceFacilityDTO {
   facilityCode: string | null;
 }
 
+export interface SupplierOrderItemLotDTO {
+  id: string;
+  lotCode: string;
+  receivedQuantity: string;
+  unit: string;
+  manufactureDate: string | null;
+  expiryDate: string | null;
+}
+
 export interface SupplierOrderItemDTO {
   id: string;
   ingredientId: string;
@@ -27,6 +36,7 @@ export interface SupplierOrderItemDTO {
   sampleTopUpQuantity?: string;
   unit: string;
   note: string | null;
+  lots?: SupplierOrderItemLotDTO[];
 }
 
 export interface SupplierOrderSummaryDTO {
@@ -151,6 +161,8 @@ export interface SupplierIngredientOptionDTO {
   defaultUnit: string;
   categoryId: string | null;
   categoryName: string | null;
+  approvedSourceIds?: string[];
+  missingApprovedSources?: boolean;
 }
 
 export interface SupplierIngredientOptionListResponseDTO {
@@ -166,10 +178,13 @@ export interface SupplierSourceFacilityOptionDTO {
   id: string;
   facilityCode: string | null;
   name: string;
+  suspended?: boolean;
+  approved?: boolean;
 }
 
 export interface SupplierSourceFacilityOptionListResponseDTO {
   items: SupplierSourceFacilityOptionDTO[];
+  missingApprovedSources?: boolean;
   pagination: {
     page: number;
     limit: number;
@@ -190,6 +205,8 @@ export interface DeliveryLabelItemDTO {
   actualQuantity: string;
   unit: string;
   sourceFacility: DeliveryLabelSourceFacilityDTO;
+  /** Mã lô NCC đã khai cho dòng này (có thể nhiều lô); rỗng nếu chưa khai lô. */
+  lotCodes: string[];
   traceUrl: string;
   qrImageDataUrl: string;
 }

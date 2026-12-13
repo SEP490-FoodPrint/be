@@ -4,6 +4,8 @@ import test from "node:test";
 import {
   ChainReadCache,
   GAP_MESSAGES,
+  LINK_REASONS,
+  markPolicyOffLinks,
   classifyData,
   classifyLink,
   classifyTransaction,
@@ -328,6 +330,50 @@ void test("BC-08: khâu không ghi theo chính sách làm chuỗi thành PARTIAL
   );
   assert.equal(missing.chainResult, "PARTIALLY_VERIFIED");
   assert.match(missing.reason, /chưa có bằng chứng/);
+});
+
+void test("BC-08: liên kết tới khâu tắt theo chính sách đọc đúng là vậy, và không kéo kết luận về câu chung", () => {
+  const unpinned = {
+    result: "NOT_LINKED" as const,
+    reason: LINK_REASONS.NOT_LINKED,
+    sourceProofId: null,
+    sourceRecordId: "delivery-1",
+  };
+  const [marked] = markPolicyOffLinks([unpinned], new Set(["delivery-1"]));
+  assert.equal(marked.result, "SOURCE_POLICY_OFF");
+  assert.match(marked.reason, /theo chính sách của trường/);
+  // Nguồn khác, hoặc nguồn có bằng chứng, hoặc đã ghim hash: giữ nguyên.
+  assert.equal(
+    markPolicyOffLinks([unpinned], new Set(["other"]))[0].result,
+    "NOT_LINKED",
+  );
+  assert.equal(
+    markPolicyOffLinks(
+      [{ ...unpinned, sourceProofId: "proof-1" }],
+      new Set(["delivery-1"]),
+    )[0].result,
+    "NOT_LINKED",
+  );
+  assert.equal(
+    markPolicyOffLinks(
+      [{ ...unpinned, result: "SOURCE_MISSING" as const }],
+      new Set(["delivery-1"]),
+    )[0].result,
+    "SOURCE_MISSING",
+  );
+
+  const summary = summariseChain(
+    [
+      verified({
+        links: [{ status: "NOT_LINKED", result: "SOURCE_POLICY_OFF" }],
+      }),
+    ],
+    [gap("POLICY_OFF", "delivery-1")],
+  );
+  assert.equal(summary.linkIntegrity.policyOff, 1);
+  assert.equal(summary.linkIntegrity.notLinked, 0);
+  assert.equal(summary.chainResult, "PARTIALLY_VERIFIED");
+  assert.match(summary.reason, /không ghi blockchain theo chính sách/);
 });
 
 void test("BC-08: khâu thiếu không che sai lệch; chuỗi toàn khâu tắt thì nói rõ là theo chính sách", () => {

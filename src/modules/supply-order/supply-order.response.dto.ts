@@ -73,6 +73,8 @@ export interface SupplierOrderListItemResponseDTO {
   batchNo: number | null;
   batchLabel: string | null;
   orderProgress: SupplyOrderProgressResponseDTO | null;
+  /** ID chuyến bị từ chối mới nhất khi đơn đang cần NCC tạo chuyến giao lại. */
+  pendingRedeliveryId?: string | null;
   requestedDeliveryDate: string | null;
   sentAt: string | null;
   acceptedAt: string | null;

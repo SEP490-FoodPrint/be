@@ -4,6 +4,12 @@ export interface MenuApprovalDishResponseDTO {
   supplier: string | null;
   /** Món chỉ có ở nhóm suất riêng (không thuộc suất thường): tên các nhóm suất riêng. */
   specialPortionGroups?: string[];
+  /** Món thay thế cho món này ở nhóm suất riêng (dị ứng); món thay thế không xuất hiện thành dòng riêng. */
+  substituteDishes?: {
+    name: string;
+    description: string | null;
+    supplier: string | null;
+  }[];
 }
 
 export interface MenuApprovalDayResponseDTO {

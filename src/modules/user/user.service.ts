@@ -1,5 +1,5 @@
 import bcrypt from "bcryptjs";
-import type { PrismaClient } from "../../generated/prisma/client";
+import type { Prisma, PrismaClient } from "../../generated/prisma/client";
 import type { AuthPrincipal } from "../../types/auth";
 import { withSchoolTransaction } from "../../utils/authorization";
 import { getPrisma } from "../../utils/database";
@@ -49,6 +49,20 @@ export function createUserService(
   audit: AuditLogWriter = auditLogWriter,
 ) {
   const data = repository ?? createUserRepository(read);
+  async function assertSingleActiveBgh(
+    tx: Prisma.TransactionClient,
+    schoolId: string,
+    excludeUserId?: string,
+  ) {
+    if (
+      await data.findActiveSchoolManagementBoard(tx, schoolId, excludeUserId)
+    ) {
+      throw new HttpError(
+        409,
+        "Mỗi trường chỉ có một tài khoản Ban Giám Hiệu đang hoạt động.",
+      );
+    }
+  }
   /** Trường của tài khoản được ghi vào nhật ký (BC-07); mật khẩu không bao giờ có ở đây. */
   const accountFields: AuditFieldSpec[] = [
     { key: "fullName", label: "Họ tên" },
@@ -227,6 +241,9 @@ export function createUserService(
               "Vai trò không hợp lệ cho nhân sự trường học",
             );
           }
+          if (role.code === "SCHOOL_MANAGEMENT_BOARD") {
+            await assertSingleActiveBgh(tx, schoolId);
+          }
           const username =
             input.body.username?.trim() ||
             generateUsernameFromEmail(input.body.email);
@@ -332,6 +349,9 @@ export function createUserService(
                 "Vai trò không hợp lệ cho nhân sự trường học",
               );
             }
+            if (role.code === "SCHOOL_MANAGEMENT_BOARD") {
+              await assertSingleActiveBgh(tx, schoolId, input.params.userId);
+            }
             roleData = { roleId: role.id, roleCode: role.code };
           }
           const updated = await data.updateSchoolUser(tx, input.params.userId, {
@@ -402,6 +422,12 @@ export function createUserService(
               403,
               "Không thể thay đổi trạng thái tài khoản Quản trị trường",
             );
+          }
+          if (
+            targetUser.Role.code === "SCHOOL_MANAGEMENT_BOARD" &&
+            input.body.status === "ACTIVE"
+          ) {
+            await assertSingleActiveBgh(tx, schoolId, input.params.userId);
           }
           const updated = await data.updateSchoolUser(tx, input.params.userId, {
             status: input.body.status,

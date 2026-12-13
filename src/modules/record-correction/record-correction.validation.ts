@@ -1,5 +1,9 @@
 import { z } from "zod";
 import {
+  driverNameSchema,
+  driverPhoneSchema,
+} from "../supply-week/supply-week.validation";
+import {
   parseRequest,
   requestUuidSchema,
   requiredText,
@@ -16,6 +20,14 @@ const quantity = z
     error: "Số lượng phải lớn hơn 0",
   });
 
+/** Số suất phân bổ dương, tối đa 2 chữ số thập phân. */
+const portionCount = z
+  .number({ error: "Số suất phải là số" })
+  .positive({ error: "Số suất phải lớn hơn 0" })
+  .refine((value) => Math.round(value * 100) === value * 100, {
+    error: "Số suất tối đa 2 chữ số thập phân",
+  });
+
 const isoDay = z
   .string({ error: "Ngày phải có dạng YYYY-MM-DD" })
   .regex(/^\d{4}-\d{2}-\d{2}$/, { error: "Ngày phải có dạng YYYY-MM-DD" })
@@ -26,25 +38,54 @@ const isoDay = z
     { error: "Ngày không hợp lệ" },
   );
 
-const inspectionChange = z
+const isoDatetime = z
+  .string({ error: "Thời điểm phải theo định dạng ISO" })
+  .datetime({ offset: true, message: "Thời điểm không hợp lệ" });
+
+const declarationLotChange = z
   .strictObject({
     lotId: requestUuidSchema,
+    lotCode: requiredText(80).optional(),
     receivedQuantity: quantity.optional(),
     manufactureDate: isoDay.nullable().optional(),
     expiryDate: isoDay.nullable().optional(),
   })
   .refine(
-    (change) =>
-      change.receivedQuantity !== undefined ||
-      change.manufactureDate !== undefined ||
-      change.expiryDate !== undefined,
+    (lot) =>
+      lot.lotCode !== undefined ||
+      lot.receivedQuantity !== undefined ||
+      lot.manufactureDate !== undefined ||
+      lot.expiryDate !== undefined,
     { error: "Mỗi lô cần ít nhất một giá trị điều chỉnh" },
   );
 
-const cookingChange = z.strictObject({
-  ingredientLotId: requestUuidSchema,
+const declarationItemChange = z
+  .strictObject({
+    deliveryItemId: requestUuidSchema,
+    sourceFacilityId: requestUuidSchema.optional(),
+    lots: z
+      .array(declarationLotChange, { error: "Danh sách lô không hợp lệ" })
+      .min(1)
+      .max(50)
+      .optional(),
+  })
+  .refine(
+    (item) => item.sourceFacilityId !== undefined || item.lots !== undefined,
+    { error: "Mỗi dòng hàng cần ít nhất một thông tin điều chỉnh" },
+  );
+
+const allocationBatchEntry = z.strictObject({
+  cookingBatchId: requestUuidSchema,
   dishId: requestUuidSchema,
-  quantityUsed: quantity,
+  allocatedPortions: portionCount,
+});
+
+const allocationClassEntry = z.strictObject({
+  mealAllocationId: requestUuidSchema,
+  batches: z
+    .array(allocationBatchEntry, { error: "Danh sách mẻ phân bổ không hợp lệ" })
+    .min(1, { error: "Mỗi lớp cần ít nhất một mẻ phân bổ" })
+    .max(50, { error: "Tối đa 50 dòng mẻ mỗi lớp" }),
 });
 
 const reason = requiredText(255);
@@ -52,23 +93,82 @@ const reason = requiredText(255);
 export const correctionCreateSchema = z.discriminatedUnion(
   "kind",
   [
+    z
+      .strictObject({
+        kind: z.literal("DELIVERY_DECLARATION"),
+        recordId: requestUuidSchema,
+        reason,
+        vehiclePlate: requiredText(40).optional(),
+        driverName: driverNameSchema.nullable().optional(),
+        driverPhone: driverPhoneSchema.nullable().optional(),
+        items: z
+          .array(declarationItemChange, {
+            error: "Danh sách dòng hàng không hợp lệ",
+          })
+          .min(1)
+          .max(50)
+          .optional(),
+      })
+      .refine(
+        (v) =>
+          v.vehiclePlate !== undefined ||
+          v.driverName !== undefined ||
+          v.driverPhone !== undefined ||
+          v.items !== undefined,
+        { error: "Cần ít nhất một thông tin khai báo thay đổi" },
+      ),
+    z
+      .strictObject({
+        kind: z.literal("DELIVERY_INSPECTION"),
+        recordId: requestUuidSchema,
+        reason,
+        decision: z.enum(["APPROVE", "REJECT"], {
+          error: "Quyết định phải là APPROVE hoặc REJECT",
+        }),
+        inspectionNote: z
+          .string({ error: "Ghi chú kiểm nhận phải là chuỗi" })
+          .trim()
+          .max(500, { error: "Ghi chú kiểm nhận tối đa 500 ký tự" })
+          .nullable()
+          .optional(),
+        keepExistingPhoto: z.boolean().optional(),
+      })
+      .refine(
+        (v) =>
+          v.decision !== "REJECT" ||
+          (typeof v.inspectionNote === "string" &&
+            v.inspectionNote.trim().length > 0),
+        {
+          error: "Khi đổi sang Không đạt cần nhập ghi chú/lý do kiểm nhận.",
+          path: ["inspectionNote"],
+        },
+      ),
     z.strictObject({
-      kind: z.literal("DELIVERY_INSPECTION"),
+      kind: z.literal("RETAINED_SAMPLE"),
       recordId: requestUuidSchema,
       reason,
-      changes: z
-        .array(inspectionChange, { error: "Danh sách điều chỉnh không hợp lệ" })
-        .min(1, { error: "Cần ít nhất một điều chỉnh" })
-        .max(50, { error: "Tối đa 50 lô trong một yêu cầu" }),
+      storageUnitId: requestUuidSchema.optional(),
+      storageLocation: z
+        .string({ error: "Vị trí ngăn lưu không hợp lệ" })
+        .trim()
+        .regex(/^Ngăn [1-9]\d{0,2}$/, {
+          error: "Vị trí ngăn lưu phải có dạng 'Ngăn <số>'",
+        })
+        .optional(),
+      quantity: quantity.optional(),
+      sampledAt: isoDatetime.optional(),
     }),
     z.strictObject({
-      kind: z.literal("COOKING_BATCH"),
-      recordId: requestUuidSchema,
+      kind: z.literal("MEAL_DISTRIBUTION"),
+      subjectDate: isoDay,
+      mealType: requiredText(30),
       reason,
-      changes: z
-        .array(cookingChange, { error: "Danh sách điều chỉnh không hợp lệ" })
-        .min(1, { error: "Cần ít nhất một điều chỉnh" })
-        .max(50, { error: "Tối đa 50 lô trong một yêu cầu" }),
+      allocations: z
+        .array(allocationClassEntry, {
+          error: "Danh sách lớp phân bổ không hợp lệ",
+        })
+        .min(1, { error: "Cần ít nhất một lớp cần điều chỉnh phân bổ" })
+        .max(100, { error: "Tối đa 100 lớp trong một yêu cầu" }),
     }),
   ],
   { error: "Loại bản ghi điều chỉnh không hợp lệ" },
@@ -79,10 +179,22 @@ export const correctionParamsSchema = z.strictObject({
 });
 
 export const correctionRecordParamsSchema = z.strictObject({
-  kind: z.enum(["DELIVERY_INSPECTION", "COOKING_BATCH"], {
-    error: "Loại bản ghi điều chỉnh không hợp lệ",
-  }),
-  recordId: requestUuidSchema,
+  kind: z.enum(
+    [
+      "DELIVERY_DECLARATION",
+      "DELIVERY_INSPECTION",
+      "RETAINED_SAMPLE",
+      "MEAL_DISTRIBUTION",
+    ],
+    {
+      error: "Loại bản ghi điều chỉnh không hợp lệ",
+    },
+  ),
+  recordId: z
+    .string({ error: "Mã bản ghi không hợp lệ" })
+    .trim()
+    .min(1, { error: "Mã bản ghi không được để trống" })
+    .max(120, { error: "Mã bản ghi không hợp lệ" }),
 });
 
 export const correctionListQuerySchema = z.strictObject({
@@ -92,9 +204,17 @@ export const correctionListQuerySchema = z.strictObject({
     })
     .optional(),
   kind: z
-    .enum(["DELIVERY_INSPECTION", "COOKING_BATCH"], {
-      error: "Loại bản ghi điều chỉnh không hợp lệ",
-    })
+    .enum(
+      [
+        "DELIVERY_DECLARATION",
+        "DELIVERY_INSPECTION",
+        "RETAINED_SAMPLE",
+        "MEAL_DISTRIBUTION",
+      ],
+      {
+        error: "Loại bản ghi điều chỉnh không hợp lệ",
+      },
+    )
     .optional(),
   q: z
     .string()

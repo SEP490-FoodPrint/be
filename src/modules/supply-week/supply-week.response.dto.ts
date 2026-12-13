@@ -60,7 +60,7 @@ export interface SupplyWeekDayDTO {
   status: string;
   statusLabel: string;
   note: string | null;
-  /** BQL NL còn sửa được (chưa tới ngày giao, đơn chưa hoàn tất). */
+  /** BQL NL không sửa đơn ngày sau khi gửi (luôn false). */
   editable: boolean;
   delivery: {
     id: string;
@@ -74,6 +74,8 @@ export interface SupplyWeekDayDTO {
     arrivedAt: string | null;
     /** NCC còn sửa được nguồn cung/xe của chuyến (chưa hủy, trường chưa xác nhận xe đến). */
     supplierEditable: boolean;
+    /** Chuyến bị từ chối kiểm nhận và đơn còn lượt giao lại (<= 2). */
+    canRedeliver?: boolean;
     sources: {
       ingredientEntryId: string;
       sourceFacilityId: string | null;
@@ -106,6 +108,8 @@ export interface SupplyWeekResponseDTO {
   status: SupplyWeekStatus;
   statusLabel: string;
   createdAt: string;
+  /** True nếu có ít nhất 1 nguyên liệu chưa được đăng ký nguồn cung trong hợp đồng ACTIVE. */
+  missingApprovedSources?: boolean;
   days: SupplyWeekDayDTO[];
   /** Tổng cả tuần theo nguyên liệu và cơ sở cung ứng NCC đã chọn. */
   items: {
@@ -116,5 +120,8 @@ export interface SupplyWeekResponseDTO {
     total: string;
     sourceFacilityId: string | null;
     sourceFacilityName: string | null;
+    sourceSuspended?: boolean;
+    approvedSourceIds?: string[];
+    missingApprovedSources?: boolean;
   }[];
 }

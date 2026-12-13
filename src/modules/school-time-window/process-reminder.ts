@@ -2,7 +2,7 @@
 // Không truy cập DB: tính thời điểm đến hạn theo giờ Việt Nam, ngày học, vai trò nhận và nội dung email.
 import { createHash } from "node:crypto";
 import type { Prisma, SchoolProcess } from "../../generated/prisma/client";
-import type { LetterEmail } from "../../utils/branded-email";
+import { appAction, type LetterEmail } from "../../utils/branded-email";
 import { BATCH1_ATTENDANCE_LEAD_MINUTES, isBatch1Meal } from "./batch1-meal";
 import {
   formatDateDMY,
@@ -498,6 +498,25 @@ function truncateSubject(subject: string): string {
 }
 
 /** Nội dung email tiếng Việt của một cảnh báo; email thực đơn ghi hạn mong muốn nộp và hạn khoá hết Chủ nhật. */
+/** Nút trong email nhắc việc: dẫn tới màn của quy trình tương ứng (NCC nhận hàng vào màn đơn hàng cung ứng). */
+function reminderAction(process: SchoolProcess) {
+  switch (process) {
+    case "MENU_SUBMISSION":
+      return appAction("Soạn thực đơn tuần", "/school/menu-planning");
+    case "SUPPLY_REQUEST_BATCH_1":
+    case "SUPPLY_REQUEST_BATCH_2":
+      return appAction("Mở màn đặt hàng", "/school/ingredient-orders");
+    case "DELIVERY_RECEIPT_BATCH_1":
+    case "DELIVERY_RECEIPT_BATCH_2":
+      return appAction("Mở đơn hàng cung ứng", "/supplier/supply-orders");
+    case "MEAL_ATTENDANCE":
+    case "BATCH1_MEAL_ATTENDANCE":
+      return appAction("Mở màn điểm danh", "/school/daily-meal-confirmation");
+    default:
+      return appAction("Mở FoodPrint", "/");
+  }
+}
+
 export function buildProcessReminderEmail(
   reminder: DueProcessReminder,
   fullName: string,
@@ -523,6 +542,10 @@ export function buildProcessReminderEmail(
         title: subject,
         preheader: `Điểm danh các bữa ${mealDay} trước ${time} ${day}.`,
         greeting,
+        action: appAction(
+          "Mở màn điểm danh",
+          "/school/daily-meal-confirmation",
+        ),
         intro: [
           `Vui lòng điểm danh các bữa ${mealDay} của lớp (gồm ${meal}) trước ${time} ${day}. Điểm danh mở sau khi phân bổ xong các bữa của ngày học trước đó. Quá hạn, hệ thống tự lấy đủ sĩ số bán trú cho các bữa chưa chốt để đặt hàng Đợt 1.`,
           `Đây là lời nhắc trước hạn ${lead}.`,
@@ -553,6 +576,7 @@ export function buildProcessReminderEmail(
         title: subject,
         preheader: `Thực đơn tuần ${week} đã duyệt nhưng chưa có yêu cầu nhập hàng Đợt 1.`,
         greeting,
+        action: appAction("Mở màn đặt hàng", "/school/ingredient-orders"),
         intro: [
           `Thực đơn tuần ${week} của ${reminder.schoolName} đã được duyệt nhưng chưa có yêu cầu nhập hàng Đợt 1. Vui lòng tạo yêu cầu cho cả tuần; hạn giao mọi ngày là mốc "Nhận đơn hàng đợt 1" của trường.`,
           `Đây là lời nhắc trước mốc ${time} ${day} ${lead}.`,
@@ -586,6 +610,7 @@ export function buildProcessReminderEmail(
         title: subject,
         preheader: `Ban Giám hiệu mong muốn nhận thực đơn tuần ${week} trước ${deadline}.`,
         greeting,
+        action: appAction("Soạn thực đơn tuần", "/school/menu-planning"),
         intro: [
           `Ban Giám hiệu ${reminder.schoolName} mong muốn thực đơn tuần ${week} được tạo và gửi duyệt trước ${deadline}. Đây là lời nhắc trước hạn ${lead}.`,
         ],
@@ -622,6 +647,7 @@ export function buildProcessReminderEmail(
       title: subject,
       preheader: `${label} tại ${reminder.schoolName} ${startsAt} ${day}.`,
       greeting,
+      action: reminderAction(reminder.process),
       intro,
       fields: [
         { label: "Quy trình", value: label },

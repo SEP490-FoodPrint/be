@@ -52,13 +52,14 @@ export const supplyWeekSelect = {
         },
       },
       deliveries: {
-        where: { status: { notIn: ["CANCELLED", "REJECTED"] } },
-        orderBy: { createdAt: "desc" },
-        take: 1,
+        where: { status: { not: "CANCELLED" } },
+        orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+        take: 10,
         select: {
           id: true,
           deliveryNo: true,
           status: true,
+          replacesDeliveryId: true,
           expectedArrivalAt: true,
           arrivedAt: true,
           vehiclePlate: true,
@@ -266,22 +267,6 @@ export const supplyWeekRepository = {
     await tx.$queryRaw`SELECT id FROM foodprint.supply_request_weeks WHERE id = ${id}::uuid FOR UPDATE`;
   },
 
-  findDayRequest(tx: Tx, weekId: string, date: Date) {
-    return tx.supplyRequest.findFirst({
-      where: { weekId, requestedDeliveryDate: date },
-      select: {
-        id: true,
-        status: true,
-        note: true,
-        requestedDeliveryTime: true,
-        deliveries: {
-          where: { status: { notIn: ["CANCELLED", "REJECTED"] } },
-          select: { id: true, status: true },
-        },
-      },
-    });
-  },
-
   /** Mốc "Nhận đơn hàng đợt 1" của trường (BGH cấu hình ở Lịch nhắc việc); null nếu chưa cấu hình. */
   async deliveryReceiptTime(tx: Tx, schoolId: string) {
     const row = await tx.schoolProcessWindow.findUnique({
@@ -291,31 +276,6 @@ export const supplyWeekRepository = {
       select: { timeOfDay: true },
     });
     return row?.timeOfDay ?? null;
-  },
-
-  updateDayRequest(
-    tx: Tx,
-    id: string,
-    data: { note?: string | null; reopen: boolean },
-  ) {
-    return tx.supplyRequest.update({
-      where: { id },
-      data: {
-        ...(data.note !== undefined ? { note: data.note } : {}),
-        ...(data.reopen
-          ? { status: "SENT", acceptedByUserId: null, acceptedAt: null }
-          : {}),
-      },
-      select: { id: true },
-    });
-  },
-
-  /** Hủy phiếu giao chưa xuất của đơn ngày (NCC phải tiếp nhận lại). */
-  cancelPreparingDeliveries(tx: Tx, supplyRequestId: string) {
-    return tx.delivery.updateMany({
-      where: { supplyRequestId, status: "PREPARING", expectedArrivalAt: null },
-      data: { status: "CANCELLED" },
-    });
   },
 
   pendingRequests(tx: Tx, weekId: string, fromDate: Date) {
@@ -418,6 +378,7 @@ export const supplyWeekRepository = {
         deliveryItems: {
           select: {
             id: true,
+            ingredientId: true,
             ingredientEntryId: true,
             sourceFacilityId: true,
             ingredientNameSnapshot: true,
@@ -468,6 +429,11 @@ export const supplyWeekRepository = {
         status: "PREPARING",
         workflowVersion: 2,
         traceabilityVersion: 1,
+        replacesDeliveryId: null,
+        OR: [
+          { preparationStage: null },
+          { preparationStage: "READY_TO_DISPATCH" },
+        ],
         expectedArrivalAt: null,
         vehiclePlate: null,
         SupplyRequest: {

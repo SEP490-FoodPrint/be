@@ -168,6 +168,7 @@ export async function queueRequesterEmail(
           }
         : null,
       appUrl: readEmailAppUrl(),
+      complaintId,
     },
     { logoUrl: readEmailLogoUrl() },
   );

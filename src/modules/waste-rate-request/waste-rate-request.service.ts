@@ -14,10 +14,8 @@ import {
   type WasteRateRequestRow,
 } from "./waste-rate-request.repository";
 import type {
-  WasteRateRequestApproveRequestDTO,
   WasteRateRequestCreateRequestDTO,
   WasteRateRequestListQueryRequestDTO,
-  WasteRateRequestRejectRequestDTO,
 } from "./waste-rate-request.request.dto";
 import type {
   WasteRateItemApplyStatus,
@@ -26,19 +24,16 @@ import type {
   WasteRateRequestStatus,
 } from "./waste-rate-request.response.dto";
 
-/** Bếp: gửi / huỷ đề xuất, xem lịch sử. */
+/** Bếp tự quản lý tỷ lệ hao hụt: lưu thay đổi và xem lịch sử (không còn bước BGH duyệt). */
 export const WASTE_RATE_MANAGE_PERMISSION = "ingredient_waste_rate.manage";
-/** BGH: duyệt / từ chối, xem lịch sử. */
-export const WASTE_RATE_APPROVE_PERMISSION = "ingredient_waste_rate.approve";
+
+/** Lý do mặc định khi Bếp không nhập. */
+export const WASTE_RATE_DEFAULT_REASON = "Bếp cập nhật tỷ lệ hao hụt";
 
 const DEFAULT_LIMIT = 20;
 
 function schoolOf(principal: AuthPrincipal) {
-  assertPermission(
-    principal,
-    WASTE_RATE_MANAGE_PERMISSION,
-    WASTE_RATE_APPROVE_PERMISSION,
-  );
+  assertPermission(principal, WASTE_RATE_MANAGE_PERMISSION);
   if (principal.orgType !== "SCHOOL" || !principal.schoolId)
     throw new HttpError(403, "Thao tác yêu cầu phạm vi trường đã xác thực");
   return principal.schoolId;
@@ -91,36 +86,6 @@ export function createWasteRateRequestService(
     return row;
   }
 
-  async function close(
-    principal: AuthPrincipal,
-    permission: string,
-    id: string,
-    data: Parameters<WasteRateRequestRepository["closePending"]>[3],
-    after?: Parameters<typeof withSchoolTransaction>[3],
-  ): Promise<WasteRateRequestDTO> {
-    return withSchoolTransaction(
-      await connect(),
-      principal,
-      permission,
-      async (tx, actor, schoolId) => {
-        await found(tx, schoolId, id);
-        const count = await repository.closePending(tx, schoolId, id, {
-          ...data,
-          ...(data.status === "CANCELLED"
-            ? {}
-            : { reviewedByUserId: actor.id, reviewedAt: now() }),
-        });
-        if (!count)
-          throw new HttpError(
-            409,
-            "Đề xuất đã được xử lý, vui lòng tải lại trang",
-          );
-        if (after) await after(tx, actor, schoolId);
-        return toWasteRateRequestDto(await found(tx, schoolId, id));
-      },
-    );
-  }
-
   return {
     async list(
       query: WasteRateRequestListQueryRequestDTO,
@@ -154,7 +119,10 @@ export function createWasteRateRequestService(
       );
     },
 
-    /** Bếp gửi một đề xuất gồm nhiều nguyên liệu (TASK-30 Q3); mỗi trường tối đa một đề xuất chờ. */
+    /**
+     * Bếp lưu một lần nhiều nguyên liệu: lưu thành một dòng lịch sử rồi áp dụng ngay. Nguyên liệu đang khoá (có đơn
+     * hoặc mẻ của ngày chưa phân bổ xong) giữ ở trạng thái chờ và tự áp dụng khi mở khoá (TASK-30 Q2).
+     */
     async create(
       input: WasteRateRequestCreateRequestDTO,
       principal: AuthPrincipal,
@@ -164,11 +132,6 @@ export function createWasteRateRequestService(
         principal,
         WASTE_RATE_MANAGE_PERMISSION,
         async (tx, actor, schoolId) => {
-          if (await repository.findPendingId(tx, schoolId))
-            throw new HttpError(
-              409,
-              "Trường đang có một đề xuất tỷ lệ hao hụt chờ BGH duyệt. Vui lòng chờ duyệt hoặc huỷ đề xuất đó trước.",
-            );
           const entries = await repository.findActiveEntries(
             tx,
             schoolId,
@@ -192,62 +155,33 @@ export function createWasteRateRequestService(
           if (!items.length)
             throw new HttpError(
               400,
-              "Đề xuất chưa có tỷ lệ nào khác với số đang áp dụng",
+              "Chưa có tỷ lệ nào khác với số đang áp dụng",
             );
-          return toWasteRateRequestDto(
-            await repository.create(tx, {
-              schoolId,
-              reason: input.reason,
-              requestedByUserId: actor.id,
-              items,
-            }),
-          );
-        },
-      );
-    },
-
-    cancel(id: string, principal: AuthPrincipal) {
-      return close(principal, WASTE_RATE_MANAGE_PERMISSION, id, {
-        status: "CANCELLED",
-      });
-    },
-
-    /** BGH duyệt cả đề xuất; nguyên liệu không khoá áp dụng ngay, còn lại chờ mở khoá (Q2). */
-    approve(
-      id: string,
-      input: WasteRateRequestApproveRequestDTO,
-      principal: AuthPrincipal,
-    ) {
-      return close(
-        principal,
-        WASTE_RATE_APPROVE_PERMISSION,
-        id,
-        { status: "APPROVED", reviewNote: input.note || null },
-        async (tx, actor, schoolId) => {
-          const row = await found(tx, schoolId, id);
+          const created = await repository.create(tx, {
+            schoolId,
+            reason: input.reason || WASTE_RATE_DEFAULT_REASON,
+            requestedByUserId: actor.id,
+            items,
+          });
+          // Không còn bước duyệt: ghi nhận Bếp là người quyết định rồi áp dụng.
+          await repository.closePending(tx, schoolId, created.id, {
+            status: "APPROVED",
+            reviewedByUserId: actor.id,
+            reviewedAt: now(),
+          });
           await repository.supersedeOlderWaiting(
             tx,
             schoolId,
-            id,
-            row.items.map((item) => item.ingredientEntryId),
+            created.id,
+            items.map((item) => item.ingredientEntryId),
           );
           await apply(tx, schoolId, actor, { now: now() });
+          return toWasteRateRequestDto(await found(tx, schoolId, created.id));
         },
       );
     },
 
-    reject(
-      id: string,
-      input: WasteRateRequestRejectRequestDTO,
-      principal: AuthPrincipal,
-    ) {
-      return close(principal, WASTE_RATE_APPROVE_PERMISSION, id, {
-        status: "REJECTED",
-        reviewNote: input.note,
-      });
-    },
-
-    /** Job định kỳ: áp dụng các dòng đã duyệt của nguyên liệu vừa mở khoá. */
+    /** Job định kỳ: áp dụng các dòng đã lưu nhưng đang chờ của nguyên liệu vừa mở khoá. */
     async applyDue(): Promise<number> {
       const db = await connect();
       const schools = await withReadTransaction(
@@ -256,7 +190,7 @@ export function createWasteRateRequestService(
       );
       let applied = 0;
       for (const schoolId of schools) {
-        // Khoá dòng trường như các thao tác duyệt để job và BGH không áp dụng trùng một dòng.
+        // Khoá dòng trường như thao tác lưu của Bếp để job và Bếp không áp dụng trùng một dòng.
         const result = await db.$transaction(
           async (tx) => {
             await repository.lockSchool(tx, schoolId);

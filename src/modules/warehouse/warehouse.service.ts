@@ -64,7 +64,10 @@ export function createWarehouseService(
             ...listWindow(query),
             where,
             select: warehouseLotSelect,
-            orderBy: [{ createdAt: "desc" }],
+            orderBy: [
+              { expiryDate: { sort: "asc", nulls: "last" } },
+              { createdAt: "desc" },
+            ],
           }),
         query,
       );

@@ -9,6 +9,7 @@ import { createSupplierEnforcementController } from "./supplier-enforcement.cont
 import {
   DECIDE_PERMISSION,
   REQUEST_PERMISSION,
+  SUSPEND_SOURCE_PERMISSION,
   supplierEnforcementService,
   type SupplierEnforcementService,
 } from "./supplier-enforcement.service";
@@ -30,7 +31,7 @@ export function createSupplierEnforcementRouter(
   return router;
 }
 
-/** PR6b: gắn cùng mount `/api/food-safety-incidents` (đề nghị của ATTP). */
+/** PR6b + GĐ3: gắn cùng mount `/api/food-safety-incidents` (quyết định nguồn cung / đề nghị chế tài của ATTP). */
 export function createIncidentEnforcementRouter(
   service: SupplierEnforcementService = supplierEnforcementService,
   authHandler: RequestHandler = authenticate,
@@ -40,7 +41,7 @@ export function createIncidentEnforcementRouter(
   router.post(
     "/:id/enforcement-actions",
     authHandler,
-    requirePermission(REQUEST_PERMISSION),
+    requirePermission(REQUEST_PERMISSION, SUSPEND_SOURCE_PERMISSION),
     controller.request,
   );
   return router;

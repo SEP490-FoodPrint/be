@@ -687,6 +687,38 @@ void test("registration query validation preserves optional pagination, strict i
   }
 });
 
+void test("registration query validation accepts status, request type and date filters", () => {
+  assert.deepEqual(
+    validateRegistrationListQuery({
+      status: "PENDING",
+      requestType: "SCHOOL",
+      fromDate: "2026-12-01",
+      toDate: "2026-12-31",
+    }),
+    {
+      page: 1,
+      limit: 20,
+      status: "PENDING",
+      requestType: "SCHOOL",
+      fromDate: "2026-12-01",
+      toDate: "2026-12-31",
+    },
+  );
+  for (const query of [
+    { status: "DONE" },
+    { requestType: "AUTHORITY" },
+    { fromDate: "01/12/2026" },
+    { toDate: "2026-13-40" },
+  ]) {
+    assert.throws(
+      () => validateRegistrationListQuery(query),
+      (error: unknown) =>
+        error instanceof RegistrationValidationError &&
+        error.statusCode === 400,
+    );
+  }
+});
+
 void test("registration validation reports multiple fields without reflecting input values", () => {
   assert.throws(
     () =>

@@ -37,3 +37,11 @@
 - [x] T001 `readClientOrigin` và đổi link email sang cổng FE — FR-001
 - [x] T002 Template email 600px responsive — FR-002
 - [x] T003 Test `tests/complaint-email.test.ts` (cập nhật và thêm) — SC-001
+
+## 9. Quy chế điều chỉnh 4 quy trình niêm phong blockchain (hạn 2 ngày)
+
+- [x] T001 Cập nhật `prisma/schema.prisma` và tạo migration SQL mới cho `record_corrections`, `blockchain_proofs`, `permissions` — FR-001..FR-005
+- [x] T002 Cập nhật `blockchain-proof` (`prepareCorrection`, `rebuild`, `verification`) hỗ trợ đủ 4 loại và kiểm chứng bản ghi điều chỉnh — FR-006
+- [x] T003 Cập nhật `record-correction` (validation, DTO, repository, service, controller, routes) cho 4 quy trình (2 ngày, bỏ `COOKING_BATCH`, Admin NCC tự duyệt `DELIVERY_DECLARATION`) và khóa sửa thẳng ở `supply-week.service.ts` — FR-001..FR-005
+- [x] T004 Cập nhật / bổ sung unit tests (`record-correction.test.ts`, `school-overview.test.ts`) và chạy `npm run lint`, `npm run typecheck`, `npm run build`, `npm run test:unit`, `prisma migrate deploy` trên `foodprint_e2e` — SC-001
+- [x] T005 Cập nhật FE cho 4 quy trình (gửi & duyệt ở NCC, kiểm nhận, lưu mẫu, phân bổ, BGH `/school/record-corrections`) — FR-002..FR-005

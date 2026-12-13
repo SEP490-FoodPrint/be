@@ -42,3 +42,14 @@
 
 - `config/env.ts`: `readClientOrigin()` đọc `CLIENT_URL` (mặc định 3001, HTTP(S) origin, production HTTPS). `utils/branded-email.ts` (`readEmailAppUrl`), `menu-notification.service.ts` và `supply-round-notification.ts` (`appLink`) dùng nó thay cho `readPublicTraceOrigin`.
 - `utils/branded-email.ts`: khung 600px co theo màn hình, media query ≤480px và ≥1024px, chữ và nút to hơn.
+
+## 8 & 9. Quy chế điều chỉnh 4 quy trình niêm phong blockchain (hạn 2 ngày)
+
+- **Prisma & Migration**: mở rộng `record_corrections` (`school_id` nullable, thêm `supplier_id`, `retained_food_sample_id`, `meal_type`, `subject_date`), nới `ck_record_corrections_kind` / `ck_record_corrections_four_eyes` (cho phép Admin NCC tự thông qua `DELIVERY_DECLARATION`), thêm unique index `PENDING` cho từng loại, và mở rộng `chk_blockchain_proofs_event` (`DELIVERY_DECLARATION` & `RETAINED_SAMPLE` `STORED` cho `version >= 1`). Thêm quyền `supplier_delivery_correction.request` / `approve`.
+- **Blockchain Proof (`blockchain-proof.service.ts` / `repository.ts`)**: mở rộng `prepareCorrection` hỗ trợ cả 4 loại (`delivery-declarations`, `deliveries`, `retained-samples`, `meal-distributions`), `rebuild` trả `SNAPSHOT` cho bản cũ bị điều chỉnh thay thế, và `unapprovedCorrection` kiểm chứng đủ 4 loại.
+- **Record Correction (`record-correction/`)**:
+  - `CORRECTION_WINDOW_DAYS = 2`.
+  - Hỗ trợ luồng trường học (`DELIVERY_INSPECTION`, `RETAINED_SAMPLE`, `MEAL_DISTRIBUTION`) và luồng NCC (`DELIVERY_DECLARATION` — liệt kê/duyệt/từ chối/rút phía NCC; Admin NCC gửi thì tự `APPROVED`).
+  - Gỡ bỏ `prepareDeliveryRedeclared` tự động ở `supply-week.service.ts` khi đang `IN_TRANSIT` (chuyển sang đi qua `record-correction`).
+- **Frontend (`fe/src`)**:
+  - Bổ sung form/nút gửi yêu cầu điều chỉnh và màn duyệt phía NCC (`/supplier/record-corrections`) + trường học (`DELIVERY_INSPECTION` đổi quyết định, `RETAINED_SAMPLE` đổi tủ/ngăn/ảnh/số lượng, `MEAL_DISTRIBUTION` đổi phân bổ giữa các lớp) + BGH `/school/record-corrections` hiển thị & duyệt đủ 3 loại phía trường.
