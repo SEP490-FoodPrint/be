@@ -78,6 +78,19 @@ void test("create rejects server-owned fields and HEALTH_ISSUE (Q21)", () => {
   };
   assert.deepEqual(validateCreateComplaint(valid), valid);
   assert.equal(
+    validateCreateComplaint({
+      complaintType: "OTHER",
+      title: "Góp ý chung về bếp ăn",
+      description: "Mong nhà trường bổ sung thêm khay inox.",
+    }).dailyMealPortionId,
+    undefined,
+  );
+  assert.equal(
+    validateCreateComplaint({ ...valid, dailyMealPortionId: "" })
+      .dailyMealPortionId,
+    undefined,
+  );
+  assert.equal(
     validateCreateComplaint({ ...valid, title: "  Cơm bị sống  " }).title,
     "Cơm bị sống",
   );

@@ -113,10 +113,12 @@ export function createFeedbackRepository() {
                   mealComplaint: {
                     is: {
                       DailyMealPortion: {
-                        Class: {
-                          name: {
-                            contains: query.search,
-                            mode: "insensitive",
+                        is: {
+                          Class: {
+                            name: {
+                              contains: query.search,
+                              mode: "insensitive",
+                            },
                           },
                         },
                       },
@@ -201,7 +203,7 @@ export function createFeedbackRepository() {
         senderUserId: string;
         senderRoleCode: string;
         schoolId: string;
-        dailyMealPortionId: string;
+        dailyMealPortionId?: string | null;
         complaintType: MealComplaintTypeValue;
       },
     ) {
@@ -218,7 +220,7 @@ export function createFeedbackRepository() {
           mealComplaint: {
             create: {
               schoolId: data.schoolId,
-              dailyMealPortionId: data.dailyMealPortionId,
+              dailyMealPortionId: data.dailyMealPortionId ?? null,
               complaintType: data.complaintType,
             },
           },

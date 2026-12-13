@@ -23,7 +23,7 @@ export interface ComplaintResponseDTO extends TicketFieldsDTO {
     academicYear: string | null;
     mealDate: string;
     mealType: string;
-  };
+  } | null;
   /** C05 sinh từ đơn này sau khi phụ huynh "Chuyển ATTP" (specs/authority-complaints). */
   escalatedAuthorityComplaint: { id: string; code: string } | null;
 }

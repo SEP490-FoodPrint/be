@@ -1926,7 +1926,7 @@ void test("authorization with real PostgreSQL, scoped HTTP APIs and concurrent a
       assert.match(sent.code, /^FP-MC-[0-9]{5}$/);
       assert.equal(sent.title, "Bữa ăn có dị vật");
       assert.deepEqual(sent.attachments, []);
-      assert.equal(sent.meal.dailyMealPortionId, classB);
+      assert.equal(sent.meal?.dailyMealPortionId, classB);
       const teacherSent = await feedback.create(
         { ...input, dailyMealPortionId: classA },
         teacherPrincipal,
