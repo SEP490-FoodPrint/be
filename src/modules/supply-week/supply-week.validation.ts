@@ -60,17 +60,6 @@ export const supplyWeekParamsSchema = z.strictObject({
   id: requestUuidSchema,
 });
 
-export const supplyWeekDayParamsSchema = z.strictObject({
-  id: requestUuidSchema,
-  date: isoDateSchema,
-});
-
-export const supplyWeekDayUpdateBodySchema = z
-  .strictObject({
-    note: noteSchema,
-  })
-  .refine((value) => value.note !== undefined, "Không có thông tin cần sửa");
-
 /** Tên người: chữ cái (có dấu), khoảng trắng, dấu chấm, gạch nối, nháy đơn; bắt đầu bằng chữ cái. */
 export const DRIVER_NAME_PATTERN = /^\p{L}[\p{L}\p{M} .'-]*$/u;
 /** Di động Việt Nam sau khi chuẩn hóa: 0 + đầu số 3/5/7/8/9 + 8 số. */
@@ -167,10 +156,6 @@ export const validateSupplyWeekCreateBody = (value: unknown) =>
   parseRequest(supplyWeekCreateBodySchema, value);
 export const validateSupplyWeekParams = (value: unknown) =>
   parseRequest(supplyWeekParamsSchema, value);
-export const validateSupplyWeekDayParams = (value: unknown) =>
-  parseRequest(supplyWeekDayParamsSchema, value);
-export const validateSupplyWeekDayUpdateBody = (value: unknown) =>
-  parseRequest(supplyWeekDayUpdateBodySchema, value);
 export const validateSupplyWeekAcceptBody = (value: unknown) =>
   parseRequest(supplyWeekAcceptBodySchema, value);
 export const validateSupplyWeekEmptyQuery = (value: unknown) =>

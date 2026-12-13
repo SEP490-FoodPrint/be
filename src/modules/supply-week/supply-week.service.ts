@@ -46,8 +46,6 @@ import {
 import type {
   SupplyWeekAcceptRequestDTO,
   SupplyWeekCreateRequestDTO,
-  SupplyWeekDayParamsRequestDTO,
-  SupplyWeekDayUpdateRequestDTO,
   SupplyWeekDeliveryParamsRequestDTO,
   SupplyWeekDeliveryUpdateRequestDTO,
   SupplyWeekListQueryRequestDTO,
@@ -165,7 +163,7 @@ function supplierCanEdit(delivery: { status: string; arrivedAt: Date | null }) {
 
 export function mapSupplyWeek(
   row: SupplyWeekRow,
-  today: Date,
+  _today?: Date,
 ): SupplyWeekResponseDTO {
   const days: SupplyWeekDayDTO[] = row.requests.flatMap((request) => {
     if (!request.requestedDeliveryDate) return [];
@@ -197,10 +195,7 @@ export function mapSupplyWeek(
             ? getDeliveryStatusLabel(delivery.status)
             : (REQUEST_STATUS_LABELS[request.status] ?? request.status),
         note: request.note,
-        editable:
-          request.requestedDeliveryDate > today &&
-          OPEN_REQUEST_STATUSES.includes(request.status) &&
-          (!delivery || delivery.status === "PREPARING"),
+        editable: false,
         delivery: delivery
           ? {
               id: delivery.id,
@@ -753,65 +748,6 @@ export function createSupplyWeekService(overrides: Partial<Dependencies> = {}) {
       const db = await databaseOperation(deps.connect);
       return databaseOperation(() =>
         readWeek(db, { AND: [scope, { id: params.id }] }),
-      );
-    },
-
-    async updateDay(
-      principal: AuthPrincipal,
-      params: SupplyWeekDayParamsRequestDTO,
-      body: SupplyWeekDayUpdateRequestDTO,
-    ): Promise<SupplyWeekResponseDTO> {
-      const db = await databaseOperation(deps.connect);
-      return withSchoolTransaction(
-        db,
-        principal,
-        "supply_request.create",
-        async (tx, _actor, schoolId) => {
-          const week = await deps.repository.find(tx, {
-            id: params.id,
-            schoolId,
-          });
-          if (!week)
-            throw new HttpError(404, "Không tìm thấy yêu cầu nhập hàng tuần");
-          await deps.repository.lockWeek(tx, week.id);
-          const date = dateOnly(params.date);
-          if (date <= vietnamToday(deps.now()))
-            throw new HttpError(
-              409,
-              "Chỉ sửa được ngày giao chưa tới (từ ngày mai trở đi).",
-            );
-          const request = await deps.repository.findDayRequest(
-            tx,
-            week.id,
-            date,
-          );
-          if (!request)
-            throw new HttpError(404, "Yêu cầu tuần không có ngày giao này");
-          if (!OPEN_REQUEST_STATUSES.includes(request.status))
-            throw new HttpError(409, "Đơn của ngày này không còn sửa được.");
-          const noteChanged =
-            body.note !== undefined && body.note !== request.note;
-          if (noteChanged) {
-            const reopen = request.status !== "SENT";
-            if (reopen) {
-              if (
-                request.deliveries.some(
-                  (delivery) => delivery.status !== "PREPARING",
-                )
-              )
-                throw new HttpError(
-                  409,
-                  "Phiếu giao của ngày này đã xuất, không sửa được.",
-                );
-              await deps.repository.cancelPreparingDeliveries(tx, request.id);
-            }
-            await deps.repository.updateDayRequest(tx, request.id, {
-              note: body.note,
-              reopen,
-            });
-          }
-          return readWeek(tx, { id: week.id });
-        },
       );
     },
 

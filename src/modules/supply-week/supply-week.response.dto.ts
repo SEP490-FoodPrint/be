@@ -60,7 +60,7 @@ export interface SupplyWeekDayDTO {
   status: string;
   statusLabel: string;
   note: string | null;
-  /** BQL NL còn sửa được (chưa tới ngày giao, đơn chưa hoàn tất). */
+  /** BQL NL không sửa đơn ngày sau khi gửi (luôn false). */
   editable: boolean;
   delivery: {
     id: string;

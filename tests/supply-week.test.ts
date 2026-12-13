@@ -18,7 +18,6 @@ import {
 import {
   validateSupplyWeekAcceptBody,
   validateSupplyWeekCreateBody,
-  validateSupplyWeekDayUpdateBody,
   validateSupplyWeekDeliveryUpdateBody,
 } from "../src/modules/supply-week/supply-week.validation";
 
@@ -180,7 +179,6 @@ function fakeStore(
     requests: [] as Request[],
     sources: [] as { ingredientEntryId: string; sourceFacilityId: string }[],
     savedDays: [] as string[],
-    cancelled: [] as string[],
     deliveries: [] as Record<string, unknown>[],
   };
   const row = () => ({
@@ -286,40 +284,6 @@ function fakeStore(
     lockSchool: () => Promise.resolve(),
     lockWeek: () => Promise.resolve(),
     lockSchoolWeek: () => Promise.resolve(),
-    findDayRequest: (_tx: unknown, _weekId: string, date: Date) => {
-      const r = state.requests.find(
-        (request) => request.requestedDeliveryDate.getTime() === date.getTime(),
-      );
-      return Promise.resolve(
-        r
-          ? {
-              id: r.id,
-              status: r.status,
-              note: r.note,
-              requestedDeliveryTime: r.requestedDeliveryTime,
-              deliveries: r.deliveries.filter((d) => d.status !== "CANCELLED"),
-            }
-          : null,
-      );
-    },
-    updateDayRequest: (
-      _tx: unknown,
-      id: string,
-      data: { note?: string | null; reopen: boolean },
-    ) => {
-      const r = state.requests.find((request) => request.id === id)!;
-      if (data.note !== undefined) r.note = data.note;
-      if (data.reopen) r.status = "SENT";
-      return Promise.resolve({ id });
-    },
-    cancelPreparingDeliveries: (_tx: unknown, id: string) => {
-      const r = state.requests.find((request) => request.id === id)!;
-      for (const d of r.deliveries) {
-        d.status = "CANCELLED";
-        state.cancelled.push(d.id);
-      }
-      return Promise.resolve({ count: r.deliveries.length });
-    },
     pendingRequests: (_tx: unknown, _weekId: string, from: Date) =>
       Promise.resolve(
         state.requests
@@ -495,15 +459,6 @@ void test("validation: tuần bắt đầu Thứ Hai, không nhận giờ giao t
       }),
     { statusCode: 400 },
   );
-  // Sửa ngày chỉ đổi ghi chú (giờ giao theo mốc của BGH); gửi chuỗi rỗng là xóa.
-  assert.throws(
-    () => validateSupplyWeekDayUpdateBody({ deliveryTime: "07:00" }),
-    {
-      statusCode: 400,
-    },
-  );
-  assert.throws(() => validateSupplyWeekDayUpdateBody({}), { statusCode: 400 });
-  assert.equal(validateSupplyWeekDayUpdateBody({ note: "" }).note, null);
 });
 
 void test("nhu cầu tuần: chặn khi còn thực đơn chưa duyệt", async () => {
@@ -685,67 +640,6 @@ void test("NCC tiếp nhận phải chọn cơ sở cung ứng cho mọi nguyên
     { statusCode: 400 },
   );
   assert.equal(store.state.deliveries.length, 0);
-});
-
-void test("sửa ngày đã tiếp nhận: hủy phiếu giao chưa xuất, ngày quay về chờ NCC tiếp nhận lại", async () => {
-  const store = fakeStore();
-  await service(store).create(staff, createBody);
-  await service(store).accept(
-    supplierUser,
-    { id: WEEK_ID },
-    {
-      vehiclePlate: "51C",
-      driverName: "Nguyễn Văn Tài",
-      driverPhone: "0912345678",
-      sources: [{ ingredientEntryId: ENTRY, sourceFacilityId: FACILITY }],
-    },
-  );
-  const week = await service(store).updateDay(
-    staff,
-    { id: WEEK_ID, date: "2026-12-08" },
-    { note: "Giao cổng sau" },
-  );
-  assert.deepEqual(store.state.cancelled, ["d-r2"]);
-  const day = week.days.find((d) => d.date === "2026-12-08")!;
-  assert.equal(day.status, "SENT");
-  assert.equal(day.note, "Giao cổng sau");
-  assert.equal(day.deliveryTime, "06:15");
-  assert.equal(week.status, "WAITING_SUPPLIER");
-  // Ghi chú giữ nguyên: không hủy gì thêm.
-  await service(store).updateDay(
-    staff,
-    { id: WEEK_ID, date: "2026-12-09" },
-    { note: null },
-  );
-  assert.deepEqual(store.state.cancelled, ["d-r2"]);
-  // NCC tiếp nhận lại chỉ tạo phiếu giao cho ngày bị sửa.
-  await service(store).accept(
-    supplierUser,
-    { id: WEEK_ID },
-    {
-      vehiclePlate: "51C",
-      driverName: "Nguyễn Văn Tài",
-      driverPhone: "0912345678",
-      sources: [{ ingredientEntryId: ENTRY, sourceFacilityId: FACILITY }],
-    },
-  );
-  assert.equal(store.state.deliveries.length, 4);
-});
-
-void test("không sửa được ngày giao là hôm nay hoặc đã qua", async () => {
-  const store = fakeStore();
-  await service(store).create(staff, createBody);
-  const late = service(store, {
-    now: () => new Date("2026-12-08T01:00:00.000Z"),
-  });
-  await assert.rejects(
-    late.updateDay(
-      staff,
-      { id: WEEK_ID, date: "2026-12-08" },
-      { note: "Giao sớm" },
-    ),
-    { statusCode: 409, message: /chưa tới/ },
-  );
 });
 
 void test("tới ngày giao: phiếu giao tự chuyển đang giao với giờ đến của ngày và biển số tuần", async () => {
@@ -1159,6 +1053,7 @@ void test("dueDeliveries bỏ qua chuyến giao lại và chuyến đang chờ l
     arrivedAt: null,
   });
   const replaced = mapSupplyWeek(baseRow, new Date("2026-12-06T00:00:00.000Z"));
+  assert.equal(replaced.days[0].editable, false);
   assert.equal(replaced.days[0].delivery?.id, "del-rep-1");
   assert.equal(replaced.days[0].delivery?.canRedeliver, undefined);
 });
