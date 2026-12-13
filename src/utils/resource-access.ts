@@ -130,9 +130,16 @@ export const RESOURCE_PERMISSIONS = {
   "supplier-enforcement": [
     "supplier_enforcement.request",
     "supplier_enforcement.decide",
+    "supplier_enforcement.suspend_source",
   ],
   "food-analysis": ["food_analysis_result.view"],
   "school-alert": ["school_alert.view"],
+  "contract-source-request": [
+    "contract_source.request",
+    "contract_source.approve",
+    "supplier_relationship.view",
+    "supplier_relationship.manage",
+  ],
   "menu-review": ["menu.view", "menu.review", "menu.approve"],
   traceability: ["traceability.view"],
 } as const;
@@ -307,7 +314,28 @@ export const listScopes = {
       throw new HttpError(403, "Vai trò không được phép xem sự cố");
     if (p.orgType === "SCHOOL" && p.role === ROLES.SCHOOL_MANAGEMENT_BOARD)
       return { schoolId: school(p) };
-    // Q23: người báo (PH/GVCN) chỉ theo dõi hồ sơ mình báo; không thấy hồ sơ BGH tự lập.
+    // GVCN xem phiếu mình báo hoặc phiếu gắn lớp mình đang chủ nhiệm; PH chỉ xem phiếu mình báo.
+    if (p.orgType === "SCHOOL" && p.role === ROLES.HOMEROOM_TEACHER)
+      return {
+        schoolId: school(p),
+        OR: [
+          {
+            reportedByUserId: p.id,
+            source: { in: ["PARENT_REPORT", "TEACHER_REPORT"] },
+          },
+          {
+            classes: {
+              some: {
+                Class: {
+                  homeroomAssignments: {
+                    some: { teacherUserId: p.id, endedAt: null },
+                  },
+                },
+              },
+            },
+          },
+        ],
+      };
     if (p.orgType === "SCHOOL")
       return {
         schoolId: school(p),
@@ -514,6 +542,23 @@ export const listScopes = {
     assertPermission(p, ...RESOURCE_PERMISSIONS["school-alert"]);
     if (p.orgType === "SYSTEM") return {};
     if (p.orgType === "SCHOOL") return { targetSchoolId: school(p) };
+    if (p.orgType === "AUTHORITY")
+      return {
+        FoodSafetyIncident: {
+          recipientCommuneFoodSafetyUnitId: authority(p),
+        },
+      };
+    throw new HttpError(403, "Bạn không có quyền xem nội dung này.");
+  },
+  "contract-source-request": (
+    p: AuthPrincipal,
+  ): Prisma.ContractSourceRequestWhereInput => {
+    assertPermission(p, ...RESOURCE_PERMISSIONS["contract-source-request"]);
+    if (p.orgType === "SYSTEM") return {};
+    if (p.orgType === "SCHOOL")
+      return { contractItem: { contract: { schoolId: school(p) } } };
+    if (p.orgType === "SUPPLIER")
+      return { contractItem: { contract: { supplierId: supplier(p) } } };
     throw new HttpError(403, "Bạn không có quyền xem nội dung này.");
   },
   /** PR6b: System Admin xem mọi yêu cầu; cán bộ ATTP chỉ hồ sơ đơn vị đang nhận. */
@@ -529,7 +574,11 @@ export const listScopes = {
       p.orgType === "AUTHORITY" &&
       p.role === ROLES.COMMUNE_FOOD_SAFETY_OFFICER
     ) {
-      assertPermission(p, "supplier_enforcement.request");
+      assertPermission(
+        p,
+        "supplier_enforcement.request",
+        "supplier_enforcement.suspend_source",
+      );
       return {
         Incident: { recipientCommuneFoodSafetyUnitId: authority(p) },
       };

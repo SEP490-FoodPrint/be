@@ -10,6 +10,7 @@ import {
   type MenuMealCode,
 } from "../../utils/school-meal-code";
 import { getPrisma } from "../../utils/database";
+import { assertSourceFacilitiesNotSuspended } from "../../utils/source-facility-guard";
 
 export type Tx = Prisma.TransactionClient;
 
@@ -592,6 +593,30 @@ export const kitchenRepository = {
       plannedPortions: Prisma.Decimal | string | number;
     }[],
   ) {
+    if (
+      lots.length > 0 &&
+      typeof client.ingredientLot?.findMany === "function"
+    ) {
+      const lotIds = [...new Set(lots.map((lot) => lot.ingredientLotId))];
+      const lotRows = await client.ingredientLot.findMany({
+        where: { id: { in: lotIds } },
+        select: {
+          sourceFacilityId: true,
+          DeliveryItem: { select: { sourceFacilityId: true } },
+        },
+      });
+      const sourceFacilityIds = lotRows
+        .map(
+          (row) =>
+            row.sourceFacilityId ?? row.DeliveryItem?.sourceFacilityId ?? null,
+        )
+        .filter((id): id is string => Boolean(id));
+      await assertSourceFacilitiesNotSuspended(
+        client,
+        sourceFacilityIds,
+        "đưa lô nguyên liệu vào mẻ nấu",
+      );
+    }
     const child = await client.cookingBatch.create({
       data: input,
       select: {

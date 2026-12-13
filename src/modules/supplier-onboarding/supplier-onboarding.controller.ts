@@ -10,11 +10,14 @@ import {
   contractPayload,
   listQuery,
   orderPayload,
+  validateAddContractItemSourceBody,
+  validateContractItemSourceParams,
   validateOrderSendParams,
   validateOrderSendBody,
   reasonPayload,
   validateIngredientHandlingBody,
   validateIngredientHandlingParams,
+  validateRemoveContractItemSourceParams,
 } from "./supplier-onboarding.validation";
 
 export const onboardingController = {
@@ -174,6 +177,24 @@ export const onboardingController = {
     sendSuccess(
       res,
       await service.sendOrder(requirePrincipal(req), params, body),
+    );
+  }),
+  addContractItemSource: asyncHandler(async (req, res) => {
+    const params = validateContractItemSourceParams(req.params);
+    const body = validateAddContractItemSourceBody(req.body as unknown);
+    sendSuccess(
+      res,
+      await service.addContractItemSource(requirePrincipal(req), params, body),
+      "Đã thêm nguồn cung vào hợp đồng.",
+      201,
+    );
+  }),
+  removeContractItemSource: asyncHandler(async (req, res) => {
+    const params = validateRemoveContractItemSourceParams(req.params);
+    sendSuccess(
+      res,
+      await service.removeContractItemSource(requirePrincipal(req), params),
+      "Đã gỡ nguồn cung khỏi hợp đồng.",
     );
   }),
   orderEvidence: asyncHandler(async (req, res) => {

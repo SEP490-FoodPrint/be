@@ -11,10 +11,26 @@ export interface EnforcementActorDTO {
   roleCode: string;
 }
 
+export interface AffectedSchoolWithStockDTO {
+  schoolId: string;
+  schoolName: string;
+  lotCount: number;
+  lots: {
+    id: string;
+    lotCode: string;
+    ingredientName: string;
+    availableQuantity: string;
+    unit: string;
+  }[];
+}
+
 export interface SupplierEnforcementActionDTO {
   id: string;
   incident: { id: string; code: string | null; title: string; status: string };
   supplier: { id: string; name: string };
+  sourceFacilityId: string | null;
+  sourceFacilityName: string | null;
+  sourceFacilityCode: string | null;
   actionType: (typeof ENFORCEMENT_ACTION_TYPES)[number];
   requestReason: string;
   evidenceInspection: {
@@ -33,12 +49,17 @@ export interface SupplierEnforcementActionDTO {
   executionNote: string | null;
   createdAt: string;
   updatedAt: string;
+  /** GĐ3 (Q4): gợi ý danh sách trường đang giữ lô tồn từ nguồn vừa bị đình chỉ. */
+  affectedSchoolsWithStock?: AffectedSchoolWithStockDTO[];
 }
 
 export interface SupplierRestrictionDTO {
   id: string;
   restrictionType: (typeof RESTRICTION_TYPES)[number];
   incidentId: string | null;
+  sourceFacilityId: string | null;
+  sourceFacilityName: string | null;
+  sourceFacilityCode: string | null;
   activatedAt: string;
   lockedAccountCount: number;
 }

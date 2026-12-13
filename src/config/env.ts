@@ -213,3 +213,15 @@ export function requireDatabaseUrl(): string {
 
   return value;
 }
+
+/**
+ * Cờ bật/tắt ràng buộc nguồn cung phải nằm trong danh sách đã duyệt của hợp đồng (D20/D21).
+ * Mặc định bật (`true`); chỉ tắt khi `ENFORCE_CONTRACT_APPROVED_SOURCES` là `false` hoặc `0`.
+ */
+export function isContractApprovedSourcesEnforced(
+  source: NodeJS.ProcessEnv = process.env,
+): boolean {
+  const raw = source.ENFORCE_CONTRACT_APPROVED_SOURCES?.trim().toLowerCase();
+  if (raw === "false" || raw === "0") return false;
+  return true;
+}

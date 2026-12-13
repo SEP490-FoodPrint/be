@@ -23,6 +23,7 @@ const actorSelect = {
 
 const actionSelect = {
   id: true,
+  sourceFacilityId: true,
   actionType: true,
   requestReason: true,
   decisionStatus: true,
@@ -35,6 +36,7 @@ const actionSelect = {
   updatedAt: true,
   Incident: { select: { id: true, code: true, title: true, status: true } },
   Supplier: { select: { id: true, name: true } },
+  SourceFacility: { select: { id: true, name: true, facilityCode: true } },
   EvidenceInspection: {
     select: {
       id: true,
@@ -60,6 +62,7 @@ export type DecisionTarget = {
   id: string;
   incidentId: string;
   supplierId: string;
+  sourceFacilityId: string | null;
   actionType: EnforcementActionType;
   evidenceInspectionId: string | null;
   decisionStatus: string;
@@ -69,9 +72,36 @@ export type DecisionTarget = {
 export type ActiveRestriction = {
   id: string;
   incidentId: string | null;
+  sourceFacilityId: string | null;
+  sourceFacilityName: string | null;
+  sourceFacilityCode: string | null;
   restrictionType: RestrictionType;
   activatedAt: Date;
   lockedAccountCount: number;
+};
+
+export type ActiveSourceSuspension = {
+  id: string;
+  incidentId: string | null;
+  sourceActionId: string | null;
+  issuingUnitId: string | null;
+};
+
+export type EnforcementCulpritRow = {
+  nodeType: "INGREDIENT_LOT" | "SUPPLIER" | "SOURCE_FACILITY";
+  ingredientLotId: string | null;
+  supplierId: string | null;
+  sourceFacilityId: string | null;
+};
+
+export type AffectedStockLotRow = {
+  id: string;
+  lotCode: string;
+  availableQuantity: string;
+  unit: string;
+  ingredientName: string;
+  schoolId: string;
+  schoolName: string;
 };
 
 export type OpenLock = {
@@ -128,6 +158,150 @@ export function createSupplierEnforcementRepository(connect = getPrisma) {
         select: { id: true, schoolId: true, status: true },
       });
     },
+    findIncidentCulprits(
+      db: Db,
+      incidentId: string,
+    ): Promise<EnforcementCulpritRow[]> {
+      return db.foodSafetyIncidentCulprit.findMany({
+        where: { incidentId },
+        select: {
+          nodeType: true,
+          ingredientLotId: true,
+          supplierId: true,
+          sourceFacilityId: true,
+        },
+      });
+    },
+    findSourceFacility(
+      db: Db,
+      sourceFacilityId: string,
+      supplierId: string,
+    ): Promise<{
+      id: string;
+      supplierId: string;
+      name: string;
+      facilityCode: string | null;
+    } | null> {
+      return db.sourceFacility.findFirst({
+        where: { id: sourceFacilityId, supplierId },
+        select: { id: true, supplierId: true, name: true, facilityCode: true },
+      });
+    },
+    async findActiveSourceSuspension(
+      db: Db,
+      sourceFacilityId: string,
+    ): Promise<ActiveSourceSuspension | null> {
+      const row = await db.supplierRestriction.findFirst({
+        where: {
+          sourceFacilityId,
+          restrictionType: "SOURCE_SUSPENDED",
+          isActive: true,
+        },
+        select: {
+          id: true,
+          incidentId: true,
+          sourceActionId: true,
+          SourceAction: {
+            select: {
+              Incident: { select: { recipientCommuneFoodSafetyUnitId: true } },
+            },
+          },
+          Incident: { select: { recipientCommuneFoodSafetyUnitId: true } },
+        },
+      });
+      if (!row) return null;
+      return {
+        id: row.id,
+        incidentId: row.incidentId,
+        sourceActionId: row.sourceActionId,
+        issuingUnitId:
+          row.SourceAction?.Incident?.recipientCommuneFoodSafetyUnitId ??
+          row.Incident?.recipientCommuneFoodSafetyUnitId ??
+          null,
+      };
+    },
+    async findAffectedStockLots(
+      db: Db,
+      sourceFacilityId: string,
+    ): Promise<AffectedStockLotRow[]> {
+      const rows = await db.ingredientLot.findMany({
+        where: {
+          status: "AVAILABLE",
+          availableQuantity: { gt: 0 },
+          OR: [{ sourceFacilityId }, { DeliveryItem: { sourceFacilityId } }],
+        },
+        select: {
+          id: true,
+          lotCode: true,
+          availableQuantity: true,
+          unit: true,
+          DeliveryItem: {
+            select: {
+              ingredientNameSnapshot: true,
+              Ingredient: { select: { name: true } },
+              Delivery: {
+                select: {
+                  schoolId: true,
+                  School: { select: { id: true, name: true } },
+                },
+              },
+            },
+          },
+        },
+        orderBy: [{ createdAt: "asc" }, { id: "asc" }],
+      });
+      return rows.map((row) => ({
+        id: row.id,
+        lotCode: row.lotCode,
+        availableQuantity: row.availableQuantity.toString(),
+        unit: row.unit,
+        ingredientName:
+          row.DeliveryItem.ingredientNameSnapshot ??
+          row.DeliveryItem.Ingredient.name,
+        schoolId: row.DeliveryItem.Delivery.School.id,
+        schoolName: row.DeliveryItem.Delivery.School.name,
+      }));
+    },
+    async findSupplierAdminRecipients(
+      db: Db,
+      supplierId: string,
+    ): Promise<{ id: string; fullName: string; email: string }[]> {
+      const rows = await db.user.findMany({
+        where: {
+          supplierId,
+          roleCode: "INGREDIENT_SUPPLIER_ADMIN",
+          status: "ACTIVE",
+          email: { not: null },
+        },
+        select: { id: true, fullName: true, email: true },
+        orderBy: { id: "asc" },
+      });
+      return rows
+        .filter((row): row is typeof row & { email: string } =>
+          Boolean(row.email?.trim()),
+        )
+        .map((row) => ({
+          id: row.id,
+          fullName: row.fullName,
+          email: row.email.trim(),
+        }));
+    },
+    async enqueueEmails(
+      tx: Tx,
+      rows: readonly {
+        menuEventKey: string;
+        recipientEmail: string;
+        subject: string;
+        text: string;
+        html: string;
+      }[],
+    ): Promise<void> {
+      if (!rows.length) return;
+      await tx.emailOutbox.createMany({
+        data: [...rows],
+        skipDuplicates: true,
+      });
+    },
     snapshotPayloads(db: Db, incidentId: string): Promise<unknown[]> {
       return inspections.snapshotPayloads(db, incidentId);
     },
@@ -165,16 +339,20 @@ export function createSupplierEnforcementRepository(connect = getPrisma) {
       db: Db,
       supplierId: string,
       incidentId?: string,
+      types?: readonly RestrictionType[],
     ): Promise<ActiveRestriction[]> {
       const rows = await db.supplierRestriction.findMany({
         where: {
           supplierId,
           isActive: true,
           ...(incidentId ? { incidentId } : {}),
+          ...(types?.length ? { restrictionType: { in: [...types] } } : {}),
         },
         select: {
           id: true,
           incidentId: true,
+          sourceFacilityId: true,
+          SourceFacility: { select: { name: true, facilityCode: true } },
           restrictionType: true,
           activatedAt: true,
           _count: {
@@ -183,8 +361,10 @@ export function createSupplierEnforcementRepository(connect = getPrisma) {
         },
         orderBy: [{ activatedAt: "asc" }, { id: "asc" }],
       });
-      return rows.map(({ _count, ...row }) => ({
+      return rows.map(({ _count, SourceFacility, ...row }) => ({
         ...row,
+        sourceFacilityName: SourceFacility?.name ?? null,
+        sourceFacilityCode: SourceFacility?.facilityCode ?? null,
         lockedAccountCount: _count.lockedAccounts,
       }));
     },
@@ -212,6 +392,7 @@ export function createSupplierEnforcementRepository(connect = getPrisma) {
       data: {
         incidentId: string;
         supplierId: string;
+        sourceFacilityId?: string | null;
         actionType: EnforcementActionType;
         requestedByUserId: string;
         requestReason: string;
@@ -224,6 +405,7 @@ export function createSupplierEnforcementRepository(connect = getPrisma) {
           data: {
             incidentId: data.incidentId,
             supplierId: data.supplierId,
+            sourceFacilityId: data.sourceFacilityId ?? null,
             actionType: data.actionType,
             requestedByUserId: data.requestedByUserId,
             requestReason: data.requestReason,
@@ -237,6 +419,42 @@ export function createSupplierEnforcementRepository(connect = getPrisma) {
         if (isUniqueViolation(error)) return null;
         throw error;
       }
+    },
+    /** GĐ3: hành động hiệu lực ngay do cán bộ ATTP quyết định (`SUSPEND_SOURCE` / `RESTORE_SOURCE`). */
+    async createImmediateAction(
+      tx: Tx,
+      data: {
+        incidentId: string;
+        supplierId: string;
+        sourceFacilityId: string;
+        actionType: "SUSPEND_SOURCE" | "RESTORE_SOURCE";
+        actorUserId: string;
+        requestReason: string;
+        executionNote: string;
+        at: Date;
+      },
+    ): Promise<SupplierEnforcementActionRow> {
+      return tx.supplierEnforcementAction.create({
+        data: {
+          incidentId: data.incidentId,
+          supplierId: data.supplierId,
+          sourceFacilityId: data.sourceFacilityId,
+          actionType: data.actionType,
+          requestedByUserId: data.actorUserId,
+          requestReason: data.requestReason,
+          evidenceInspectionId: null,
+          decisionStatus: "APPROVED",
+          decidedByUserId: data.actorUserId,
+          decidedAt: data.at,
+          decisionNote: data.requestReason,
+          executionStatus: "APPLIED",
+          executedAt: data.at,
+          executionNote: data.executionNote,
+          createdAt: data.at,
+          updatedAt: data.at,
+        },
+        select: actionSelect,
+      });
     },
     async listActions(
       db: Db,
@@ -284,6 +502,7 @@ export function createSupplierEnforcementRepository(connect = getPrisma) {
           id: true,
           incidentId: true,
           supplierId: true,
+          sourceFacilityId: true,
           actionType: true,
           evidenceInspectionId: true,
           decisionStatus: true,
@@ -345,6 +564,7 @@ export function createSupplierEnforcementRepository(connect = getPrisma) {
       data: {
         supplierId: string;
         incidentId: string;
+        sourceFacilityId?: string | null;
         restrictionType: RestrictionType;
         sourceActionId: string;
         at: Date;
@@ -354,6 +574,7 @@ export function createSupplierEnforcementRepository(connect = getPrisma) {
         data: {
           supplierId: data.supplierId,
           incidentId: data.incidentId,
+          sourceFacilityId: data.sourceFacilityId ?? null,
           restrictionType: data.restrictionType,
           sourceActionId: data.sourceActionId,
           activatedAt: data.at,

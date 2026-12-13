@@ -108,6 +108,8 @@ export interface SupplyWeekResponseDTO {
   status: SupplyWeekStatus;
   statusLabel: string;
   createdAt: string;
+  /** True nếu có ít nhất 1 nguyên liệu chưa được đăng ký nguồn cung trong hợp đồng ACTIVE. */
+  missingApprovedSources?: boolean;
   days: SupplyWeekDayDTO[];
   /** Tổng cả tuần theo nguyên liệu và cơ sở cung ứng NCC đã chọn. */
   items: {
@@ -118,5 +120,8 @@ export interface SupplyWeekResponseDTO {
     total: string;
     sourceFacilityId: string | null;
     sourceFacilityName: string | null;
+    sourceSuspended?: boolean;
+    approvedSourceIds?: string[];
+    missingApprovedSources?: boolean;
   }[];
 }

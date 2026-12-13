@@ -8,13 +8,14 @@ import {
 import {
   validateCreateSupplierOrderBody,
   validateDispatchSupplierOrderBody,
+  validateSupplierIngredientOptionsQuery,
   validateSupplierOrderDetailParams,
   validateSupplierOrderEmptyQuery,
   validateSupplierOrderIdempotencyKey,
   validateSupplierOrderLabelsQuery,
   validateSupplierOrderListQuery,
-  validateSupplierOrderOptionsQuery,
   validateSupplierSchoolOptionsQuery,
+  validateSupplierSourceFacilityOptionsQuery,
 } from "./supplier-order.validation";
 
 export function createSupplierOrderController(
@@ -51,7 +52,7 @@ export function createSupplierOrderController(
     }),
 
     listIngredientOptions: asyncHandler(async (req, res) => {
-      const query = validateSupplierOrderOptionsQuery(req.query);
+      const query = validateSupplierIngredientOptionsQuery(req.query);
       const result = await service.listIngredientOptions(
         query,
         requirePrincipal(req),
@@ -60,7 +61,7 @@ export function createSupplierOrderController(
     }),
 
     listSourceFacilityOptions: asyncHandler(async (req, res) => {
-      const query = validateSupplierOrderOptionsQuery(req.query);
+      const query = validateSupplierSourceFacilityOptionsQuery(req.query);
       const result = await service.listSourceFacilityOptions(
         query,
         requirePrincipal(req),

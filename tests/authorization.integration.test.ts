@@ -9718,7 +9718,7 @@ void test("authorization with real PostgreSQL, scoped HTTP APIs and concurrent a
             defaultUnit: "kg",
           },
         });
-        await db.schoolSupplierRelationship.create({
+        const v1Rel = await db.schoolSupplierRelationship.create({
           data: {
             schoolId: v1School.id,
             supplierId: v1Supplier.id,
@@ -9781,6 +9781,47 @@ void test("authorization with real PostgreSQL, scoped HTTP APIs and concurrent a
           issued.set(account.id, session);
           refreshTokens.push(session.refreshToken);
         }
+
+        await db.supplierContract.create({
+          data: {
+            schoolId: v1School.id,
+            supplierId: v1Supplier.id,
+            relationshipId: v1Rel.id,
+            number: `HD-V1-${suffix}`,
+            signedOn: new Date("2026-01-01T00:00:00.000Z"),
+            startsOn: new Date("2026-01-01T00:00:00.000Z"),
+            endsOn: new Date("2099-12-31T00:00:00.000Z"),
+            status: "ACTIVE",
+            snapshot: {},
+            createdByUserId: deptUser.id,
+            activatedByUserId: deptUser.id,
+            activatedAt: new Date(),
+            items: {
+              create: [
+                {
+                  ingredientId: v1Ingredient1.id,
+                  approvedSources: {
+                    create: {
+                      sourceFacilityId: v1Source.id,
+                      approvedByUserId: deptUser.id,
+                      origin: "CONTRACT_CREATION",
+                    },
+                  },
+                },
+                {
+                  ingredientId: v1Ingredient2.id,
+                  approvedSources: {
+                    create: {
+                      sourceFacilityId: v1Source.id,
+                      approvedByUserId: deptUser.id,
+                      origin: "CONTRACT_CREATION",
+                    },
+                  },
+                },
+              ],
+            },
+          },
+        });
 
         const v1Request = await db.supplyRequest.create({
           data: {
@@ -12195,7 +12236,8 @@ void test("authorization with real PostgreSQL, scoped HTTP APIs and concurrent a
             totalPortions: 30,
           },
         });
-        const served = status === "FINALIZED" ? new Date() : null;
+        const served =
+          status === "FINALIZED" ? new Date("2026-11-20T04:30:00.000Z") : null;
         return (
           await db.mealAllocation.create({
             data: {
@@ -12211,6 +12253,12 @@ void test("authorization with real PostgreSQL, scoped HTTP APIs and concurrent a
       };
       const served = await allocation(
         ownClass.id,
+        "FINALIZED",
+        "LUNCH",
+        kitchen,
+      );
+      const servedOtherClass = await allocation(
+        otherClass.id,
         "FINALIZED",
         "LUNCH",
         kitchen,
@@ -12231,15 +12279,38 @@ void test("authorization with real PostgreSQL, scoped HTTP APIs and concurrent a
         otherKitchen,
       );
 
-      const body = {
+      const baseBody = {
         title: "Học sinh đau bụng sau bữa trưa",
         description: "Năm học sinh lớp 1A đau bụng sau bữa trưa ngày 20/11.",
         reportedSymptomaticCount: 5,
         occurredAt: "2026-11-20T06:00:00.000Z",
       };
+      const parentBody = {
+        ...baseBody,
+        classIds: [otherClass.id],
+        mealSelections: [servedOtherClass],
+      };
+      const teacherBody = {
+        ...baseBody,
+        classIds: [ownClass.id],
+        mealSelections: [served],
+      };
+
+      // GĐ1: lấy danh sách bữa nghi ngờ trong 24 giờ trước occurredAt.
+      const mealOpts = await request(
+        `${route}/meal-options?classIds=${ownClass.id}&occurredAt=${encodeURIComponent(baseBody.occurredAt)}`,
+        teacher,
+      );
+      assert.equal(mealOpts.status, 200);
+      assert.deepEqual(
+        (data(mealOpts).items as Record<string, unknown>[]).map(
+          (item) => item.mealAllocationId,
+        ),
+        [served],
+      );
 
       // US1: phụ huynh và GVCN báo cáo; vai trò khác bị chặn.
-      const parentReport = await request(route, parent, "POST", body);
+      const parentReport = await request(route, parent, "POST", parentBody);
       assert.equal(parentReport.status, 201);
       const parentIncident = String(data(parentReport).id);
       assert.match(String(data(parentReport).code), /^FP-IC-\d{5}$/);
@@ -12247,39 +12318,54 @@ void test("authorization with real PostgreSQL, scoped HTTP APIs and concurrent a
       assert.equal(data(parentReport).source, "PARENT_REPORT");
       assert.equal(data(parentReport).view, "REPORTER");
       assert.equal(
-        (await request(route, teacher, "POST", body)).status,
+        (await request(route, teacher, "POST", baseBody)).status,
         400,
-        "GVCN phải chọn lớp",
+        "GVCN phải chọn lớp và bữa",
+      );
+      assert.equal(
+        (await request(route, teacher, "POST", parentBody)).status,
+        403,
       );
       assert.equal(
         (
           await request(route, teacher, "POST", {
-            ...body,
-            classId: otherClass.id,
+            ...baseBody,
+            classIds: [ownClass.id],
+            mealSelections: [pending],
           })
         ).status,
-        403,
+        400,
       );
-      const teacherReport = await request(route, teacher, "POST", {
-        ...body,
-        classId: ownClass.id,
-      });
+      assert.equal(
+        (
+          await request(route, teacher, "POST", {
+            ...baseBody,
+            classIds: [ownClass.id],
+            mealSelections: [foreign],
+          })
+        ).status,
+        400,
+      );
+      const teacherReport = await request(route, teacher, "POST", teacherBody);
       assert.equal(teacherReport.status, 201);
       const teacherIncident = String(data(teacherReport).id);
       assert.equal(data(teacherReport).source, "TEACHER_REPORT");
       for (const actor of [board, kitchen, schoolAdmin, receiver, system.id])
-        assert.equal((await request(route, actor, "POST", body)).status, 403);
+        assert.equal(
+          (await request(route, actor, "POST", teacherBody)).status,
+          403,
+        );
       assert.equal(
         (
           await request(route, parent, "POST", {
-            ...body,
+            ...parentBody,
             occurredAt: new Date(Date.now() + 3_600_000).toISOString(),
           })
         ).status,
         400,
       );
 
-      // US5: người báo chỉ thấy hồ sơ mình báo, projection rút gọn.
+      // US5: người báo chỉ thấy hồ sơ thuộc phạm vi của mình, projection rút gọn.
       assert.deepEqual(ids(await request(route, parent)), [parentIncident]);
       assert.deepEqual(ids(await request(route, teacher)), [teacherIncident]);
       assert.deepEqual(ids(await request(route, otherParent)), []);
@@ -12311,29 +12397,19 @@ void test("authorization with real PostgreSQL, scoped HTTP APIs and concurrent a
         [parentIncident],
       );
 
-      // US4: BGH gắn suất ăn đã phát của trường.
-      const attach = (mealAllocationIds: string[]) =>
-        request(`${route}/${parentIncident}/allocations`, board, "POST", {
-          mealAllocationIds,
-        });
-      const attached = await attach([served]);
-      assert.equal(attached.status, 200);
-      assert.equal(data(attached).added, 1);
-      assert.equal(data(await attach([served])).added, 0);
-      assert.equal((await attach([pending])).status, 409);
-      assert.equal((await attach([foreign])).status, 404);
+      // GĐ1 (D5): API gán suất ăn thủ công đã bị gỡ bỏ.
       assert.equal(
         (
           await request(
             `${route}/${parentIncident}/allocations`,
-            parent,
+            board,
             "POST",
             {
               mealAllocationIds: [served],
             },
           )
         ).status,
-        403,
+        404,
       );
 
       // US2: chưa có đơn vị ATTP cho phường/xã → 409, không đổi gì.
@@ -12428,7 +12504,7 @@ void test("authorization with real PostgreSQL, scoped HTTP APIs and concurrent a
         ],
       );
 
-      // PR5b: snapshot v1 khi chuyển (suất ăn chưa có mẻ nấu → PARTIAL), bản chuyển trỏ tới snapshot.
+      // PR5b & v2: snapshot v1 dựng ngay lúc tạo phiếu và tái sử dụng khi chuyển ATTP.
       const snapshotRoute = (id: string, version: number) =>
         `${route}/${id}/trace-snapshots/${version}`;
       const v1 = await db.foodSafetyIncidentTraceSnapshot.findUniqueOrThrow({
@@ -12438,7 +12514,10 @@ void test("authorization with real PostgreSQL, scoped HTTP APIs and concurrent a
       });
       assert.equal(v1.completeness, "PARTIAL");
       assert.deepEqual(v1.missingReasons, [
-        { code: "ALLOCATION_WITHOUT_COOKING_BATCH", mealAllocationId: served },
+        {
+          code: "ALLOCATION_WITHOUT_COOKING_BATCH",
+          mealAllocationId: servedOtherClass,
+        },
       ]);
       assert.equal(forwarding.traceSnapshotId, v1.id);
       assert.equal(officerView.traceCompleteness, "PARTIAL");
@@ -12455,49 +12534,16 @@ void test("authorization with real PostgreSQL, scoped HTTP APIs and concurrent a
         1,
         "lượt chuyển thua đồng thời không để lại snapshot",
       );
-      // Bổ sung suất ăn sau khi ATTP tiếp nhận → v2 + bản chuyển bổ sung, trạng thái giữ nguyên.
-      const servedLater = await allocation(
-        otherClass.id,
-        "FINALIZED",
-        "LUNCH",
-        kitchen,
-      );
-      const supplemented = await attach([servedLater]);
-      assert.equal(supplemented.status, 200);
-      assert.equal(
-        record(data(supplemented).incident).status,
-        "AUTHORITY_ACKNOWLEDGED",
-      );
-      assert.equal(data(await attach([servedLater])).added, 0);
-      const snapshots = await db.foodSafetyIncidentTraceSnapshot.findMany({
-        where: { incidentId: parentIncident },
-        orderBy: { version: "asc" },
-      });
-      assert.deepEqual(
-        snapshots.map((item) => item.version),
-        [1, 2],
-      );
-      assert.deepEqual(snapshots[0], v1, "snapshot cũ không đổi");
-      const supplements = await db.foodSafetyReportForwarding.findMany({
-        where: { incidentId: parentIncident },
-        orderBy: { createdAt: "asc" },
-      });
-      assert.deepEqual(
-        supplements.map((item) => item.traceSnapshotId),
-        [v1.id, snapshots[1].id],
-      );
-      assert.equal(supplements[1].recipientUserId, receiver);
-      const v2 = await request(snapshotRoute(parentIncident, 2), receiver);
-      assert.equal(v2.status, 200);
-      assert.equal(data(v2).hashMatches, true);
-      assert.equal(data(v2).payloadHash, snapshots[1].payloadHash);
-      assert.equal(record(data(v2).payload).potentialExposedPortionCount, 60);
+      const v1Res = await request(snapshotRoute(parentIncident, 1), receiver);
+      assert.equal(v1Res.status, 200);
+      assert.equal(data(v1Res).hashMatches, true);
+      assert.equal(data(v1Res).payloadHash, v1.payloadHash);
       assert.equal(
         (await request(snapshotRoute(parentIncident, 1), board)).status,
         200,
       );
       assert.equal(
-        (await request(snapshotRoute(parentIncident, 3), board)).status,
+        (await request(snapshotRoute(parentIncident, 2), board)).status,
         404,
       );
       assert.equal(
@@ -12509,6 +12555,13 @@ void test("authorization with real PostgreSQL, scoped HTTP APIs and concurrent a
           .status,
         404,
       );
+      // GĐ2: phụ huynh xem được cây truy xuất của phiếu mình báo (không có nhánh đỏ trước khi có kết quả).
+      const parentTree = await request(
+        `${route}/${parentIncident}/trace-tree`,
+        parent,
+      );
+      assert.equal(parentTree.status, 200);
+      assert.equal(data(parentTree).culpritsVisible, false);
       assert.equal(
         "traceSnapshots" in
           data(await request(`${route}/${parentIncident}`, parent)),
@@ -12522,7 +12575,7 @@ void test("authorization with real PostgreSQL, scoped HTTP APIs and concurrent a
             completeness: "COMPLETE",
             missingReasons: [{ code: "NO_ALLOCATIONS" }],
             payload: {},
-            payloadHash: snapshots[1].payloadHash,
+            payloadHash: v1.payloadHash,
             createdByUserId: board,
           },
         }),
@@ -12531,25 +12584,24 @@ void test("authorization with real PostgreSQL, scoped HTTP APIs and concurrent a
 
       // US3: BGH tự lập hồ sơ gửi thẳng ATTP; người báo khác không thấy.
       const direct = await request(`${route}/direct`, board, "POST", {
-        ...body,
-        classId: ownClass.id,
+        ...teacherBody,
         preliminaryAssessment: "SCHOOL_MEAL_SUSPECTED",
       });
       assert.equal(direct.status, 201);
       assert.equal(data(direct).source, "SCHOOL_DIRECT");
       assert.equal(data(direct).status, "SUBMITTED_TO_AUTHORITY");
       assert.equal(record(data(direct).recipientUnit).id, unitB.id);
-      assert.equal(data(direct).traceCompleteness, "MISSING");
+      assert.equal(data(direct).traceCompleteness, "PARTIAL");
       assert.deepEqual(
         (data(direct).traceSnapshots as Record<string, unknown>[]).map(
           (item) => [item.version, item.completeness],
         ),
-        [[1, "MISSING"]],
+        [[1, "PARTIAL"]],
       );
       assert.equal(
         (
           await request(`${route}/direct`, parent, "POST", {
-            ...body,
+            ...parentBody,
             preliminaryAssessment: "UNDETERMINED",
           })
         ).status,
@@ -12847,11 +12899,10 @@ void test("authorization with real PostgreSQL, scoped HTTP APIs and concurrent a
       const intakeOfC = async () =>
         (await db.supplier.findUniqueOrThrow({ where: { id: supplierC.id } }))
           .intakeState;
-      /** Hồ sơ gửi thẳng → ATTP tiếp nhận → 1 đợt kết luận NCC C AT_FAULT. */
+      /** Hồ sơ gửi thẳng → ATTP tiếp nhận → 1 đợt kết luận NCC C AT_FAULT + đánh dấu culprit NCC C (D15). */
       const completedIncident = async () => {
         const filed = await request(`${route}/direct`, board, "POST", {
-          ...body,
-          classId: ownClass.id,
+          ...teacherBody,
           preliminaryAssessment: "SCHOOL_MEAL_SUSPECTED",
         });
         assert.equal(filed.status, 201);
@@ -12882,6 +12933,14 @@ void test("authorization with real PostgreSQL, scoped HTTP APIs and concurrent a
         );
         assert.equal(result.status, 200);
         assert.equal(data(result).incidentStatus, "INSPECTION_COMPLETED");
+        await db.foodSafetyIncidentCulprit.create({
+          data: {
+            incidentId,
+            nodeType: "SUPPLIER",
+            supplierId: supplierC.id,
+            markedByUserId: receiver,
+          },
+        });
         return { incidentId, inspectionId };
       };
       const first6b = await completedIncident();

@@ -82,6 +82,45 @@ const handlingItemSchema = z
     dryStockKind:
       item.handlingType === "DRY_STOCK" ? (item.dryStockKind ?? null) : null,
   }));
+const contractItemSourceIdsSchema = z
+  .array(requestUuidSchema, {
+    error: "Danh sách cơ sở nguồn cung không hợp lệ",
+  })
+  .max(100, { error: "Chọn tối đa 100 cơ sở nguồn cung cho mỗi nguyên liệu" })
+  .transform((ids) => [...new Set(ids)]);
+
+/** Dòng nguyên liệu hợp đồng: hỗ trợ chọn danh sách cơ sở nguồn cung đã duyệt (D18). */
+const contractItemSchema = z
+  .strictObject({
+    ingredientId: requestUuidSchema,
+    handlingType: handlingTypeSchema,
+    dryStockKind: dryStockKindSchema.nullable().optional(),
+    sourceFacilityIds: contractItemSourceIdsSchema.optional(),
+  })
+  .superRefine((item, ctx) => {
+    if (item.handlingType === "DRY_STOCK" && !item.dryStockKind)
+      ctx.addIssue({
+        code: "custom",
+        path: ["dryStockKind"],
+        message: "Chọn loại đồ lưu kho: Gia vị hoặc Đồ khô",
+      });
+    if (item.handlingType === "DIRECT_USE" && item.dryStockKind)
+      ctx.addIssue({
+        code: "custom",
+        path: ["dryStockKind"],
+        message: "Nguyên liệu dùng ngay không chọn loại Gia vị/Đồ khô",
+      });
+  })
+  .transform((item) => ({
+    ingredientId: item.ingredientId,
+    handlingType: item.handlingType,
+    dryStockKind:
+      item.handlingType === "DRY_STOCK" ? (item.dryStockKind ?? null) : null,
+    ...(item.sourceFacilityIds !== undefined
+      ? { sourceFacilityIds: item.sourceFacilityIds }
+      : {}),
+  }));
+
 const uniqueIngredients = (
   items: { ingredientId: string }[],
   ctx: z.RefinementCtx,
@@ -93,9 +132,28 @@ const uniqueIngredients = (
     });
 };
 export const contractItemsSchema = z
-  .array(handlingItemSchema, { error: "Danh sách nguyên liệu không hợp lệ" })
+  .array(contractItemSchema, { error: "Danh sách nguyên liệu không hợp lệ" })
   .max(200, { error: "Chọn tối đa 200 nguyên liệu" })
   .superRefine(uniqueIngredients);
+
+export const contractItemSourceParamsSchema = z.strictObject({
+  id: requestUuidSchema,
+  ingredientId: requestUuidSchema,
+});
+export const addContractItemSourceBodySchema = z.strictObject({
+  sourceFacilityId: requestUuidSchema,
+});
+export const removeContractItemSourceParamsSchema = z.strictObject({
+  id: requestUuidSchema,
+  ingredientId: requestUuidSchema,
+  sourceFacilityId: requestUuidSchema,
+});
+export const validateContractItemSourceParams = (value: unknown) =>
+  parseRequest(contractItemSourceParamsSchema, value);
+export const validateAddContractItemSourceBody = (value: unknown) =>
+  parseRequest(addContractItemSourceBodySchema, value);
+export const validateRemoveContractItemSourceParams = (value: unknown) =>
+  parseRequest(removeContractItemSourceParamsSchema, value);
 export const ingredientHandlingParamsSchema = z.strictObject({
   supplierId: requestUuidSchema,
 });

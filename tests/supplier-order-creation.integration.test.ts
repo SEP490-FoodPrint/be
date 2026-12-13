@@ -346,6 +346,66 @@ void test("supplier order creation end-to-end integration on disposable PostgreS
     },
   });
 
+  const relSchoolASupplierA =
+    await db.schoolSupplierRelationship.findFirstOrThrow({
+      where: { schoolId: schoolA.id, supplierId: supplierA.id },
+      select: { id: true },
+    });
+  const contractSchoolASupplierA = await db.supplierContract.create({
+    data: {
+      schoolId: schoolA.id,
+      supplierId: supplierA.id,
+      relationshipId: relSchoolASupplierA.id,
+      number: `HD-INT-A-${randomUUID().slice(0, 8)}`,
+      signedOn: new Date("2026-01-01T00:00:00.000Z"),
+      startsOn: new Date("2026-01-01T00:00:00.000Z"),
+      endsOn: new Date("2099-12-31T00:00:00.000Z"),
+      status: "ACTIVE",
+      snapshot: {},
+      createdByUserId: schoolAdminA.id,
+      activatedByUserId: schoolAdminA.id,
+      activatedAt: new Date(),
+      items: {
+        create: [
+          {
+            ingredientId: riceA.id,
+            approvedSources: {
+              create: [
+                {
+                  sourceFacilityId: facilityA1.id,
+                  approvedByUserId: schoolAdminA.id,
+                  origin: "CONTRACT_CREATION",
+                },
+                {
+                  sourceFacilityId: facilityA2.id,
+                  approvedByUserId: schoolAdminA.id,
+                  origin: "CONTRACT_CREATION",
+                },
+              ],
+            },
+          },
+          {
+            ingredientId: chickenA.id,
+            approvedSources: {
+              create: [
+                {
+                  sourceFacilityId: facilityA1.id,
+                  approvedByUserId: schoolAdminA.id,
+                  origin: "CONTRACT_CREATION",
+                },
+                {
+                  sourceFacilityId: facilityA2.id,
+                  approvedByUserId: schoolAdminA.id,
+                  origin: "CONTRACT_CREATION",
+                },
+              ],
+            },
+          },
+        ],
+      },
+    },
+  });
+
   const systemAdmin = await createAccount("SYSTEM_ADMIN", "sys_admin", {});
 
   // Keep HTTP, authorization and PostgreSQL real; replace only external photo storage.
@@ -452,12 +512,44 @@ void test("supplier order creation end-to-end integration on disposable PostgreS
       status: "ACTIVE",
     },
   });
-  await db.schoolSupplierRelationship.create({
+  const relSchoolASupplierB = await db.schoolSupplierRelationship.create({
     data: {
       schoolId: schoolA.id,
       supplierId: supplierB.id,
       linkedByUserId: schoolAdminA.id,
       status: "ACTIVE",
+    },
+  });
+  await db.supplierContract.create({
+    data: {
+      schoolId: schoolA.id,
+      supplierId: supplierB.id,
+      relationshipId: relSchoolASupplierB.id,
+      number: `HD-INT-B-${randomUUID().slice(0, 8)}`,
+      signedOn: new Date("2026-01-01T00:00:00.000Z"),
+      startsOn: new Date("2026-01-01T00:00:00.000Z"),
+      endsOn: new Date("2099-12-31T00:00:00.000Z"),
+      status: "ACTIVE",
+      snapshot: {},
+      createdByUserId: schoolAdminA.id,
+      activatedByUserId: schoolAdminA.id,
+      activatedAt: new Date(),
+      items: {
+        create: [
+          {
+            ingredientId: wheatB.id,
+            approvedSources: {
+              create: [
+                {
+                  sourceFacilityId: facilityB1.id,
+                  approvedByUserId: schoolAdminA.id,
+                  origin: "CONTRACT_CREATION",
+                },
+              ],
+            },
+          },
+        ],
+      },
     },
   });
 
@@ -2092,6 +2184,15 @@ void test("supplier order creation end-to-end integration on disposable PostgreS
       facilityCode: "SF-A3",
       address: "Ba Vì, Hà Nội",
       status: "ACTIVE",
+    },
+  });
+  await db.supplierContractItemSource.create({
+    data: {
+      contractId: contractSchoolASupplierA.id,
+      ingredientId: riceA.id,
+      sourceFacilityId: facilityA3.id,
+      approvedByUserId: schoolAdminA.id,
+      origin: "SCHOOL_ADDED",
     },
   });
   const splitReq = await db.supplyRequest.create({
