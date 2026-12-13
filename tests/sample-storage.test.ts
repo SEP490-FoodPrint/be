@@ -799,3 +799,62 @@ void test("TC7 lưu 0.5 cái từ kế hoạch mẫu với mức trường là 2
   assert.equal(sample.quantity, "0.5");
   assert.equal(sample.unit, "cái");
 });
+
+void test("SampleStorage router rejects limit > 100 and non-UUID :id params with HTTP 400", async () => {
+  const mockRepo: Partial<SampleStorageRepository> = {
+    list: () => Promise.resolve([]),
+    findById: () => Promise.resolve(null),
+  };
+  const service = new SampleStorageService(mockRepo as SampleStorageRepository);
+  const app = express();
+  app.use(express.json());
+  app.use(
+    "/v1/sample-storage-units",
+    createSampleStorageRouter(service, (req, _res, next) => {
+      req.auth = kitchenStaff;
+      next();
+    }),
+  );
+  app.use(globalErrorHandler);
+
+  const http = await startHttp(app);
+  try {
+    const overLimit = await http.request(
+      "/v1/sample-storage-units?page=1&limit=101",
+    );
+    assert.equal(overLimit.status, 400);
+
+    const validQuery = await http.request(
+      "/v1/sample-storage-units?page=1&limit=20",
+    );
+    assert.equal(validQuery.status, 200);
+
+    const invalidGet = await http.request(
+      "/v1/sample-storage-units/not-a-uuid",
+    );
+    assert.equal(invalidGet.status, 400);
+
+    const invalidPut = await http.request(
+      "/v1/sample-storage-units/not-a-uuid",
+      {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          name: "Tủ test",
+          location: "Bếp",
+        }),
+      },
+    );
+    assert.equal(invalidPut.status, 400);
+
+    const invalidDelete = await http.request(
+      "/v1/sample-storage-units/not-a-uuid",
+      {
+        method: "DELETE",
+      },
+    );
+    assert.equal(invalidDelete.status, 400);
+  } finally {
+    await http.close();
+  }
+});
