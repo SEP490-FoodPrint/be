@@ -848,6 +848,38 @@ export const INITIAL_PERMISSIONS = [
     action: "view",
     description: "Xem cảnh báo gửi tới trường",
   },
+  {
+    code: "food_safety_incident.view_related_schools",
+    name: "Xem danh sách trường liên đới sự cố",
+    module: "food_safety_incident",
+    action: "view_related_schools",
+    description:
+      "Cán bộ ATTP tra cứu các trường liên đới theo lô, nguồn cung hoặc nhà cung cấp của phiếu sự cố.",
+  },
+  {
+    code: "supplier_enforcement.suspend_source",
+    name: "Đình chỉ và gỡ đình chỉ nguồn cung",
+    module: "supplier_enforcement",
+    action: "suspend_source",
+    description:
+      "Cán bộ ATTP ra quyết định đình chỉ hoặc gỡ đình chỉ cơ sở nguồn cung có hiệu lực ngay toàn hệ thống.",
+  },
+  {
+    code: "contract_source.request",
+    name: "Gửi yêu cầu bổ sung nguồn cung hợp đồng",
+    module: "contract_source",
+    action: "request",
+    description:
+      "Nhà cung cấp gửi, xem và hủy yêu cầu bổ sung nguồn cung cho dòng nguyên liệu trong hợp đồng.",
+  },
+  {
+    code: "contract_source.approve",
+    name: "Duyệt và quản lý nguồn cung hợp đồng",
+    module: "contract_source",
+    action: "approve",
+    description:
+      "Ban Giám hiệu thêm, gỡ trực tiếp và duyệt/từ chối yêu cầu bổ sung nguồn cung trong hợp đồng.",
+  },
 ] as const;
 export const INITIAL_ROLE_PERMISSIONS = [
   ["SYSTEM_ADMIN", "measurement_unit.manage"],
@@ -890,6 +922,8 @@ export const INITIAL_ROLE_PERMISSIONS = [
   ["SCHOOL_MANAGEMENT_BOARD", "food_safety_incident.manage"],
   ["SCHOOL_MANAGEMENT_BOARD", "food_safety_incident.forward"],
   ["SCHOOL_MANAGEMENT_BOARD", "food_safety_incident.alert_schools"],
+  ["SCHOOL_MANAGEMENT_BOARD", "school_alert.view"],
+  ["SCHOOL_MANAGEMENT_BOARD", "contract_source.approve"],
   ["SCHOOL_MANAGEMENT_BOARD", "traceability.view"],
   ["SCHOOL_MANAGEMENT_BOARD", "traceability.verify"],
   ["SCHOOL_MANAGEMENT_BOARD", "traceability.investigate"],
@@ -995,9 +1029,11 @@ export const INITIAL_ROLE_PERMISSIONS = [
   ["INGREDIENT_SUPPLIER_ADMIN", "supplier_contract.terminate"],
   ["INGREDIENT_SUPPLIER_ADMIN", "supplier_delivery_correction.request"],
   ["INGREDIENT_SUPPLIER_ADMIN", "supplier_delivery_correction.approve"],
+  ["INGREDIENT_SUPPLIER_ADMIN", "contract_source.request"],
   ["INGREDIENT_SUPPLIER_STAFF", "dashboard.view"],
   ["INGREDIENT_SUPPLIER_STAFF", "delivery.manage"],
   ["INGREDIENT_SUPPLIER_STAFF", "supplier_delivery_correction.request"],
+  ["INGREDIENT_SUPPLIER_STAFF", "contract_source.request"],
   ["INGREDIENT_SUPPLIER_STAFF", "supply_request.view"],
   ["INGREDIENT_SUPPLIER_STAFF", "supply_request.accept"],
   ["INGREDIENT_SUPPLIER_STAFF", "ingredient_quality_feedback.view_details"],
@@ -1005,8 +1041,12 @@ export const INITIAL_ROLE_PERMISSIONS = [
   ["COMMUNE_FOOD_SAFETY_OFFICER", "food_safety_report.view"],
   ["COMMUNE_FOOD_SAFETY_OFFICER", "food_safety_report.receive"],
   ["COMMUNE_FOOD_SAFETY_OFFICER", "food_safety_incident.view"],
+  ["COMMUNE_FOOD_SAFETY_OFFICER", "food_safety_incident.view_related_schools"],
+  ["COMMUNE_FOOD_SAFETY_OFFICER", "food_safety_incident.alert_schools"],
+  ["COMMUNE_FOOD_SAFETY_OFFICER", "school_alert.view"],
   ["COMMUNE_FOOD_SAFETY_OFFICER", "food_safety_inspection.manage"],
   ["COMMUNE_FOOD_SAFETY_OFFICER", "supplier_enforcement.request"],
+  ["COMMUNE_FOOD_SAFETY_OFFICER", "supplier_enforcement.suspend_source"],
   ["COMMUNE_FOOD_SAFETY_OFFICER", "authority_complaint.view"],
   ["COMMUNE_FOOD_SAFETY_OFFICER", "authority_complaint.respond"],
   ["COMMUNE_FOOD_SAFETY_OFFICER", "authority_school.view"],

@@ -31,6 +31,11 @@ export const SUPPLIER_FINDINGS = [
   "CLEARED",
   "INCONCLUSIVE",
 ] as const;
+export const INSPECTION_CULPRIT_NODE_TYPES = [
+  "INGREDIENT_LOT",
+  "SUPPLIER",
+  "SOURCE_FACILITY",
+] as const;
 
 const optionalText = (maximum: number) =>
   z
@@ -100,6 +105,28 @@ export const recordFoodSafetyInspectionResultSchema = z.strictObject({
         error: "Mỗi NCC chỉ được chọn một lần",
       })
       .default([]),
+  ),
+  culprits: z.preprocess(
+    jsonStringAsValue,
+    z
+      .array(
+        z.strictObject({
+          nodeType: z.enum(INSPECTION_CULPRIT_NODE_TYPES, {
+            error: "Loại đối tượng nguyên nhân không hợp lệ",
+          }),
+          targetId: requestUuidSchema,
+          note: optionalText(1000),
+        }),
+        { error: "Danh sách nguyên nhân không hợp lệ" },
+      )
+      .max(100, { error: "Tối đa 100 nguyên nhân mỗi lần ghi nhận" })
+      .refine(
+        (items) =>
+          new Set(items.map((item) => `${item.nodeType}:${item.targetId}`))
+            .size === items.length,
+        { error: "Mỗi nguyên nhân chỉ được chọn một lần" },
+      )
+      .optional(),
   ),
   files: requiredEvidenceFilesSchema(
     "Cần đính kèm ít nhất 1 tệp kết quả kiểm tra",

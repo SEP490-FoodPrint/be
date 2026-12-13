@@ -7,6 +7,7 @@ import type {
   FoodSafetyIncidentDetailRow,
   FoodSafetyIncidentRepository,
   IncidentAttachmentRow,
+  MealOptionCandidateRow,
 } from "../src/modules/food-safety-incident/food-safety-incident.repository";
 import {
   buildTraceSnapshot,
@@ -39,12 +40,16 @@ import { HttpError } from "../src/utils/http-error";
 import { RequestValidationError } from "../src/utils/request-validation";
 
 const NOW = new Date("2026-11-26T03:00:00.000Z");
+const OCCURRED_AT = new Date("2026-11-26T02:00:00.000Z");
+const MEAL_DISTRIBUTED_AT = new Date("2026-11-25T05:00:00.000Z");
 const schoolId = "50000000-0000-4000-8000-000000000001";
 const unitId = "50000000-0000-4000-8000-000000000002";
 const incidentId = "50000000-0000-4000-8000-000000000003";
 const inspectionId = "50000000-0000-4000-8000-000000000004";
 const otherInspectionId = "50000000-0000-4000-8000-000000000005";
 const supplierId = "50000000-0000-4000-8000-000000000006";
+const classId = "50000000-0000-4000-8000-000000000007";
+const allocationId = "50000000-0000-4000-8000-000000000008";
 
 const parent: AuthPrincipal = {
   id: "50000000-0000-4000-8000-000000000010",
@@ -200,7 +205,7 @@ function detailRow(
     source: "PARENT_REPORT",
     reportedSymptomaticCount: 4,
     recipientCommuneFoodSafetyUnitId: unitId,
-    occurredAt: null,
+    occurredAt: OCCURRED_AT,
     resolvedAt: null,
     createdAt: NOW,
     updatedAt: NOW,
@@ -222,13 +227,39 @@ function detailRow(
     School: { id: schoolId, name: "Trường A" },
     User: { id: parent.id, fullName: parent.fullName },
     SchoolReviewedBy: { id: board.id, fullName: board.fullName },
-    ReportedClass: null,
+    ReportedClass: { id: classId, name: "1A" },
+    classes: [{ Class: { id: classId, name: "1A" } }],
+    culprits: [],
     RecipientUnit: { id: unitId, name: "ATTP phường A" },
     foodSafetyReportForwardings: [],
     foodSafetyIncidentAllocations: [],
     statusHistories: [],
     ...overrides,
   };
+}
+
+function mealCandidate(): MealOptionCandidateRow {
+  return {
+    id: allocationId,
+    dailyMealPortionId: "50000000-0000-4000-8000-000000000901",
+    status: "DISTRIBUTED",
+    distributedAt: MEAL_DISTRIBUTED_AT,
+    createdAt: MEAL_DISTRIBUTED_AT,
+    DailyMealPortion: {
+      id: "50000000-0000-4000-8000-000000000901",
+      classId,
+      mealDate: new Date("2026-11-25T00:00:00.000Z"),
+      totalPortions: 30,
+      Class: { id: classId, name: "1A" },
+      schoolMeal: {
+        code: "LUNCH",
+        name: "Bữa trưa",
+        servingStart: null,
+        servingEnd: null,
+      },
+    },
+    mealAllocationBatches: [],
+  } as unknown as MealOptionCandidateRow;
 }
 
 function incidentSetup(
@@ -274,9 +305,13 @@ function incidentSetup(
         source: "PARENT_REPORT",
         recipientCommuneFoodSafetyUnitId: null,
       }),
-    findActiveClass: () =>
-      Promise.resolve(options.classExists === false ? null : { id: "c" }),
-    isCurrentHomeroom: () => Promise.resolve(true),
+    findActiveClasses: (_db: unknown, ids: readonly string[]) =>
+      Promise.resolve(
+        options.classExists === false ? [] : ids.map((id) => ({ id })),
+      ),
+    findCurrentHomeroomClassIds: (_db: unknown, ids: readonly string[]) =>
+      Promise.resolve([...ids]),
+    findMealAllocationCandidates: () => Promise.resolve([mealCandidate()]),
     findSchoolLocationId: () => Promise.resolve("ward"),
     findRecipientUnit: () =>
       Promise.resolve({ id: unitId, name: "ATTP phường A" }),
@@ -285,6 +320,14 @@ function incidentSetup(
     create: () => {
       calls.push("create");
       return Promise.resolve(incidentId);
+    },
+    addClasses: () => {
+      calls.push("classes");
+      return Promise.resolve();
+    },
+    addAllocations: () => {
+      calls.push("allocations");
+      return Promise.resolve(1);
     },
     recordHistory: () => {
       calls.push("history");
@@ -327,6 +370,8 @@ function incidentSetup(
       snapshots.push(data);
       return Promise.resolve("snapshot-1");
     },
+    findLatestSnapshot: () => Promise.resolve(null),
+    setTraceCompleteness: () => Promise.resolve(),
   };
   const service = createFoodSafetyIncidentService(
     repository as unknown as FoodSafetyIncidentRepository,
@@ -337,31 +382,42 @@ function incidentSetup(
   return { service, calls, attachments, snapshots };
 }
 
+const reportRaw = {
+  title: "Đau bụng sau bữa trưa",
+  description: "Nhiều học sinh đau bụng sau bữa trưa",
+  reportedSymptomaticCount: 4,
+  occurredAt: OCCURRED_AT.toISOString(),
+  classIds: [classId],
+  mealSelections: [allocationId],
+};
+
 const report = {
   title: "Đau bụng sau bữa trưa",
   description: "Nhiều học sinh đau bụng sau bữa trưa",
   reportedSymptomaticCount: 4,
+  occurredAt: OCCURRED_AT,
+  classIds: [classId],
+  mealSelections: [allocationId],
 };
 
-void test("validation: multipart strings, optional files ≤ 5 on report/direct/forward/result", () => {
-  // multipart gửi mọi trường dưới dạng chuỗi; trường trống coi như không gửi.
+void test("validation: multipart strings, optional files ≤ 5 on report/direct, JSON-only forward, required files on result", () => {
   const parsed = validateReportFoodSafetyIncident({
-    ...report,
+    ...reportRaw,
     reportedSymptomaticCount: "4",
-    classId: "",
-    occurredAt: "",
+    classIds: JSON.stringify([classId]),
+    mealSelections: JSON.stringify([allocationId]),
     symptomDescription: "",
     files: [png],
   });
   assert.equal(parsed.reportedSymptomaticCount, 4);
-  assert.equal(parsed.classId, undefined);
-  assert.equal(parsed.occurredAt, undefined);
+  assert.deepEqual(parsed.classIds, [classId]);
+  assert.deepEqual(parsed.mealSelections, [allocationId]);
   assert.equal(parsed.files?.length, 1);
   for (const count of ["4.5", "abc", "0"])
     assert.throws(
       () =>
         validateReportFoodSafetyIncident({
-          ...report,
+          ...reportRaw,
           reportedSymptomaticCount: count,
         }),
       invalid("reportedSymptomaticCount"),
@@ -369,14 +425,14 @@ void test("validation: multipart strings, optional files ≤ 5 on report/direct/
   assert.throws(
     () =>
       validateReportFoodSafetyIncident({
-        ...report,
+        ...reportRaw,
         files: Array<EvidenceFile>(6).fill(png),
       }),
     invalid("files"),
   );
   assert.equal(
     validateDirectFoodSafetyIncident({
-      ...report,
+      ...reportRaw,
       preliminaryAssessment: "UNDETERMINED",
       files: [pdf],
     }).files?.length,
@@ -386,16 +442,22 @@ void test("validation: multipart strings, optional files ≤ 5 on report/direct/
     validateForwardFoodSafetyIncident({
       preliminaryAssessment: "OUTSIDE_MEAL",
       preliminaryNote: "",
-      files: [],
     }),
     {
       preliminaryAssessment: "OUTSIDE_MEAL",
       preliminaryNote: undefined,
-      files: [],
     },
   );
+  // D6: forward không còn nhận files
+  assert.throws(
+    () =>
+      validateForwardFoodSafetyIncident({
+        preliminaryAssessment: "OUTSIDE_MEAL",
+        files: [],
+      }),
+    invalid("files"),
+  );
   const result = { resultSummary: "Phát hiện thịt quá hạn sử dụng" };
-  // NCC vi phạm dạng chuỗi JSON trong multipart; file kết quả bắt buộc.
   assert.deepEqual(
     validateRecordFoodSafetyInspectionResult({
       ...result,
@@ -434,11 +496,19 @@ void test("storage path: incident evidence lives under foodprint/food-safety-inc
   );
 });
 
-void test("report: REPORT files written in the creating transaction; failure removes uploads", async () => {
+void test("report: REPORT files written in creating transaction before snapshot v1; failure removes uploads", async () => {
   const memory = memoryStorage();
   const f = incidentSetup(parent, memory.storage);
   await f.service.report({ ...report, files: [png, pdf] }, parent);
-  assert.deepEqual(f.calls, ["create", "history", "attachments:REPORT"]);
+  assert.deepEqual(f.calls, [
+    "create",
+    "classes",
+    "allocations",
+    "history",
+    "attachments:REPORT",
+    "evidence",
+    "snapshot",
+  ]);
   assert.equal(f.attachments[0].uploaderUserId, parent.id);
   assert.deepEqual(
     f.attachments[0].files.map((item) => item.publicId),
@@ -456,7 +526,7 @@ void test("report: REPORT files written in the creating transaction; failure rem
   await assert.rejects(
     incidentSetup(parent, failing.storage, {
       classExists: false,
-    }).service.report({ ...report, classId: schoolId, files: [png] }, parent),
+    }).service.report({ ...report, files: [png] }, parent),
     status(404),
   );
   assert.equal(failing.uploaded.length, 1);
@@ -474,59 +544,55 @@ void test("report: REPORT files written in the creating transaction; failure rem
   assert.deepEqual(denied.uploaded, []);
 });
 
-void test("forward/direct: SCHOOL_REVIEW/REPORT files saved before the snapshot, which carries their sha256", async () => {
+void test("forward/direct: forward no longer uploads SCHOOL_REVIEW files; direct anchors REPORT files in snapshot v1", async () => {
   const memory = memoryStorage();
   const f = incidentSetup(board, memory.storage);
   await f.service.forward(
     incidentId,
-    { preliminaryAssessment: "SCHOOL_MEAL_SUSPECTED", files: [pdf] },
+    { preliminaryAssessment: "SCHOOL_MEAL_SUSPECTED" },
     board,
   );
   assert.deepEqual(f.calls, [
     "forward",
     "history",
-    "attachments:SCHOOL_REVIEW",
     "evidence",
     "snapshot",
     "forwarding",
   ]);
-  const files = f.snapshots[0].payload.evidenceFiles as {
-    stage: string;
-    sha256: string;
-  }[];
-  assert.deepEqual(
-    files.map((item) => item.stage),
-    ["SCHOOL_REVIEW", "REPORT"],
-  );
-  assert.equal(files[0].sha256, f.attachments[0].files[0].sha256);
+  assert.equal(f.attachments.length, 0);
 
   const direct = incidentSetup(board, memoryStorage().storage);
   await direct.service.createDirect(
     { ...report, preliminaryAssessment: "UNDETERMINED", files: [png] },
     board,
   );
-  assert.deepEqual(direct.calls.slice(0, 5), [
+  assert.deepEqual(direct.calls, [
     "create",
+    "classes",
+    "allocations",
     "history",
     "attachments:REPORT",
     "evidence",
     "snapshot",
+    "forwarding",
   ]);
+  const directFiles = direct.snapshots[0].payload.evidenceFiles as {
+    stage: string;
+    sha256: string;
+  }[];
+  assert.ok(directFiles.some((item) => item.stage === "REPORT"));
 
-  // Chuyển ở trạng thái sai → 409, file vừa upload bị xóa.
-  const late = memoryStorage();
+  // Chuyển ở trạng thái sai → 409.
   await assert.rejects(
-    incidentSetup(board, late.storage, {
+    incidentSetup(board, memoryStorage().storage, {
       targetStatus: "SUBMITTED_TO_AUTHORITY",
     }).service.forward(
       incidentId,
-      { preliminaryAssessment: "OUTSIDE_MEAL", files: [png] },
+      { preliminaryAssessment: "OUTSIDE_MEAL" },
       board,
     ),
     status(409),
   );
-  assert.deepEqual(late.removed, late.uploaded);
-  assert.equal(late.uploaded.length, 1);
 });
 
 void test("trace payload v2: evidence sorted by id, inspection files excluded, sha256 changes the hash", () => {
@@ -573,7 +639,7 @@ void test("trace payload v2: evidence sorted by id, inspection files excluded, s
   );
 });
 
-void test("projections: reporter sees REPORT + inspection results only; full view adds SCHOOL_REVIEW; url null when signing fails", async () => {
+void test("projections: reporter sees REPORT + inspection results only; full view adds legacy SCHOOL_REVIEW; url null when signing fails", async () => {
   const memory = memoryStorage();
   const reporterView = await incidentSetup(
     parent,
@@ -588,7 +654,6 @@ void test("projections: reporter sees REPORT + inspection results only; full vie
     reporterView.inspections.map((item) => item.attachments.map((a) => a.id)),
     [["a3"], []],
   );
-  // Q23: người báo không thấy thông tin đoàn kiểm tra.
   assert.ok(!("members" in reporterView.inspections[0]));
   assert.ok(!("teamDescription" in reporterView.inspections[0]));
   assert.deepEqual(reporterView.attachments[0], {
@@ -683,6 +748,15 @@ function inspectionSetup(
       Promise.resolve({ id: inspectionId, status: inspectionStatus }),
     snapshotPayloads: () =>
       Promise.resolve([{ suppliers: [{ id: supplierId }] }]),
+    findLatestSnapshotPayload: () =>
+      Promise.resolve({
+        suppliers: [{ id: supplierId }],
+        ingredientLots: [],
+        sourceFacilities: [],
+      }),
+    replaceCulprits: () => Promise.resolve(),
+    findResultEmailContext: () => Promise.resolve(null),
+    enqueueEmails: () => Promise.resolve(),
     suppliersByIds: (_db: unknown, ids: string[]) =>
       Promise.resolve(ids.map((id) => ({ id, name: id }))),
     schoolSuppliers: () => Promise.resolve([]),
@@ -760,7 +834,6 @@ void test("inspection result: INSPECTION_RESULT files bound to the inspection; r
   assert.equal(done.uploaded.length, 1);
   assert.deepEqual(done.removed, done.uploaded);
 
-  // Không phải cán bộ ATTP ⇒ chặn trước khi upload.
   const denied = memoryStorage();
   await assert.rejects(
     inspectionSetup(denied.storage).service.recordResult(
@@ -821,28 +894,32 @@ void test("routes: multipart report and inspection result reach the service with
     parent,
   );
   const form = new FormData();
-  form.set("title", report.title);
-  form.set("description", report.description);
+  form.set("title", reportRaw.title);
+  form.set("description", reportRaw.description);
   form.set("reportedSymptomaticCount", "4");
-  form.set("classId", "");
+  form.set("occurredAt", reportRaw.occurredAt);
+  form.set("classIds", JSON.stringify([classId]));
+  form.set("mealSelections", JSON.stringify([allocationId]));
   form.append("files", new Blob([PNG], { type: "image/png" }), "a.png");
   const created = await reportRequest("", { method: "POST", body: form });
   assert.equal(created.status, 201);
   const body = received[0] as {
     reportedSymptomaticCount: number;
-    classId?: string;
+    classIds: string[];
+    mealSelections: string[];
     files: EvidenceFile[];
   };
   assert.equal(body.reportedSymptomaticCount, 4);
-  assert.equal(body.classId, undefined);
+  assert.deepEqual(body.classIds, [classId]);
+  assert.deepEqual(body.mealSelections, [allocationId]);
   assert.equal(body.files[0].originalName, "a.png");
   assert.ok(body.files[0].buffer.equals(PNG));
 
-  // JSON vẫn hoạt động như cũ.
+  // JSON vẫn hoạt động.
   const json = await reportRequest("", {
     method: "POST",
     headers: { "content-type": "application/json" },
-    body: JSON.stringify(report),
+    body: JSON.stringify(reportRaw),
   });
   assert.equal(json.status, 201);
   assert.deepEqual((received[1] as { files: unknown[] }).files, []);

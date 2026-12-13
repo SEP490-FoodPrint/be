@@ -5,9 +5,38 @@ import { getPrisma } from "../../utils/database";
 import { allocateBusinessCode } from "../../utils/business-code";
 import { listWindow, type ListQuery } from "../../utils/list-query";
 import type { StoredEvidence } from "../../utils/evidence-files";
+import {
+  findSuspendedSourceFacilityIds,
+  findSuspendedSupplierIds,
+} from "../../utils/source-facility-guard";
 
 type Tx = Prisma.TransactionClient;
+type Db = Pick<
+  Tx,
+  | "foodSafetyIncident"
+  | "foodSafetyIncidentTraceSnapshot"
+  | "foodSafetyIncidentCulprit"
+  | "incidentSchoolAlert"
+  | "delivery"
+  | "deliveryItem"
+  | "mealAllocation"
+  | "class"
+  | "classHomeroomAssignment"
+  | "supplierRestriction"
+  | "schoolMeal"
+  | "user"
+>;
 type Status = Prisma.FoodSafetyIncidentCreateInput["status"];
+
+const culpritSelect = {
+  id: true,
+  nodeType: true,
+  ingredientLotId: true,
+  supplierId: true,
+  sourceFacilityId: true,
+  note: true,
+  markedAt: true,
+} as const satisfies Prisma.FoodSafetyIncidentCulpritSelect;
 
 const listSelect = {
   id: true,
@@ -24,9 +53,40 @@ const listSelect = {
   resolvedAt: true,
   createdAt: true,
   updatedAt: true,
+  ReportedClass: { select: { id: true, name: true } },
+  classes: {
+    select: { Class: { select: { id: true, name: true } } },
+    orderBy: { classId: "asc" },
+  },
+  culprits: {
+    select: culpritSelect,
+    orderBy: [{ markedAt: "asc" }, { id: "asc" }],
+  },
+  foodSafetyIncidentAllocations: {
+    select: {
+      mealAllocationId: true,
+      MealAllocation: {
+        select: {
+          mealAllocationBatches: {
+            select: { dishId: true, allocatedPortions: true },
+          },
+        },
+      },
+    },
+  },
 } as const satisfies Prisma.FoodSafetyIncidentSelect;
 
 const person = { select: { id: true, fullName: true } } as const;
+
+const historyActorSelect = {
+  select: {
+    id: true,
+    fullName: true,
+    schoolId: true,
+    supplierId: true,
+    communeFoodSafetyUnitId: true,
+  },
+} as const;
 
 const snapshotSummarySelect = {
   id: true,
@@ -154,7 +214,20 @@ const attachmentSelect = {
 } as const satisfies Prisma.FoodSafetyIncidentAttachmentSelect;
 
 const detailSelect = {
-  ...listSelect,
+  id: true,
+  code: true,
+  schoolId: true,
+  reportedByUserId: true,
+  title: true,
+  description: true,
+  status: true,
+  source: true,
+  reportedSymptomaticCount: true,
+  recipientCommuneFoodSafetyUnitId: true,
+  occurredAt: true,
+  resolvedAt: true,
+  createdAt: true,
+  updatedAt: true,
   reportedRoleCode: true,
   symptomDescription: true,
   schoolPreliminaryAssessment: true,
@@ -167,6 +240,14 @@ const detailSelect = {
   User: person,
   SchoolReviewedBy: person,
   ReportedClass: { select: { id: true, name: true } },
+  classes: {
+    select: { Class: { select: { id: true, name: true } } },
+    orderBy: { classId: "asc" },
+  },
+  culprits: {
+    select: culpritSelect,
+    orderBy: [{ markedAt: "asc" }, { id: "asc" }],
+  },
   RecipientUnit: { select: { id: true, name: true } },
   foodSafetyReportForwardings: {
     select: {
@@ -224,6 +305,9 @@ const detailSelect = {
               Class: { select: { id: true, name: true } },
             },
           },
+          mealAllocationBatches: {
+            select: { dishId: true, allocatedPortions: true },
+          },
         },
       },
     },
@@ -236,7 +320,7 @@ const detailSelect = {
       note: true,
       createdAt: true,
       actorRoleCode: true,
-      actorUser: person,
+      actorUser: historyActorSelect,
     },
     orderBy: [{ createdAt: "asc" }, { id: "asc" }],
   },
@@ -246,11 +330,124 @@ const detailSelect = {
   },
 } as const satisfies Prisma.FoodSafetyIncidentSelect;
 
+const mealOptionCandidateSelect = {
+  id: true,
+  dailyMealPortionId: true,
+  status: true,
+  distributedAt: true,
+  createdAt: true,
+  DailyMealPortion: {
+    select: {
+      id: true,
+      classId: true,
+      mealDate: true,
+      totalPortions: true,
+      Class: { select: { id: true, name: true } },
+      schoolMeal: {
+        select: {
+          code: true,
+          name: true,
+          servingStart: true,
+          servingEnd: true,
+        },
+      },
+    },
+  },
+  mealAllocationBatches: {
+    select: {
+      dishId: true,
+      cookingBatchId: true,
+      allocatedPortions: true,
+      CookingBatchDish: {
+        select: {
+          Dish: { select: { name: true } },
+        },
+      },
+    },
+    orderBy: [{ dishId: "asc" }, { cookingBatchId: "asc" }],
+  },
+} as const satisfies Prisma.MealAllocationSelect;
+
+const traceTreeIncidentSelect = {
+  id: true,
+  code: true,
+  schoolId: true,
+  status: true,
+  reportedSymptomaticCount: true,
+  culprits: {
+    select: culpritSelect,
+    orderBy: [{ markedAt: "asc" }, { id: "asc" }],
+  },
+  traceSnapshots: {
+    select: snapshotSelect,
+    orderBy: { version: "desc" },
+    take: 1,
+  },
+} as const satisfies Prisma.FoodSafetyIncidentSelect;
+
+const relatedSchoolDeliveryItemSelect = {
+  id: true,
+  ingredientId: true,
+  ingredientNameSnapshot: true,
+  sourceFacilityId: true,
+  sourceFacilityNameSnapshot: true,
+  Ingredient: { select: { name: true } },
+  SourceFacility: { select: { id: true, name: true, facilityCode: true } },
+  Delivery: {
+    select: {
+      id: true,
+      schoolId: true,
+      supplierId: true,
+      receivedAt: true,
+      arrivedAt: true,
+      createdAt: true,
+      School: {
+        select: {
+          id: true,
+          name: true,
+          location: {
+            select: {
+              name: true,
+              parent: {
+                select: {
+                  name: true,
+                  parent: { select: { name: true } },
+                },
+              },
+            },
+          },
+        },
+      },
+      Supplier: { select: { id: true, name: true } },
+    },
+  },
+  ingredientLots: {
+    select: {
+      id: true,
+      lotCode: true,
+      sourceFacilityId: true,
+      SourceFacility: { select: { id: true, name: true, facilityCode: true } },
+    },
+  },
+} as const satisfies Prisma.DeliveryItemSelect;
+
+export type IncidentCulpritRow = Prisma.FoodSafetyIncidentCulpritGetPayload<{
+  select: typeof culpritSelect;
+}>;
 export type FoodSafetyIncidentListRow = Prisma.FoodSafetyIncidentGetPayload<{
   select: typeof listSelect;
 }>;
 export type FoodSafetyIncidentDetailRow = Prisma.FoodSafetyIncidentGetPayload<{
   select: typeof detailSelect;
+}>;
+export type MealOptionCandidateRow = Prisma.MealAllocationGetPayload<{
+  select: typeof mealOptionCandidateSelect;
+}>;
+export type TraceTreeIncidentRow = Prisma.FoodSafetyIncidentGetPayload<{
+  select: typeof traceTreeIncidentSelect;
+}>;
+export type RelatedSchoolDeliveryItemRow = Prisma.DeliveryItemGetPayload<{
+  select: typeof relatedSchoolDeliveryItemSelect;
 }>;
 export type FoodSafetyIncidentTarget = {
   id: string;
@@ -258,6 +455,13 @@ export type FoodSafetyIncidentTarget = {
   schoolId: string;
   status: NonNullable<Status>;
   source: Prisma.FoodSafetyIncidentCreateInput["source"];
+  recipientCommuneFoodSafetyUnitId: string | null;
+};
+export type OfficerIncidentTarget = {
+  id: string;
+  code: string | null;
+  schoolId: string;
+  status: NonNullable<Status>;
   recipientCommuneFoodSafetyUnitId: string | null;
 };
 export type TraceSourceRow = Prisma.FoodSafetyIncidentAllocationGetPayload<{
@@ -279,6 +483,7 @@ export type NewTraceSnapshot = {
   payloadHash: string;
   createdByUserId: string;
   at: Date;
+  syncIncidentCompleteness?: boolean;
 };
 export type IncidentActor = { id: string; roleCode: string };
 export type IncidentAttachmentRow =
@@ -298,6 +503,16 @@ export type IncidentRecipient = {
   unitId: string;
   unitName: string;
   officerId: string;
+};
+export type CulpritWriteInput = {
+  nodeType: "INGREDIENT_LOT" | "SUPPLIER" | "SOURCE_FACILITY";
+  targetId: string;
+  note?: string;
+};
+export type SchoolAlertStatRow = {
+  targetSchoolId: string;
+  alertCount: number;
+  lastAlertedAt: Date | null;
 };
 
 export function createFoodSafetyIncidentRepository(connect = getPrisma) {
@@ -325,6 +540,16 @@ export function createFoodSafetyIncidentRepository(connect = getPrisma) {
         select: detailSelect,
       });
     },
+    findIncidentForTraceTree(
+      db: Pick<Tx, "foodSafetyIncident">,
+      id: string,
+      scope: Prisma.FoodSafetyIncidentWhereInput,
+    ): Promise<TraceTreeIncidentRow | null> {
+      return db.foodSafetyIncident.findFirst({
+        where: { AND: [{ id }, scope] },
+        select: traceTreeIncidentSelect,
+      });
+    },
     async lockIncident(tx: Tx, id: string): Promise<void> {
       await tx.$queryRaw<{ id: string }[]>`
         SELECT id FROM foodprint.food_safety_incidents
@@ -349,33 +574,81 @@ export function createFoodSafetyIncidentRepository(connect = getPrisma) {
         },
       });
     },
-    findActiveClass(
-      tx: Tx,
-      classId: string,
+    findOfficerTarget(
+      db: Pick<Tx, "foodSafetyIncident">,
+      id: string,
+      unitId: string,
+    ): Promise<OfficerIncidentTarget | null> {
+      return db.foodSafetyIncident.findFirst({
+        where: { id, recipientCommuneFoodSafetyUnitId: unitId },
+        select: {
+          id: true,
+          code: true,
+          schoolId: true,
+          status: true,
+          recipientCommuneFoodSafetyUnitId: true,
+        },
+      });
+    },
+    findActiveClasses(
+      db: Pick<Tx, "class">,
+      classIds: readonly string[],
       schoolId: string,
-    ): Promise<{ id: string } | null> {
-      return tx.class.findFirst({
-        where: { id: classId, schoolId, status: "ACTIVE" },
+    ): Promise<{ id: string }[]> {
+      return db.class.findMany({
+        where: { id: { in: [...classIds] }, schoolId, status: "ACTIVE" },
         select: { id: true },
       });
     },
-    /** GVCN đang chủ nhiệm lớp tại thời điểm báo cáo. */
-    async isCurrentHomeroom(
-      tx: Tx,
-      classId: string,
+    /** Danh sách classId trong tập yêu cầu mà GVCN đang chủ nhiệm tại thời điểm `at`. */
+    async findCurrentHomeroomClassIds(
+      db: Pick<Tx, "classHomeroomAssignment">,
+      classIds: readonly string[],
       teacherUserId: string,
       at: Date,
-    ): Promise<boolean> {
-      const row = await tx.classHomeroomAssignment.findFirst({
+    ): Promise<string[]> {
+      const rows = await db.classHomeroomAssignment.findMany({
         where: {
-          classId,
+          classId: { in: [...classIds] },
           teacherUserId,
           assignedAt: { lte: at },
           OR: [{ endedAt: null }, { endedAt: { gt: at } }],
         },
-        select: { id: true },
+        select: { classId: true },
+        distinct: ["classId"],
       });
-      return row !== null;
+      return rows.map((row) => row.classId);
+    },
+    /** Ứng viên MealAllocation (DISTRIBUTED/FINALIZED) của các lớp trong khoảng ngày lân cận `occurredAt`. */
+    findMealAllocationCandidates(
+      db: Pick<Tx, "mealAllocation">,
+      input: {
+        schoolId: string;
+        classIds: readonly string[];
+        fromMealDate: Date;
+        toMealDate: Date;
+        mealAllocationIds?: readonly string[];
+      },
+    ): Promise<MealOptionCandidateRow[]> {
+      return db.mealAllocation.findMany({
+        where: {
+          ...(input.mealAllocationIds
+            ? { id: { in: [...input.mealAllocationIds] } }
+            : {}),
+          status: { in: ["DISTRIBUTED", "FINALIZED"] },
+          DailyMealPortion: {
+            classId: { in: [...input.classIds] },
+            mealDate: { gte: input.fromMealDate, lte: input.toMealDate },
+            Class: { schoolId: input.schoolId, status: "ACTIVE" },
+          },
+        },
+        select: mealOptionCandidateSelect,
+        orderBy: [
+          { DailyMealPortion: { mealDate: "desc" } },
+          { distributedAt: "desc" },
+          { id: "asc" },
+        ],
+      });
     },
     async findSchoolLocationId(
       tx: Tx,
@@ -394,15 +667,6 @@ export function createFoodSafetyIncidentRepository(connect = getPrisma) {
     ): Promise<{ id: string; name: string } | null> {
       return tx.communeFoodSafetyUnit.findFirst({
         where: { locationId, status: "ACTIVE" },
-        select: { id: true, name: true },
-      });
-    },
-    findActiveUnit(
-      tx: Tx,
-      unitId: string,
-    ): Promise<{ id: string; name: string } | null> {
-      return tx.communeFoodSafetyUnit.findFirst({
-        where: { id: unitId, status: "ACTIVE" },
         select: { id: true, name: true },
       });
     },
@@ -426,6 +690,15 @@ export function createFoodSafetyIncidentRepository(connect = getPrisma) {
         return new Set(rows.flatMap((row) => (row.code ? [row.code] : [])));
       });
     },
+    allocateSchoolAlertCode(tx: Tx): Promise<string> {
+      return allocateBusinessCode(tx, "SA", async (codes) => {
+        const rows = await tx.incidentSchoolAlert.findMany({
+          where: { code: { in: [...codes] } },
+          select: { code: true },
+        });
+        return new Set(rows.flatMap((row) => (row.code ? [row.code] : [])));
+      });
+    },
     async create(
       tx: Tx,
       data: Prisma.FoodSafetyIncidentUncheckedCreateInput,
@@ -435,6 +708,29 @@ export function createFoodSafetyIncidentRepository(connect = getPrisma) {
         select: { id: true },
       });
       return row.id;
+    },
+    async addClasses(
+      tx: Tx,
+      incidentId: string,
+      classIds: readonly string[],
+    ): Promise<void> {
+      if (!classIds.length) return;
+      await tx.foodSafetyIncidentClass.createMany({
+        data: classIds.map((classId) => ({ incidentId, classId })),
+        skipDuplicates: true,
+      });
+    },
+    async addAllocations(
+      tx: Tx,
+      incidentId: string,
+      ids: readonly string[],
+    ): Promise<number> {
+      if (!ids.length) return 0;
+      const result = await tx.foodSafetyIncidentAllocation.createMany({
+        data: ids.map((mealAllocationId) => ({ incidentId, mealAllocationId })),
+        skipDuplicates: true,
+      });
+      return result.count;
     },
     async recordHistory(
       tx: Tx,
@@ -534,30 +830,6 @@ export function createFoodSafetyIncidentRepository(connect = getPrisma) {
       });
       return result.count;
     },
-    findSchoolAllocations(
-      tx: Tx,
-      ids: readonly string[],
-      schoolId: string,
-    ): Promise<{ id: string; status: string }[]> {
-      return tx.mealAllocation.findMany({
-        where: {
-          id: { in: [...ids] },
-          DailyMealPortion: { Class: { schoolId } },
-        },
-        select: { id: true, status: true },
-      });
-    },
-    async addAllocations(
-      tx: Tx,
-      incidentId: string,
-      ids: readonly string[],
-    ): Promise<number> {
-      const result = await tx.foodSafetyIncidentAllocation.createMany({
-        data: ids.map((mealAllocationId) => ({ incidentId, mealAllocationId })),
-        skipDuplicates: true,
-      });
-      return result.count;
-    },
     /** File chỉ được tạo, không sửa/xóa (Q31); không có file thì không ghi. */
     async addAttachments(
       tx: Tx,
@@ -635,11 +907,33 @@ export function createFoodSafetyIncidentRepository(connect = getPrisma) {
         },
         select: { id: true },
       });
-      await tx.foodSafetyIncident.update({
-        where: { id: data.incidentId },
-        data: { traceCompleteness: data.completeness },
-      });
+      if (data.syncIncidentCompleteness !== false) {
+        await tx.foodSafetyIncident.update({
+          where: { id: data.incidentId },
+          data: { traceCompleteness: data.completeness },
+        });
+      }
       return row.id;
+    },
+    async setTraceCompleteness(
+      tx: Tx,
+      incidentId: string,
+      completeness: TraceCompletenessValue,
+    ): Promise<void> {
+      await tx.foodSafetyIncident.update({
+        where: { id: incidentId },
+        data: { traceCompleteness: completeness },
+      });
+    },
+    findLatestSnapshot(
+      db: Pick<Tx, "foodSafetyIncidentTraceSnapshot">,
+      incidentId: string,
+    ): Promise<TraceSnapshotRow | null> {
+      return db.foodSafetyIncidentTraceSnapshot.findFirst({
+        where: { incidentId },
+        select: snapshotSelect,
+        orderBy: { version: "desc" },
+      });
     },
     findSchoolMealNames,
     findSnapshot(
@@ -652,6 +946,228 @@ export function createFoodSafetyIncidentRepository(connect = getPrisma) {
         where: { incidentId, version, Incident: scope },
         select: snapshotSelect,
       });
+    },
+    async replaceCulprits(
+      tx: Tx,
+      incidentId: string,
+      culprits: readonly CulpritWriteInput[],
+      markedByUserId: string,
+      at: Date,
+    ): Promise<IncidentCulpritRow[]> {
+      await tx.foodSafetyIncidentCulprit.deleteMany({
+        where: { incidentId },
+      });
+      if (culprits.length > 0) {
+        await tx.foodSafetyIncidentCulprit.createMany({
+          data: culprits.map((item) => ({
+            incidentId,
+            nodeType: item.nodeType,
+            ingredientLotId:
+              item.nodeType === "INGREDIENT_LOT" ? item.targetId : null,
+            supplierId: item.nodeType === "SUPPLIER" ? item.targetId : null,
+            sourceFacilityId:
+              item.nodeType === "SOURCE_FACILITY" ? item.targetId : null,
+            note: item.note ?? null,
+            markedByUserId,
+            markedAt: at,
+          })),
+        });
+      }
+      return tx.foodSafetyIncidentCulprit.findMany({
+        where: { incidentId },
+        select: culpritSelect,
+        orderBy: [{ markedAt: "asc" }, { id: "asc" }],
+      });
+    },
+    findDeliveryDates(
+      db: Pick<Tx, "delivery">,
+      deliveryIds: readonly string[],
+    ): Promise<
+      {
+        id: string;
+        receivedAt: Date | null;
+        arrivedAt: Date | null;
+        createdAt: Date;
+      }[]
+    > {
+      if (!deliveryIds.length) return Promise.resolve([]);
+      return db.delivery.findMany({
+        where: { id: { in: [...deliveryIds] } },
+        select: {
+          id: true,
+          receivedAt: true,
+          arrivedAt: true,
+          createdAt: true,
+        },
+      });
+    },
+    findRelatedSchoolDeliveryItems(
+      db: Pick<Tx, "deliveryItem">,
+      input: {
+        excludeSchoolId: string;
+        supplierIds: readonly string[];
+        sourceFacilityIds: readonly string[];
+        lotCodes: readonly string[];
+        minDate: Date | null;
+        maxDate: Date | null;
+      },
+    ): Promise<RelatedSchoolDeliveryItemRow[]> {
+      const orClauses: Prisma.DeliveryItemWhereInput[] = [];
+      if (input.lotCodes.length && input.supplierIds.length) {
+        orClauses.push({
+          Delivery: { supplierId: { in: [...input.supplierIds] } },
+          ingredientLots: { some: { lotCode: { in: [...input.lotCodes] } } },
+        });
+      }
+      if (input.minDate && input.maxDate) {
+        const deliveryDateFilter: Prisma.DeliveryWhereInput = {
+          OR: [
+            { receivedAt: { gte: input.minDate, lte: input.maxDate } },
+            {
+              receivedAt: null,
+              arrivedAt: { gte: input.minDate, lte: input.maxDate },
+            },
+            {
+              receivedAt: null,
+              arrivedAt: null,
+              createdAt: { gte: input.minDate, lte: input.maxDate },
+            },
+          ],
+        };
+        if (input.sourceFacilityIds.length) {
+          orClauses.push({
+            OR: [
+              { sourceFacilityId: { in: [...input.sourceFacilityIds] } },
+              {
+                ingredientLots: {
+                  some: {
+                    sourceFacilityId: { in: [...input.sourceFacilityIds] },
+                  },
+                },
+              },
+            ],
+            Delivery: deliveryDateFilter,
+          });
+        }
+        if (input.supplierIds.length) {
+          orClauses.push({
+            Delivery: {
+              supplierId: { in: [...input.supplierIds] },
+              ...deliveryDateFilter,
+            },
+          });
+        }
+      }
+      if (!orClauses.length) return Promise.resolve([]);
+      return db.deliveryItem.findMany({
+        where: {
+          Delivery: { schoolId: { not: input.excludeSchoolId } },
+          OR: orClauses,
+        },
+        select: relatedSchoolDeliveryItemSelect,
+        orderBy: [{ id: "asc" }],
+      });
+    },
+    async findIncidentAlertStats(
+      db: Pick<Tx, "incidentSchoolAlert">,
+      incidentId: string,
+    ): Promise<SchoolAlertStatRow[]> {
+      const rows = await db.incidentSchoolAlert.groupBy({
+        by: ["targetSchoolId"],
+        where: { incidentId },
+        _count: { _all: true },
+        _max: { createdAt: true },
+      });
+      return rows.map((row) => ({
+        targetSchoolId: row.targetSchoolId,
+        alertCount: row._count._all,
+        lastAlertedAt: row._max.createdAt,
+      }));
+    },
+    findActiveSchoolBoardRecipients(
+      tx: Tx,
+      schoolIds: readonly string[],
+    ): Promise<
+      {
+        id: string;
+        schoolId: string | null;
+        fullName: string;
+        email: string | null;
+      }[]
+    > {
+      if (!schoolIds.length) return Promise.resolve([]);
+      return tx.user.findMany({
+        where: {
+          schoolId: { in: [...schoolIds] },
+          roleCode: "SCHOOL_MANAGEMENT_BOARD",
+          status: "ACTIVE",
+          email: { not: null },
+        },
+        select: { id: true, schoolId: true, fullName: true, email: true },
+        orderBy: { id: "asc" },
+      });
+    },
+    createSchoolAlert(
+      tx: Tx,
+      data: {
+        code: string;
+        incidentId: string;
+        targetSchoolId: string;
+        sentByUserId: string;
+        matchLevel: string;
+        contextSummary: Prisma.InputJsonValue;
+        message: string;
+        status: "PENDING" | "SENT" | "FAILED";
+        attemptedAt: Date;
+        sentAt: Date | null;
+        createdAt: Date;
+      },
+    ) {
+      return tx.incidentSchoolAlert.create({
+        data,
+        select: {
+          id: true,
+          code: true,
+          incidentId: true,
+          targetSchoolId: true,
+          matchLevel: true,
+          contextSummary: true,
+          message: true,
+          status: true,
+          createdAt: true,
+        },
+      });
+    },
+    async enqueueEmails(
+      tx: Tx,
+      rows: readonly {
+        menuEventKey: string;
+        recipientEmail: string;
+        subject: string;
+        text: string;
+        html: string;
+      }[],
+    ): Promise<void> {
+      if (!rows.length) return;
+      await tx.emailOutbox.createMany({
+        data: [...rows],
+        skipDuplicates: true,
+      });
+    },
+    findSuspendedSourceFacilityIds(
+      db: Pick<Db, "supplierRestriction">,
+      sourceFacilityIds: readonly string[],
+    ): Promise<Set<string>> {
+      return findSuspendedSourceFacilityIds(
+        db as unknown as Tx,
+        sourceFacilityIds,
+      );
+    },
+    findSuspendedSupplierIds(
+      db: Pick<Db, "supplierRestriction">,
+      supplierIds: readonly string[],
+    ): Promise<Set<string>> {
+      return findSuspendedSupplierIds(db as unknown as Tx, supplierIds);
     },
   };
 }

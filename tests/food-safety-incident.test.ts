@@ -9,6 +9,7 @@ import type { Prisma, PrismaClient } from "../src/generated/prisma/client";
 import type {
   FoodSafetyIncidentDetailRow,
   FoodSafetyIncidentRepository,
+  MealOptionCandidateRow,
   SnapshotEvidenceRow,
   TraceSnapshotRow,
   TraceSourceRow,
@@ -22,7 +23,6 @@ import {
   reporterSource,
 } from "../src/modules/food-safety-incident/food-safety-incident.service";
 import {
-  validateAddFoodSafetyIncidentAllocations,
   validateCancelFoodSafetyIncident,
   validateDirectFoodSafetyIncident,
   validateFoodSafetyIncidentListQuery,
@@ -37,6 +37,8 @@ import { RequestValidationError } from "../src/utils/request-validation";
 import { listScopes } from "../src/utils/resource-access";
 
 const NOW = new Date("2026-11-22T03:00:00.000Z");
+const OCCURRED_AT = new Date("2026-11-22T02:00:00.000Z");
+const MEAL_DISTRIBUTED_AT = new Date("2026-11-21T05:00:00.000Z");
 const schoolId = "40000000-0000-4000-8000-000000000001";
 const unitId = "40000000-0000-4000-8000-000000000002";
 const incidentId = "40000000-0000-4000-8000-000000000003";
@@ -137,7 +139,7 @@ function detailRow(
     source: "PARENT_REPORT",
     reportedSymptomaticCount: 4,
     recipientCommuneFoodSafetyUnitId: null,
-    occurredAt: null,
+    occurredAt: OCCURRED_AT,
     resolvedAt: null,
     createdAt: NOW,
     updatedAt: NOW,
@@ -155,7 +157,9 @@ function detailRow(
     School: { id: schoolId, name: "Trường A" },
     User: { id: parent.id, fullName: parent.fullName },
     SchoolReviewedBy: null,
-    ReportedClass: null,
+    ReportedClass: { id: classId, name: "1A" },
+    classes: [{ Class: { id: classId, name: "1A" } }],
+    culprits: [],
     RecipientUnit: null,
     foodSafetyReportForwardings: [],
     foodSafetyIncidentAllocations: [],
@@ -166,11 +170,44 @@ function detailRow(
         note: null,
         createdAt: NOW,
         actorRoleCode: "PARENTS_COMMITTEE",
-        actorUser: { id: parent.id, fullName: parent.fullName },
+        actorUser: {
+          id: parent.id,
+          fullName: parent.fullName,
+          schoolId,
+          supplierId: null,
+          communeFoodSafetyUnitId: null,
+        },
       },
     ],
     ...overrides,
   };
+}
+
+function mealCandidate(
+  id = allocationId,
+  distributedAt: Date | null = MEAL_DISTRIBUTED_AT,
+): MealOptionCandidateRow {
+  return {
+    id,
+    dailyMealPortionId: "40000000-0000-4000-8000-000000000901",
+    status: "DISTRIBUTED",
+    distributedAt,
+    createdAt: MEAL_DISTRIBUTED_AT,
+    DailyMealPortion: {
+      id: "40000000-0000-4000-8000-000000000901",
+      classId,
+      mealDate: new Date("2026-11-21T00:00:00.000Z"),
+      totalPortions: 30,
+      Class: { id: classId, name: "1A" },
+      schoolMeal: {
+        code: "LUNCH",
+        name: "Bữa trưa",
+        servingStart: new Date("1970-01-01T11:00:00.000Z"),
+        servingEnd: new Date("1970-01-01T12:00:00.000Z"),
+      },
+    },
+    mealAllocationBatches: [],
+  } as unknown as MealOptionCandidateRow;
 }
 
 /** Repository giả ghi lại thứ tự gọi. */
@@ -181,16 +218,15 @@ function setup(
       status: string;
       recipientCommuneFoodSafetyUnitId?: string | null;
     } | null;
-    added?: number;
-    activeUnit?: boolean;
     snapshot?: TraceSnapshotRow | null;
+    latestSnapshot?: TraceSnapshotRow | null;
     locationId?: string | null;
     unit?: boolean;
     officer?: boolean;
     homeroom?: boolean;
     classExists?: boolean;
     changed?: number;
-    allocations?: { id: string; status: string }[];
+    mealCandidates?: MealOptionCandidateRow[];
     evidence?: SnapshotEvidenceRow[];
     detail?: FoodSafetyIncidentDetailRow;
     storage?: EvidenceStorage;
@@ -230,9 +266,14 @@ function setup(
             }
           : null,
       ),
-    findActiveClass: () =>
-      Promise.resolve(options.classExists === false ? null : { id: classId }),
-    isCurrentHomeroom: () => Promise.resolve(options.homeroom ?? true),
+    findActiveClasses: (_db: unknown, ids: readonly string[]) =>
+      Promise.resolve(
+        options.classExists === false ? [] : ids.map((id) => ({ id })),
+      ),
+    findCurrentHomeroomClassIds: (_db: unknown, ids: readonly string[]) =>
+      Promise.resolve(options.homeroom === false ? [] : [...ids]),
+    findMealAllocationCandidates: () =>
+      Promise.resolve(options.mealCandidates ?? [mealCandidate()]),
     findSchoolLocationId: () => {
       calls.push("location");
       return Promise.resolve(
@@ -254,6 +295,14 @@ function setup(
       created.push(data);
       return Promise.resolve(incidentId);
     },
+    addClasses: () => {
+      calls.push("classes");
+      return Promise.resolve();
+    },
+    addAllocations: () => {
+      calls.push("allocations");
+      return Promise.resolve(1);
+    },
     recordHistory: (_tx: unknown, data: Record<string, unknown>) => {
       calls.push("history");
       histories.push(data);
@@ -272,22 +321,7 @@ function setup(
       calls.push("cancel");
       return Promise.resolve(options.changed ?? 1);
     },
-    findSchoolAllocations: () =>
-      Promise.resolve(
-        options.allocations ?? [{ id: allocationId, status: "DISTRIBUTED" }],
-      ),
-    addAllocations: () => {
-      calls.push("allocations");
-      return Promise.resolve(options.added ?? 1);
-    },
-    findActiveUnit: () =>
-      Promise.resolve(
-        options.activeUnit === false
-          ? null
-          : { id: unitId, name: "ATTP phường A" },
-      ),
     addAttachments: (_tx: unknown, data: { files: unknown[] }) => {
-      // Như repository thật: không có file thì không ghi.
       if (!data.files.length) return Promise.resolve();
       calls.push("attachments");
       attachments.push(data);
@@ -305,6 +339,8 @@ function setup(
       snapshots.push({ version, ...data });
       return Promise.resolve(`snapshot-${version}`);
     },
+    findLatestSnapshot: () => Promise.resolve(options.latestSnapshot ?? null),
+    setTraceCompleteness: () => Promise.resolve(),
     findSnapshot: () => Promise.resolve(options.snapshot ?? null),
     findSchoolMealNames,
   };
@@ -340,58 +376,121 @@ function setup(
   };
 }
 
+const reportRaw = {
+  title: "Đau bụng sau bữa trưa",
+  description: "Nhiều học sinh đau bụng sau bữa trưa",
+  reportedSymptomaticCount: 4,
+  occurredAt: OCCURRED_AT.toISOString(),
+  classIds: [classId],
+  mealSelections: [allocationId],
+};
+
 const report = {
   title: "Đau bụng sau bữa trưa",
   description: "Nhiều học sinh đau bụng sau bữa trưa",
   reportedSymptomaticCount: 4,
+  occurredAt: OCCURRED_AT,
+  classIds: [classId],
+  mealSelections: [allocationId],
+  files: [],
 };
 
-void test("validation: strict bodies, limits, enums and duplicate allocations", () => {
-  assert.deepEqual(validateReportFoodSafetyIncident(report), report);
+void test("validation: strict bodies, limits, enums, required occurredAt/classIds/mealSelections", () => {
+  assert.deepEqual(validateReportFoodSafetyIncident(reportRaw), {
+    title: report.title,
+    description: report.description,
+    reportedSymptomaticCount: report.reportedSymptomaticCount,
+    occurredAt: report.occurredAt,
+    classIds: report.classIds,
+    mealSelections: report.mealSelections,
+  });
   assert.throws(
-    () => validateReportFoodSafetyIncident({ ...report, source: "X" }),
+    () => validateReportFoodSafetyIncident({ ...reportRaw, source: "X" }),
     invalid("source"),
   );
   assert.throws(
-    () => validateReportFoodSafetyIncident({ ...report, description: "ngắn" }),
+    () => validateReportFoodSafetyIncident({ ...reportRaw, classId }),
+    invalid("classId"),
+  );
+  assert.throws(
+    () =>
+      validateReportFoodSafetyIncident({ ...reportRaw, description: "ngắn" }),
     invalid("description"),
   );
   for (const count of [0, 1.5, 100_001])
     assert.throws(
       () =>
         validateReportFoodSafetyIncident({
-          ...report,
+          ...reportRaw,
           reportedSymptomaticCount: count,
         }),
       invalid("reportedSymptomaticCount"),
     );
   assert.throws(
     () =>
-      validateReportFoodSafetyIncident({ ...report, occurredAt: "2026-11-22" }),
+      validateReportFoodSafetyIncident({
+        ...reportRaw,
+        occurredAt: "2026-11-22",
+      }),
     invalid("occurredAt"),
-  );
-  assert.ok(
-    validateReportFoodSafetyIncident({
-      ...report,
-      occurredAt: "2026-11-22T01:00:00+07:00",
-    }).occurredAt instanceof Date,
   );
   assert.throws(
     () =>
       validateReportFoodSafetyIncident({
-        ...report,
+        ...reportRaw,
+        occurredAt: undefined,
+      }),
+    invalid("occurredAt"),
+  );
+  assert.throws(
+    () =>
+      validateReportFoodSafetyIncident({
+        ...reportRaw,
+        classIds: [],
+      }),
+    invalid("classIds"),
+  );
+  assert.throws(
+    () =>
+      validateReportFoodSafetyIncident({
+        ...reportRaw,
+        mealSelections: [],
+      }),
+    invalid("mealSelections"),
+  );
+  // Deduplicates classIds and mealSelections (also accepts JSON strings from multipart)
+  const deduped = validateReportFoodSafetyIncident({
+    ...reportRaw,
+    classIds: JSON.stringify([classId, classId]),
+    mealSelections: JSON.stringify([allocationId, allocationId]),
+  });
+  assert.deepEqual(deduped.classIds, [classId]);
+  assert.deepEqual(deduped.mealSelections, [allocationId]);
+
+  assert.throws(
+    () =>
+      validateReportFoodSafetyIncident({
+        ...reportRaw,
         preliminaryAssessment: "OUTSIDE_MEAL",
       }),
     invalid("preliminaryAssessment"),
   );
   assert.throws(
-    () => validateDirectFoodSafetyIncident(report),
+    () => validateDirectFoodSafetyIncident(reportRaw),
     invalid("preliminaryAssessment"),
   );
   assert.equal(
     validateForwardFoodSafetyIncident({ preliminaryAssessment: "OUTSIDE_MEAL" })
       .preliminaryAssessment,
     "OUTSIDE_MEAL",
+  );
+  assert.throws(
+    () =>
+      validateForwardFoodSafetyIncident({
+        preliminaryAssessment: "OUTSIDE_MEAL",
+        files: [],
+      }),
+    invalid("files"),
   );
   assert.throws(
     () =>
@@ -403,19 +502,12 @@ void test("validation: strict bodies, limits, enums and duplicate allocations", 
     invalid("note"),
   );
   assert.throws(
-    () =>
-      validateAddFoodSafetyIncidentAllocations({
-        mealAllocationIds: [allocationId, allocationId.toUpperCase()],
-      }),
-    invalid("mealAllocationIds"),
-  );
-  assert.throws(
     () => validateFoodSafetyIncidentListQuery({ status: "OPEN" }),
     invalid("status"),
   );
 });
 
-void test("scope: BGH sees the school, reporters only their own reports, school administration none", () => {
+void test("scope: BGH sees the school, reporters see allowed scope, school administration none", () => {
   assert.deepEqual(listScopes["food-safety-incident"](board), { schoolId });
   assert.deepEqual(listScopes["food-safety-incident"](parent), {
     schoolId,
@@ -454,11 +546,8 @@ void test("actions and catalog: only BGH acts; reporter grants for parents and h
   assert.deepEqual(allowedIncidentActions(board, "PENDING_SCHOOL_REVIEW"), [
     "FORWARD",
     "CANCEL",
-    "ADD_ALLOCATIONS",
   ]);
-  assert.deepEqual(allowedIncidentActions(board, "SUBMITTED_TO_AUTHORITY"), [
-    "ADD_ALLOCATIONS",
-  ]);
+  assert.deepEqual(allowedIncidentActions(board, "SUBMITTED_TO_AUTHORITY"), []);
   assert.deepEqual(allowedIncidentActions(board, "CANCELLED_BY_SCHOOL"), []);
   assert.deepEqual(allowedIncidentActions(parent, "PENDING_SCHOOL_REVIEW"), []);
   assert.deepEqual(
@@ -488,40 +577,49 @@ void test("actions and catalog: only BGH acts; reporter grants for parents and h
   );
 });
 
-void test("report: parent creates PENDING_SCHOOL_REVIEW with code and history; reporter projection", async () => {
+void test("report: parent creates PENDING_SCHOOL_REVIEW with classes, allocations, history and immediate snapshot v1", async () => {
   const f = setup(parent);
   const result = await f.service.report(report, parent);
-  assert.deepEqual(f.calls, ["code", "create", "history"]);
+  assert.deepEqual(f.calls, [
+    "code",
+    "create",
+    "classes",
+    "allocations",
+    "history",
+    "snapshot",
+  ]);
   assert.equal(f.created[0].status, "PENDING_SCHOOL_REVIEW");
   assert.equal(f.created[0].source, "PARENT_REPORT");
   assert.equal(f.created[0].reportedRoleCode, "PARENTS_COMMITTEE");
-  assert.equal(f.created[0].reportedClassId, null);
+  assert.equal(f.created[0].reportedClassId, classId);
   assert.equal(f.histories[0].fromStatus, null);
   assert.equal(result.view, "REPORTER");
   assert.equal("preliminaryAssessment" in result, false);
+  assert.deepEqual(result.classes, [{ id: classId, name: "1A" }]);
+  assert.equal(result.histories[0].actorName, parent.fullName);
+  assert.equal(result.histories[0].actorOrgType, "SCHOOL");
 });
 
-void test("report: homeroom teacher must name their own class; others are rejected", async () => {
+void test("report: homeroom teacher class checks, meal window validation, and future occurredAt", async () => {
   await assert.rejects(
-    setup(teacher).service.report(report, teacher),
-    invalid("classId"),
-  );
-  await assert.rejects(
-    setup(teacher, { homeroom: false }).service.report(
-      { ...report, classId },
-      teacher,
-    ),
+    setup(teacher, { homeroom: false }).service.report(report, teacher),
     status(403),
   );
   await assert.rejects(
-    setup(parent, { classExists: false }).service.report(
-      { ...report, classId },
-      parent,
-    ),
+    setup(parent, { classExists: false }).service.report(report, parent),
     status(404),
   );
+  // Meal outside 24h window -> 400
+  await assert.rejects(
+    setup(parent, {
+      mealCandidates: [
+        mealCandidate(allocationId, new Date("2026-11-20T00:00:00.000Z")),
+      ],
+    }).service.report(report, parent),
+    status(400),
+  );
   const f = setup(teacher);
-  await f.service.report({ ...report, classId }, teacher);
+  await f.service.report(report, teacher);
   assert.equal(f.created[0].source, "TEACHER_REPORT");
   assert.equal(f.created[0].reportedClassId, classId);
   await assert.rejects(
@@ -534,7 +632,7 @@ void test("report: homeroom teacher must name their own class; others are reject
   const future = setup(parent);
   await assert.rejects(
     future.service.report(
-      { ...report, occurredAt: new Date(NOW.getTime() + 60_000) },
+      { ...report, occurredAt: new Date(NOW.getTime() + 6 * 60_000) },
       parent,
     ),
     invalid("occurredAt"),
@@ -542,7 +640,7 @@ void test("report: homeroom teacher must name their own class; others are reject
   assert.deepEqual(future.calls, []);
 });
 
-void test("forward: only from PENDING_SCHOOL_REVIEW, recipient derived from the ward, forwarding created", async () => {
+void test("forward: JSON-only from PENDING_SCHOOL_REVIEW, reuses snapshot v1 when present, creates if missing", async () => {
   const f = setup(board);
   const result = await f.service.forward(
     incidentId,
@@ -558,8 +656,30 @@ void test("forward: only from PENDING_SCHOOL_REVIEW, recipient derived from the 
     "forwarding",
   ]);
   assert.equal(result.view, "FULL");
-  // Số tham chiếu bản chuyển = mã hồ sơ + phiên bản snapshot gửi kèm.
   assert.equal(f.forwardings[0].referenceNumber, "FP-IC-48213/1");
+
+  // When snapshot v1 already exists (created at report time), forward reuses it without duplicating
+  const reused = setup(board, {
+    latestSnapshot: {
+      id: "snap-v1",
+      version: 1,
+    } as unknown as TraceSnapshotRow,
+  });
+  await reused.service.forward(
+    incidentId,
+    { preliminaryAssessment: "SCHOOL_MEAL_SUSPECTED" },
+    board,
+  );
+  assert.deepEqual(reused.calls, [
+    "lock",
+    "location",
+    "forward",
+    "history",
+    "forwarding",
+  ]);
+  assert.equal(reused.forwardings[0].traceSnapshotId, "snap-v1");
+  assert.equal(reused.forwardings[0].referenceNumber, "FP-IC-48213/1");
+
   for (const [options, code] of [
     [{ target: { status: "SUBMITTED_TO_AUTHORITY" } }, 409],
     [{ target: null }, 404],
@@ -589,7 +709,7 @@ void test("forward: only from PENDING_SCHOOL_REVIEW, recipient derived from the 
   );
 });
 
-void test("direct: BGH needs create and forward; record starts SUBMITTED_TO_AUTHORITY with forwarding", async () => {
+void test("direct: BGH needs create and forward; record starts SUBMITTED_TO_AUTHORITY with snapshot v1 and forwarding", async () => {
   const f = setup(board);
   await f.service.createDirect(
     { ...report, preliminaryAssessment: "SCHOOL_MEAL_SUSPECTED" },
@@ -599,6 +719,8 @@ void test("direct: BGH needs create and forward; record starts SUBMITTED_TO_AUTH
     "location",
     "code",
     "create",
+    "classes",
+    "allocations",
     "history",
     "snapshot",
     "forwarding",
@@ -631,7 +753,7 @@ void test("direct: BGH needs create and forward; record starts SUBMITTED_TO_AUTH
   assert.ok(!missing.calls.includes("create"));
 });
 
-void test("cancel and allocations: state and school checks", async () => {
+void test("cancel: state and school checks", async () => {
   const f = setup(board);
   await f.service.cancel(
     incidentId,
@@ -646,33 +768,6 @@ void test("cancel and allocations: state and school checks", async () => {
     }).service.cancel(
       incidentId,
       { reason: "DUPLICATE_REPORT", note: "x" },
-      board,
-    ),
-    status(409),
-  );
-  const body = { mealAllocationIds: [allocationId] };
-  assert.equal(
-    (await setup(board).service.addAllocations(incidentId, body, board)).added,
-    1,
-  );
-  await assert.rejects(
-    setup(board, { allocations: [] }).service.addAllocations(
-      incidentId,
-      body,
-      board,
-    ),
-    status(404),
-  );
-  await assert.rejects(
-    setup(board, {
-      allocations: [{ id: allocationId, status: "ALLOCATED" }],
-    }).service.addAllocations(incidentId, body, board),
-    status(409),
-  );
-  await assert.rejects(
-    setup(board, { target: { status: "CLOSED" } }).service.addAllocations(
-      incidentId,
-      body,
       board,
     ),
     status(409),
@@ -815,7 +910,6 @@ void test("trace payload: MISSING without allocations, COMPLETE with full chain,
     full.payload.allocations.map((item) => item.id),
     [allocationId, otherAllocation],
   );
-  // Hai suất ăn dùng chung mẻ/món: lô, mẫu lưu, NCC chỉ xuất hiện một lần.
   assert.equal(full.payload.cookingBatches.length, 1);
   assert.equal(full.payload.allocationBatches.length, 2);
   assert.equal(full.payload.lotUsages.length, 1);
@@ -826,7 +920,6 @@ void test("trace payload: MISSING without allocations, COMPLETE with full chain,
   assert.equal(full.payload.sourceFacilities.length, 1);
   assert.equal(full.payload.retainedSamples[0].quantity, "0.100");
   assert.equal(full.payload.potentialExposedPortionCount, 55);
-  // Thứ tự đầu vào không đổi hash.
   const reversed = buildTraceSnapshot(incident, [
     traceRow(allocationId),
     traceRow(otherAllocation, { portions: 25 }),
@@ -847,46 +940,6 @@ void test("trace payload: MISSING without allocations, COMPLETE with full chain,
     "COOKING_BATCH_DISH_WITHOUT_LOTS",
     "COOKING_BATCH_DISH_WITHOUT_RETAINED_SAMPLE",
   ]);
-});
-
-void test("allocations after submission: new snapshot + supplement forwarding; none when pending or duplicate", async () => {
-  const body = { mealAllocationIds: [allocationId] };
-  const submitted = { status: "AUTHORITY_ACKNOWLEDGED" };
-  const f = setup(board, { target: submitted });
-  await f.service.addAllocations(incidentId, body, board);
-  assert.deepEqual(f.calls, ["lock", "allocations", "snapshot", "forwarding"]);
-  assert.equal(f.snapshots[0].completeness, "MISSING");
-  assert.equal(f.snapshots[0].payloadVersion, 2);
-  assert.equal(
-    f.snapshots[0].payloadHash,
-    hashTracePayload(f.snapshots[0].payload),
-  );
-
-  const pending = setup(board);
-  await pending.service.addAllocations(incidentId, body, board);
-  assert.deepEqual(pending.calls, ["lock", "allocations"]);
-
-  const duplicate = setup(board, { target: submitted, added: 0 });
-  await duplicate.service.addAllocations(incidentId, body, board);
-  assert.deepEqual(duplicate.calls, ["lock", "allocations"]);
-
-  const legacy = setup(board, {
-    target: {
-      status: "UNDER_INSPECTION",
-      recipientCommuneFoodSafetyUnitId: null,
-    },
-  });
-  await legacy.service.addAllocations(incidentId, body, board);
-  assert.deepEqual(legacy.calls, ["lock", "allocations", "snapshot"]);
-
-  for (const options of [{ activeUnit: false }, { officer: false }]) {
-    const failing = setup(board, { target: submitted, ...options });
-    await assert.rejects(
-      failing.service.addAllocations(incidentId, body, board),
-      status(409),
-    );
-    assert.ok(!failing.calls.includes("forwarding"));
-  }
 });
 
 void test("trace snapshot read: reporters 403, missing 404, hash recomputed", async () => {

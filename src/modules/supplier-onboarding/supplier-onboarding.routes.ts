@@ -3,7 +3,10 @@ import multer from "multer";
 import { authenticate } from "../../middlewares/auth.middleware";
 import { requirePrincipal } from "../../utils/authorization";
 import { HttpError } from "../../utils/http-error";
-import { assertContractManager } from "./supplier-onboarding.service";
+import {
+  assertContractManager,
+  assertContractSourceManager,
+} from "./supplier-onboarding.service";
 import { onboardingController as controller } from "./supplier-onboarding.controller";
 
 const upload = multer({
@@ -28,6 +31,14 @@ const receiveFile: RequestHandler = (req, res, next) => {
 const manage: RequestHandler = (req, _res, next) => {
   try {
     assertContractManager(requirePrincipal(req));
+    next();
+  } catch (error) {
+    next(error);
+  }
+};
+const manageSources: RequestHandler = (req, _res, next) => {
+  try {
+    assertContractSourceManager(requirePrincipal(req));
     next();
   } catch (error) {
     next(error);
@@ -75,6 +86,18 @@ export function createSupplierOnboardingRouter(
     authHandler,
     manage,
     controller.close,
+  );
+  router.post(
+    "/supplier-contracts/:id/items/:ingredientId/sources",
+    authHandler,
+    manageSources,
+    controller.addContractItemSource,
+  );
+  router.delete(
+    "/supplier-contracts/:id/items/:ingredientId/sources/:sourceFacilityId",
+    authHandler,
+    manageSources,
+    controller.removeContractItemSource,
   );
   router.put(
     "/supplier-partnerships/:supplierId/ingredient-handling",

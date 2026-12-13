@@ -230,6 +230,41 @@ export const supplierOrderOptionsQuerySchema = z
     error: "page vượt giới hạn phân trang",
   });
 
+export const supplierIngredientOptionsQuerySchema = z
+  .strictObject({
+    page: positiveInteger(1),
+    limit: positiveInteger(20).refine((value) => value <= 100, {
+      error: "limit tối đa 100",
+    }),
+    schoolId: requestUuidSchema.optional(),
+  })
+  .refine((value) => (value.page - 1) * value.limit <= 2147483647, {
+    path: ["page"],
+    error: "page vượt giới hạn phân trang",
+  });
+
+export const supplierSourceFacilityOptionsQuerySchema = z
+  .strictObject({
+    page: positiveInteger(1),
+    limit: positiveInteger(20).refine((value) => value <= 100, {
+      error: "limit tối đa 100",
+    }),
+    schoolId: requestUuidSchema.optional(),
+    ingredientId: requestUuidSchema.optional(),
+    approvedOnly: z
+      .enum(["true", "false"], {
+        error: "approvedOnly phải là true hoặc false",
+      })
+      .optional()
+      .transform((value) =>
+        value === undefined ? undefined : value === "true",
+      ),
+  })
+  .refine((value) => (value.page - 1) * value.limit <= 2147483647, {
+    path: ["page"],
+    error: "page vượt giới hạn phân trang",
+  });
+
 export const supplierSchoolOptionsQuerySchema = z
   .strictObject({
     page: positiveInteger(1),
@@ -319,6 +354,14 @@ export function validateCreateSupplierOrderBody(value: unknown) {
 
 export function validateSupplierOrderOptionsQuery(value: unknown) {
   return parseRequest(supplierOrderOptionsQuerySchema, value);
+}
+
+export function validateSupplierIngredientOptionsQuery(value: unknown) {
+  return parseRequest(supplierIngredientOptionsQuerySchema, value);
+}
+
+export function validateSupplierSourceFacilityOptionsQuery(value: unknown) {
+  return parseRequest(supplierSourceFacilityOptionsQuerySchema, value);
 }
 
 export function validateSupplierSchoolOptionsQuery(value: unknown) {

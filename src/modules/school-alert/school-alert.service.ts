@@ -1,52 +1,66 @@
 import type { AuthPrincipal } from "../../types/auth";
 import { listScopes } from "../../utils/resource-access";
-import type { Prisma } from "../../generated/prisma/client";
-import { getPrisma } from "../../utils/database";
 import {
   listWindow,
   readListPage,
   type ListQuery,
 } from "../../utils/list-query";
+import {
+  readSchoolAlertsFromDatabase,
+  schoolAlertSelect,
+  type SchoolAlertListReader,
+  type SchoolAlertListRow,
+} from "./school-alert.repository";
+import type {
+  SchoolAlertListItemDTO,
+  SchoolAlertListResponseDTO,
+} from "./school-alert.response.dto";
 
-const select = {
-  id: true,
-  incidentId: true,
-  targetSchoolId: true,
-  message: true,
-  status: true,
-  attemptedAt: true,
-  sentAt: true,
-  createdAt: true,
-} as const satisfies Prisma.IncidentSchoolAlertSelect;
-
-type ListRow = Prisma.IncidentSchoolAlertGetPayload<{ select: typeof select }>;
-type ListArguments = Pick<
-  Prisma.IncidentSchoolAlertFindManyArgs,
-  "skip" | "take" | "orderBy" | "where"
-> & {
-  select: typeof select;
-};
-type ListReader = (args: ListArguments) => Promise<ListRow[]>;
-
-const readFromDatabase: ListReader = async (args) => {
-  const prisma = await getPrisma();
-  return prisma.incidentSchoolAlert.findMany(args);
-};
-
-export function createSchoolAlertService(read: ListReader = readFromDatabase) {
+function mapAlertRow(row: SchoolAlertListRow): SchoolAlertListItemDTO {
   return {
-    getAll(query: ListQuery, principal: AuthPrincipal) {
+    id: row.id,
+    code: row.code,
+    incidentId: row.incidentId,
+    targetSchoolId: row.targetSchoolId,
+    targetSchoolName: row.School?.name ?? null,
+    sentByName: row.User?.fullName ?? null,
+    matchLevel: row.matchLevel,
+    contextSummary: row.contextSummary,
+    message: row.message,
+    status: row.status,
+    attemptedAt: row.attemptedAt?.toISOString() ?? null,
+    sentAt: row.sentAt?.toISOString() ?? null,
+    createdAt: row.createdAt.toISOString(),
+  };
+}
+
+export function createSchoolAlertService(
+  read: SchoolAlertListReader = readSchoolAlertsFromDatabase,
+) {
+  return {
+    async getAll(
+      query: ListQuery,
+      principal: AuthPrincipal,
+    ): Promise<SchoolAlertListResponseDTO> {
       const where = listScopes["school-alert"](principal);
-      return readListPage(
+      const page = await readListPage(
         () =>
           read({
             ...listWindow(query),
             where,
-            select,
-            orderBy: [{ id: "asc" }],
+            select: schoolAlertSelect,
+            orderBy: [{ createdAt: "desc" }, { id: "desc" }],
           }),
         query,
       );
+      return {
+        items: page.items.map(mapAlertRow),
+        pagination: {
+          page: page.pagination.page,
+          limit: page.pagination.limit,
+          hasNext: page.pagination.hasNext,
+        },
+      };
     },
   };
 }

@@ -1,5 +1,6 @@
 import type {
   CANCELLATION_REASONS,
+  CULPRIT_NODE_TYPES,
   FOOD_SAFETY_INCIDENT_STATUSES,
   PRELIMINARY_ASSESSMENTS,
 } from "./food-safety-incident.validation";
@@ -11,11 +12,26 @@ export type FoodSafetyIncidentSourceDTO =
 export type FoodSafetyIncidentActionDTO =
   | "FORWARD"
   | "CANCEL"
-  | "ADD_ALLOCATIONS"
   | "PLAN_INSPECTION"
   | "RECORD_INSPECTION_RESULT"
   | "UPDATE_INSPECTION_TEAM"
   | "CLOSE";
+export type CulpritNodeTypeDTO = (typeof CULPRIT_NODE_TYPES)[number];
+
+export interface FoodSafetyIncidentClassDTO {
+  id: string;
+  name: string;
+}
+
+export interface FoodSafetyIncidentCulpritDTO {
+  id: string;
+  nodeType: CulpritNodeTypeDTO;
+  ingredientLotId: string | null;
+  supplierId: string | null;
+  sourceFacilityId: string | null;
+  note: string | null;
+  markedAt: string;
+}
 
 /** v6 (PR-G): file đính kèm hồ sơ; `url` là URL ký 10 phút (`null` khi chưa ký được). */
 export interface FoodSafetyIncidentAttachmentDTO {
@@ -75,6 +91,9 @@ export interface FoodSafetyIncidentListItemDTO {
   status: FoodSafetyIncidentStatusDTO;
   source: FoodSafetyIncidentSourceDTO;
   reportedSymptomaticCount: number | null;
+  exposedPortionCount: number;
+  classes: FoodSafetyIncidentClassDTO[];
+  culprits: FoodSafetyIncidentCulpritDTO[];
   recipientCommuneFoodSafetyUnitId: string | null;
   occurredAt: string | null;
   resolvedAt: string | null;
@@ -90,6 +109,8 @@ export interface FoodSafetyIncidentListResponseDTO {
 export interface FoodSafetyIncidentHistoryDTO {
   fromStatus: FoodSafetyIncidentStatusDTO | null;
   toStatus: FoodSafetyIncidentStatusDTO;
+  actorName: string | null;
+  actorOrgType: string | null;
   createdAt: string;
 }
 
@@ -103,9 +124,12 @@ export interface FoodSafetyIncidentReporterDetailDTO {
   status: FoodSafetyIncidentStatusDTO;
   source: FoodSafetyIncidentSourceDTO;
   reportedSymptomaticCount: number | null;
+  exposedPortionCount: number;
   symptomDescription: string | null;
   occurredAt: string | null;
   reportedClass: { id: string; name: string } | null;
+  classes: FoodSafetyIncidentClassDTO[];
+  culprits: FoodSafetyIncidentCulpritDTO[];
   cancellationReason: (typeof CANCELLATION_REASONS)[number] | null;
   cancellationNote: string | null;
   histories: FoodSafetyIncidentHistoryDTO[];
@@ -290,7 +314,117 @@ export interface FoodSafetyIncidentTraceSnapshotDTO extends FoodSafetyIncidentTr
 export type FoodSafetyIncidentDetailResponseDTO =
   FoodSafetyIncidentReporterDetailDTO | FoodSafetyIncidentFullDetailDTO;
 
-export interface FoodSafetyIncidentAllocationsResponseDTO {
-  added: number;
-  incident: FoodSafetyIncidentFullDetailDTO;
+/** GĐ1: Tùy chọn bữa nghi ngờ trong 24 giờ trước `occurredAt`. */
+export interface FoodSafetyIncidentMealOptionDishDTO {
+  dishId: string;
+  dishName: string;
+  cookingBatchId: string;
+  allocatedPortions: number;
+}
+
+export interface FoodSafetyIncidentMealOptionDTO {
+  mealAllocationId: string;
+  dailyMealPortionId: string;
+  classId: string;
+  className: string;
+  mealDate: string;
+  mealType: string;
+  mealName: string | null;
+  allocationStatus: "DISTRIBUTED" | "FINALIZED";
+  distributedAt: string | null;
+  totalPortions: number;
+  dishes: FoodSafetyIncidentMealOptionDishDTO[];
+}
+
+export interface FoodSafetyIncidentMealOptionsResponseDTO {
+  items: FoodSafetyIncidentMealOptionDTO[];
+}
+
+/** GĐ2: Cây truy xuất 7 tầng bất biến dựng từ snapshot mới nhất. */
+export type TraceTreeNodeTypeDTO =
+  | "CLASS"
+  | "MEAL"
+  | "DISH"
+  | "COOKING_BATCH"
+  | "INGREDIENT_LOT"
+  | "SUPPLIER"
+  | "SOURCE_FACILITY";
+
+export interface TraceTreeNodeDTO {
+  type: TraceTreeNodeTypeDTO;
+  id: string;
+  label: string;
+  meta?: Record<string, unknown>;
+  portionCount?: number;
+  flagged: boolean;
+  directCulprit?: boolean;
+  suspended?: boolean;
+  children: TraceTreeNodeDTO[];
+}
+
+export interface FoodSafetyIncidentTraceTreeResponseDTO {
+  incidentId: string;
+  incidentCode: string | null;
+  incidentStatus: FoodSafetyIncidentStatusDTO;
+  snapshotVersion: number | null;
+  snapshotCreatedAt: string | null;
+  reportedSymptomaticCount: number | null;
+  exposedPortionCount: number;
+  portionCountNote: string;
+  culpritsVisible: boolean;
+  culprits: FoodSafetyIncidentCulpritDTO[];
+  nodes: TraceTreeNodeDTO[];
+}
+
+export interface FoodSafetyIncidentCulpritsResponseDTO {
+  incidentId: string;
+  culprits: FoodSafetyIncidentCulpritDTO[];
+}
+
+/** GĐ2: Trường liên đới 3 mức trên toàn hệ thống. */
+export type RelatedSchoolMatchLevelDTO =
+  "SAME_LOT" | "SAME_SOURCE_SAME_DAY" | "SAME_SUPPLIER_SAME_DAY";
+
+export interface RelatedSchoolItemDTO {
+  schoolId: string;
+  schoolName: string;
+  wardName: string | null;
+  provinceName: string | null;
+  matchLevel: RelatedSchoolMatchLevelDTO;
+  matchedIngredients: string[];
+  matchedLots: string[];
+  matchedSuppliers: string[];
+  matchedSourceFacilities: string[];
+  alertCount: number;
+  lastAlertedAt: string | null;
+}
+
+export interface FoodSafetyIncidentRelatedSchoolsResponseDTO {
+  incidentId: string;
+  items: RelatedSchoolItemDTO[];
+}
+
+export interface CreatedIncidentSchoolAlertDTO {
+  id: string;
+  code: string | null;
+  incidentId: string;
+  targetSchoolId: string;
+  targetSchoolName: string;
+  matchLevel: RelatedSchoolMatchLevelDTO;
+  contextSummary: {
+    matchLevel: RelatedSchoolMatchLevelDTO;
+    matchedIngredients: string[];
+    matchedLots: string[];
+    matchedSuppliers: string[];
+    matchedSourceFacilities: string[];
+  };
+  message: string;
+  status: "PENDING" | "SENT" | "FAILED";
+  recipientCount: number;
+  createdAt: string;
+}
+
+export interface FoodSafetyIncidentSchoolAlertsResponseDTO {
+  incidentId: string;
+  items: CreatedIncidentSchoolAlertDTO[];
 }

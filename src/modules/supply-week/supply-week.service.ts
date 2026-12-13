@@ -21,6 +21,14 @@ import {
 } from "../../utils/qr-code";
 import { listScopes } from "../../utils/resource-access";
 import { shortList } from "../../utils/short-list";
+import {
+  assertSourceFacilitiesAllowedForSupply,
+  assertSourceFacilitiesNotSuspended,
+  findContractApprovedSourcesByIngredient,
+  findSuspendedSourceFacilityIds,
+  type SourceGuardDb,
+  type SupplySourceCheckItem,
+} from "../../utils/source-facility-guard";
 import { createIntakeAccessService } from "../account-lifecycle/intake-access.service";
 import {
   blockchainProofService,
@@ -163,9 +171,15 @@ function supplierCanEdit(delivery: { status: string; arrivedAt: Date | null }) {
   );
 }
 
+export interface SupplyWeekSourceContext {
+  approvedByIngredient?: ReadonlyMap<string, ReadonlySet<string>>;
+  suspendedIds?: ReadonlySet<string>;
+}
+
 export function mapSupplyWeek(
   row: SupplyWeekRow,
   today: Date,
+  sourceContext?: SupplyWeekSourceContext,
 ): SupplyWeekResponseDTO {
   const days: SupplyWeekDayDTO[] = row.requests.flatMap((request) => {
     if (!request.requestedDeliveryDate) return [];
@@ -265,6 +279,39 @@ export function mapSupplyWeek(
         });
     }
   const status = weekStatus(row.requests.map((request) => request.status));
+  const items = [...totals.values()]
+    .sort((a, b) => a.name.localeCompare(b.name, "vi"))
+    .map((item) => {
+      const source = row.sources.find(
+        (s) => s.ingredientEntryId === item.ingredientEntryId,
+      );
+      const sourceFacilityId = source?.sourceFacilityId ?? null;
+      const approvedSet = sourceContext?.approvedByIngredient?.get(
+        item.ingredientId,
+      );
+      return {
+        ingredientEntryId: item.ingredientEntryId,
+        ingredientId: item.ingredientId,
+        name: item.name,
+        unit: item.unit,
+        total: item.total.toString(),
+        sourceFacilityId,
+        sourceFacilityName: source?.sourceFacility.name ?? null,
+        ...(sourceContext?.suspendedIds
+          ? {
+              sourceSuspended: sourceFacilityId
+                ? sourceContext.suspendedIds.has(sourceFacilityId)
+                : false,
+            }
+          : {}),
+        ...(sourceContext?.approvedByIngredient
+          ? {
+              approvedSourceIds: approvedSet ? [...approvedSet] : [],
+              missingApprovedSources: !approvedSet || approvedSet.size === 0,
+            }
+          : {}),
+      };
+    });
   return {
     id: row.id,
     code: row.code,
@@ -281,23 +328,15 @@ export function mapSupplyWeek(
     status,
     statusLabel: WEEK_STATUS_LABELS[status],
     createdAt: row.createdAt.toISOString(),
+    ...(sourceContext?.approvedByIngredient
+      ? {
+          missingApprovedSources: items.some(
+            (item) => item.missingApprovedSources === true,
+          ),
+        }
+      : {}),
     days,
-    items: [...totals.values()]
-      .sort((a, b) => a.name.localeCompare(b.name, "vi"))
-      .map((item) => {
-        const source = row.sources.find(
-          (s) => s.ingredientEntryId === item.ingredientEntryId,
-        );
-        return {
-          ingredientEntryId: item.ingredientEntryId,
-          ingredientId: item.ingredientId,
-          name: item.name,
-          unit: item.unit,
-          total: item.total.toString(),
-          sourceFacilityId: source?.sourceFacilityId ?? null,
-          sourceFacilityName: source?.sourceFacility.name ?? null,
-        };
-      }),
+    items,
   };
 }
 
@@ -350,7 +389,57 @@ type Dependencies = {
     | "markSupplyRequestInProgress"
     | "dispatchDelivery"
   >;
+  assertSourceAllowed: (
+    db: SourceGuardDb,
+    input: {
+      schoolId: string;
+      supplierId: string;
+      items: readonly SupplySourceCheckItem[];
+      actionDescription?: string;
+    },
+  ) => Promise<void>;
 };
+
+function hasDbDelegateMethod(
+  db: unknown,
+  key: "supplierRestriction" | "supplierContract",
+  method: "findMany" | "findFirst",
+): boolean {
+  if (!db || typeof db !== "object") return false;
+  const delegate = (db as Record<string, unknown>)[key];
+  return (
+    Boolean(delegate) &&
+    typeof (delegate as Record<string, unknown>)[method] === "function"
+  );
+}
+
+async function defaultAssertSupplyWeekSourceAllowed(
+  db: SourceGuardDb,
+  input: {
+    schoolId: string;
+    supplierId: string;
+    items: readonly SupplySourceCheckItem[];
+    actionDescription?: string;
+  },
+): Promise<void> {
+  const hasRestriction = hasDbDelegateMethod(
+    db,
+    "supplierRestriction",
+    "findMany",
+  );
+  const hasContract = hasDbDelegateMethod(db, "supplierContract", "findFirst");
+  if (hasRestriction && hasContract) {
+    await assertSourceFacilitiesAllowedForSupply(db, input);
+    return;
+  }
+  if (hasRestriction) {
+    await assertSourceFacilitiesNotSuspended(
+      db,
+      input.items.flatMap((item) => item.sourceFacilityIds),
+      input.actionDescription,
+    );
+  }
+}
 
 export function createSupplyWeekService(overrides: Partial<Dependencies> = {}) {
   const repository = overrides.repository ?? supplyWeekRepository;
@@ -373,6 +462,8 @@ export function createSupplyWeekService(overrides: Partial<Dependencies> = {}) {
       ((tx, id, supplierId, actorId, acceptedAt) =>
         supplyOrders.accept(tx, id, supplierId, actorId, acceptedAt)),
     deliveries: overrides.deliveries ?? deliveryRepository,
+    assertSourceAllowed:
+      overrides.assertSourceAllowed ?? defaultAssertSupplyWeekSourceAllowed,
   };
 
   /** Ngày cần tạo đơn Đợt 1 của tuần và nhu cầu từng ngày. Chặn khi còn thực đơn chưa duyệt. */
@@ -517,13 +608,47 @@ export function createSupplyWeekService(overrides: Partial<Dependencies> = {}) {
       }));
   }
 
+  async function buildWeekSourceContext(
+    db: Tx | PrismaClient,
+    row: SupplyWeekRow,
+  ): Promise<SupplyWeekSourceContext | undefined> {
+    const canCheckContract = hasDbDelegateMethod(
+      db,
+      "supplierContract",
+      "findFirst",
+    );
+    const canCheckSuspended = hasDbDelegateMethod(
+      db,
+      "supplierRestriction",
+      "findMany",
+    );
+    if (!canCheckContract && !canCheckSuspended) return undefined;
+    const [approvedByIngredient, suspendedIds] = await Promise.all([
+      canCheckContract
+        ? findContractApprovedSourcesByIngredient(
+            db,
+            row.schoolId,
+            row.supplierId,
+          )
+        : Promise.resolve(undefined),
+      canCheckSuspended
+        ? findSuspendedSourceFacilityIds(
+            db,
+            row.sources.map((s) => s.sourceFacilityId),
+          )
+        : Promise.resolve(undefined),
+    ]);
+    return { approvedByIngredient, suspendedIds };
+  }
+
   async function readWeek(
     db: Tx | PrismaClient,
     where: Prisma.SupplyRequestWeekWhereInput,
   ) {
     const row = await deps.repository.find(db, where);
     if (!row) throw new HttpError(404, "Không tìm thấy yêu cầu nhập hàng tuần");
-    return mapSupplyWeek(row, vietnamToday(deps.now()));
+    const sourceContext = await buildWeekSourceContext(db, row);
+    return mapSupplyWeek(row, vietnamToday(deps.now()), sourceContext);
   }
 
   return {
@@ -742,7 +867,11 @@ export function createSupplyWeekService(overrides: Partial<Dependencies> = {}) {
         }),
       );
       const today = vietnamToday(deps.now());
-      return rows.map((row) => mapSupplyWeek(row, today));
+      return Promise.all(
+        rows.map(async (row) =>
+          mapSupplyWeek(row, today, await buildWeekSourceContext(db, row)),
+        ),
+      );
     },
 
     async detail(
@@ -931,6 +1060,38 @@ export function createSupplyWeekService(overrides: Partial<Dependencies> = {}) {
           if (facility.status !== "ACTIVE")
             throw new HttpError(409, "Cơ sở cung cấp đang ngừng hoạt động");
         }
+
+        const sourceCheckByIngredient = new Map<
+          string,
+          {
+            ingredientId: string;
+            ingredientName: string;
+            sourceFacilityIds: Set<string>;
+          }
+        >();
+        for (const request of pending) {
+          for (const item of request.supplyRequestItems) {
+            const ingredientId = item.IngredientEntry.ingredientId;
+            const facilityId = sourceByEntry.get(item.ingredientEntryId)!;
+            const entry = sourceCheckByIngredient.get(ingredientId) ?? {
+              ingredientId,
+              ingredientName: item.IngredientEntry.Ingredient.name,
+              sourceFacilityIds: new Set<string>(),
+            };
+            entry.sourceFacilityIds.add(facilityId);
+            sourceCheckByIngredient.set(ingredientId, entry);
+          }
+        }
+        await deps.assertSourceAllowed(tx, {
+          schoolId: week.schoolId,
+          supplierId,
+          items: [...sourceCheckByIngredient.values()].map((item) => ({
+            ingredientId: item.ingredientId,
+            ingredientName: item.ingredientName,
+            sourceFacilityIds: [...item.sourceFacilityIds],
+          })),
+          actionDescription: "chấp nhận yêu cầu cung ứng tuần",
+        });
 
         const acceptedAt = deps.now();
         let candidateIndex = 0;
@@ -1132,6 +1293,37 @@ export function createSupplyWeekService(overrides: Partial<Dependencies> = {}) {
               );
             if (facility.status !== "ACTIVE")
               throw new HttpError(409, "Cơ sở cung cấp đang ngừng hoạt động");
+          }
+          const changeCheckByIngredient = new Map<
+            string,
+            {
+              ingredientId: string;
+              ingredientName: string | null;
+              sourceFacilityIds: Set<string>;
+            }
+          >();
+          for (const change of sourceChanges) {
+            const ingId = change.item.ingredientId;
+            if (!ingId) continue;
+            const entry = changeCheckByIngredient.get(ingId) ?? {
+              ingredientId: ingId,
+              ingredientName: change.item.ingredientNameSnapshot,
+              sourceFacilityIds: new Set<string>(),
+            };
+            entry.sourceFacilityIds.add(change.facilityId);
+            changeCheckByIngredient.set(ingId, entry);
+          }
+          if (changeCheckByIngredient.size > 0) {
+            await deps.assertSourceAllowed(tx, {
+              schoolId: week.schoolId,
+              supplierId,
+              items: [...changeCheckByIngredient.values()].map((item) => ({
+                ingredientId: item.ingredientId,
+                ingredientName: item.ingredientName,
+                sourceFacilityIds: [...item.sourceFacilityIds],
+              })),
+              actionDescription: "lập phiếu giao hàng",
+            });
           }
           if (delivery.supplyRequestId)
             await deps.guard.assertAccess(tx, principal, {

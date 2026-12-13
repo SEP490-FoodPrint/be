@@ -419,6 +419,7 @@ export const supplyWeekRepository = {
         deliveryItems: {
           select: {
             id: true,
+            ingredientId: true,
             ingredientEntryId: true,
             sourceFacilityId: true,
             ingredientNameSnapshot: true,

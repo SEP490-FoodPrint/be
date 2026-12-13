@@ -161,6 +161,8 @@ export interface SupplierIngredientOptionDTO {
   defaultUnit: string;
   categoryId: string | null;
   categoryName: string | null;
+  approvedSourceIds?: string[];
+  missingApprovedSources?: boolean;
 }
 
 export interface SupplierIngredientOptionListResponseDTO {
@@ -176,10 +178,13 @@ export interface SupplierSourceFacilityOptionDTO {
   id: string;
   facilityCode: string | null;
   name: string;
+  suspended?: boolean;
+  approved?: boolean;
 }
 
 export interface SupplierSourceFacilityOptionListResponseDTO {
   items: SupplierSourceFacilityOptionDTO[];
+  missingApprovedSources?: boolean;
   pagination: {
     page: number;
     limit: number;

@@ -22,6 +22,8 @@ export const BUSINESS_CODE_TYPES = {
   AC: "khiếu nại leo thang lên ATTP",
   IC: "sự cố an toàn thực phẩm",
   WR: "yêu cầu nhập hàng Đợt 1 theo tuần",
+  CS: "yêu cầu bổ sung nguồn cung hợp đồng",
+  SA: "cảnh báo sự cố tới trường liên đới",
 } as const;
 export type BusinessCodeType = keyof typeof BUSINESS_CODE_TYPES;
 

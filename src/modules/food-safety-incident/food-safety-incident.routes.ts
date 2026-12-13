@@ -21,6 +21,15 @@ export function createFoodSafetyIncidentRouter(
   const resource = requireResource("food-safety-incident");
   const manage = requirePermission("food_safety_incident.manage");
   router.get("/", authHandler, resource, controller.getAll);
+  router.get(
+    "/meal-options",
+    authHandler,
+    requirePermission(
+      "food_safety_incident.report",
+      "food_safety_incident.create",
+    ),
+    controller.getMealOptions,
+  );
   router.post(
     "/",
     authHandler,
@@ -36,26 +45,38 @@ export function createFoodSafetyIncidentRouter(
     controller.createDirect,
   );
   router.get("/:id", authHandler, resource, controller.getOne);
+  router.get("/:id/trace-tree", authHandler, resource, controller.getTraceTree);
   router.get(
     "/:id/trace-snapshots/:version",
     authHandler,
     resource,
     controller.getTraceSnapshot,
   );
+  router.put(
+    "/:id/culprits",
+    authHandler,
+    requirePermission("food_safety_inspection.manage"),
+    controller.updateCulprits,
+  );
+  router.get(
+    "/:id/related-schools",
+    authHandler,
+    requirePermission("food_safety_incident.view_related_schools"),
+    controller.getRelatedSchools,
+  );
+  router.post(
+    "/:id/school-alerts",
+    authHandler,
+    requirePermission("food_safety_incident.alert_schools"),
+    controller.sendSchoolAlerts,
+  );
   router.post(
     "/:id/forward",
     authHandler,
     requirePermission("food_safety_incident.forward"),
-    receiveEvidenceFiles,
     controller.forward,
   );
   router.post("/:id/cancel", authHandler, manage, controller.cancel);
-  router.post(
-    "/:id/allocations",
-    authHandler,
-    manage,
-    controller.addAllocations,
-  );
   return router;
 }
 

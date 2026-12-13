@@ -5,6 +5,8 @@ import {
 } from "../../utils/request-validation";
 
 export const ENFORCEMENT_ACTION_TYPES = [
+  "SUSPEND_SOURCE",
+  "RESTORE_SOURCE",
   "PAUSE_INTAKE",
   "LOCK_ACCOUNT",
   "RESTORE",
@@ -19,7 +21,11 @@ export const ENFORCEMENT_EXECUTION_STATUSES = [
   "APPLIED",
   "FAILED",
 ] as const;
-export const RESTRICTION_TYPES = ["PAUSE_INTAKE", "ACCOUNT_LOCKED"] as const;
+export const RESTRICTION_TYPES = [
+  "SOURCE_SUSPENDED",
+  "PAUSE_INTAKE",
+  "ACCOUNT_LOCKED",
+] as const;
 
 const text = (minimum: number, maximum: number, label: string) =>
   z
@@ -44,10 +50,11 @@ export const enforcementActionParamsSchema = z.strictObject({
   actionId: requestUuidSchema,
 });
 
-/** US1: ATTP đề nghị chế tài; LOCK_ACCOUNT bắt buộc đợt kiểm tra làm căn cứ. */
+/** US1 + GĐ3: ATTP ra quyết định đình chỉ/gỡ nguồn cung hoặc đề nghị chế tài NCC; LOCK_ACCOUNT bắt buộc đợt kiểm tra làm căn cứ. */
 export const requestEnforcementSchema = z
   .strictObject({
     supplierId: requestUuidSchema,
+    sourceFacilityId: requestUuidSchema.optional(),
     actionType: z.enum(ENFORCEMENT_ACTION_TYPES, {
       error: "Loại chế tài không hợp lệ",
     }),
@@ -55,12 +62,31 @@ export const requestEnforcementSchema = z
     evidenceInspectionId: requestUuidSchema.optional(),
   })
   .superRefine((value, context) => {
-    if (value.actionType === "LOCK_ACCOUNT" && !value.evidenceInspectionId)
+    if (value.actionType === "LOCK_ACCOUNT" && !value.evidenceInspectionId) {
       context.addIssue({
         code: "custom",
         path: ["evidenceInspectionId"],
         message: "Khóa tài khoản cần đợt kiểm tra làm căn cứ",
       });
+    }
+    const isSourceAction =
+      value.actionType === "SUSPEND_SOURCE" ||
+      value.actionType === "RESTORE_SOURCE";
+    if (isSourceAction && !value.sourceFacilityId) {
+      context.addIssue({
+        code: "custom",
+        path: ["sourceFacilityId"],
+        message: "Cần chọn cơ sở nguồn cung cho thao tác này",
+      });
+    }
+    if (!isSourceAction && value.sourceFacilityId) {
+      context.addIssue({
+        code: "custom",
+        path: ["sourceFacilityId"],
+        message:
+          "Chỉ được chỉ định cơ sở nguồn cung khi đình chỉ hoặc gỡ đình chỉ nguồn cung",
+      });
+    }
   });
 
 export const approveEnforcementSchema = z.strictObject({

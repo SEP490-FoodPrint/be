@@ -42,10 +42,12 @@ void test("danh mục chỉ gồm chữ viết tắt 2 chữ in hoa, không trù
   assert.deepEqual(Object.keys(BUSINESS_CODE_TYPES).sort(), [
     "AC",
     "CP",
+    "CS",
     "DE",
     "IC",
     "MC",
     "RG",
+    "SA",
     "WR",
   ]);
   for (const type of Object.keys(BUSINESS_CODE_TYPES)) {

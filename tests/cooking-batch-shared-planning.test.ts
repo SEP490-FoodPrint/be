@@ -354,6 +354,7 @@ function planningFixture(input: {
       },
     },
     dailyAllergyPortion: { findFirst: () => Promise.resolve(null) },
+    supplierRestriction: { findMany: () => Promise.resolve([]) },
     ingredientEntry: {
       findMany: () =>
         Promise.resolve(

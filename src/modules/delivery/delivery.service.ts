@@ -73,6 +73,7 @@ export function scannedDeliveryCode(raw: string): string {
 }
 import type { PrismaClient } from "../../generated/prisma/client";
 import { listScopes } from "../../utils/resource-access";
+import { assertSourceFacilitiesNotSuspended } from "../../utils/source-facility-guard";
 import { Prisma } from "../../generated/prisma/client";
 import { convertQuantity } from "../kitchen/kitchen.service";
 import { getPrisma } from "../../utils/database";
@@ -789,6 +790,28 @@ async function verifyRequestDeliveryReceipt(
   }
 }
 
+function hasRestrictionFindMany(db: unknown): boolean {
+  if (!db || typeof db !== "object") return false;
+  const delegate = (db as Record<string, unknown>).supplierRestriction;
+  return (
+    Boolean(delegate) &&
+    typeof (delegate as Record<string, unknown>).findMany === "function"
+  );
+}
+
+function deliverySourceFacilityIds(row: DeliveryInspectionDetailRow): string[] {
+  return [
+    ...new Set(
+      row.deliveryItems.flatMap((item) => [
+        ...(item.sourceFacilityId ? [item.sourceFacilityId] : []),
+        ...item.ingredientLots.flatMap((lot) =>
+          lot.sourceFacilityId ? [lot.sourceFacilityId] : [],
+        ),
+      ]),
+    ),
+  ];
+}
+
 /**
  * Chạy trước (chỉ đọc) đúng các kiểm tra tiếp nhận của chữ ký cuối, để báo ngay
  * khi xe đến thay vì đợi bộ phận thứ 4. Trả về lý do hoặc null nếu hợp lệ.
@@ -845,6 +868,13 @@ async function receiptIssue(
     );
     if (candidate.supplyRequestId !== null)
       await verifyRequestDeliveryReceipt(tx, candidate, schoolId);
+    if (hasRestrictionFindMany(tx)) {
+      await assertSourceFacilitiesNotSuspended(
+        tx,
+        deliverySourceFacilityIds(candidate),
+        "nhập kho lô nguyên liệu",
+      );
+    }
     return null;
   } catch (error) {
     if (error instanceof HttpError) return error.message;
@@ -1193,6 +1223,13 @@ export function createDeliveryInspectionService(
               }
               if (row.supplyRequestId !== null) {
                 await verifyRequestDeliveryReceipt(tx, row, schoolId);
+              }
+              if (hasRestrictionFindMany(tx)) {
+                await assertSourceFacilitiesNotSuspended(
+                  tx,
+                  deliverySourceFacilityIds(row),
+                  "nhập kho lô nguyên liệu",
+                );
               }
               if (
                 await inspections.historyCount(
