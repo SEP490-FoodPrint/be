@@ -35,6 +35,7 @@ import {
 import { recordSealProofsSelect } from "../blockchain-proof/blockchain-proof.repository";
 import { isCookingBatchSealed } from "../blockchain-proof/sealed-record";
 import { HttpError } from "../../utils/http-error";
+import { assertSourceFacilitiesNotSuspended } from "../../utils/source-facility-guard";
 import { listScopes } from "../../utils/resource-access";
 import {
   listWindow,
@@ -954,6 +955,16 @@ export async function reserveMealSeasonings(
       })),
     );
   const byLot = new Map(stock.map((lot) => [lot.id, lot]));
+  const chosenSeasoningSourceIds = plans
+    .flatMap((plan) =>
+      plan.lots.map((lot) => byLot.get(lot.ingredientLotId)?.sourceFacilityId),
+    )
+    .filter((id): id is string => Boolean(id));
+  await assertSourceFacilitiesNotSuspended(
+    tx,
+    chosenSeasoningSourceIds,
+    "đưa lô nguyên liệu vào mẻ nấu",
+  );
   const existingByLot = new Map(
     existing.map((row) => [row.ingredientLotId, row]),
   );
@@ -1036,10 +1047,26 @@ export async function checkMealSeasoningStock(
         Delivery: { status: "RECEIVED", schoolId },
       },
     },
-    select: { id: true, unit: true, availableQuantity: true },
+    select: {
+      id: true,
+      unit: true,
+      availableQuantity: true,
+      sourceFacilityId: true,
+      DeliveryItem: { select: { sourceFacilityId: true } },
+    },
   });
   if (lots.length !== new Set(allocations.map((a) => a.ingredientLotId)).size)
     throw new HttpError(409, "Lô gia vị không còn hợp lệ trong kho trường");
+  await assertSourceFacilitiesNotSuspended(
+    tx,
+    lots
+      .map(
+        (lot) =>
+          lot.sourceFacilityId ?? lot.DeliveryItem?.sourceFacilityId ?? null,
+      )
+      .filter((id): id is string => Boolean(id)),
+    "đưa lô nguyên liệu vào mẻ nấu",
+  );
   const reserved = await reservedQuantities(tx, lots);
   if (lots.some((lot) => lot.availableQuantity.lt(reserved.get(lot.id)!)))
     throw new HttpError(409, "Không đủ gia vị trong kho.");
@@ -1185,13 +1212,30 @@ export async function checkReservedStock(
         Delivery: { status: "RECEIVED", schoolId },
       },
     },
-    select: { id: true, unit: true, availableQuantity: true, status: true },
+    select: {
+      id: true,
+      unit: true,
+      availableQuantity: true,
+      status: true,
+      sourceFacilityId: true,
+      DeliveryItem: { select: { sourceFacilityId: true } },
+    },
   });
   if (
     lots.length !==
     new Set(batch.cookingBatchLots.map((l) => l.ingredientLotId)).size
   )
     throw new HttpError(409, "Nguyên liệu chưa có trong kho trường.");
+  await assertSourceFacilitiesNotSuspended(
+    tx,
+    lots
+      .map(
+        (lot) =>
+          lot.sourceFacilityId ?? lot.DeliveryItem?.sourceFacilityId ?? null,
+      )
+      .filter((id): id is string => Boolean(id)),
+    "đưa lô nguyên liệu vào mẻ nấu",
+  );
   const reserved = await reservedQuantities(tx, lots);
   for (const lot of lots) {
     if (
@@ -1820,6 +1864,21 @@ export function createKitchenLifecycle(
             409,
             "Phương án đã thay đổi; vui lòng xem lại trước khi tạo lô",
           );
+        const stockById = new Map(stock.map((row) => [row.id, row]));
+        const plannedSourceFacilityIds = children
+          .flatMap((child) =>
+            child.dishes.flatMap((dish) =>
+              dish.lots.map(
+                (lot) => stockById.get(lot.ingredientLotId)?.sourceFacilityId,
+              ),
+            ),
+          )
+          .filter((id): id is string => Boolean(id));
+        await assertSourceFacilitiesNotSuspended(
+          tx,
+          plannedSourceFacilityIds,
+          "đưa lô nguyên liệu vào mẻ nấu",
+        );
         const writeMeal = {
           menuDayId,
           ...schoolMealForWrite(
@@ -2049,6 +2108,34 @@ export function createKitchenLifecycle(
               batch.serviceDate,
               mealCodeOf(batch),
             );
+            if (
+              batch.cookingBatchLots.length > 0 &&
+              typeof tx.ingredientLot?.findMany === "function"
+            ) {
+              const lotRows = await tx.ingredientLot.findMany({
+                where: {
+                  id: {
+                    in: batch.cookingBatchLots.map((l) => l.ingredientLotId),
+                  },
+                },
+                select: {
+                  sourceFacilityId: true,
+                  DeliveryItem: { select: { sourceFacilityId: true } },
+                },
+              });
+              await assertSourceFacilitiesNotSuspended(
+                tx,
+                lotRows
+                  .map(
+                    (row) =>
+                      row.sourceFacilityId ??
+                      row.DeliveryItem?.sourceFacilityId ??
+                      null,
+                  )
+                  .filter((id): id is string => Boolean(id)),
+                "đưa lô nguyên liệu vào mẻ nấu",
+              );
+            }
             return dto(
               await tx.cookingBatch.update({
                 where: { id },

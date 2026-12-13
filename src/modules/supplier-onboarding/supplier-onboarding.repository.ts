@@ -30,6 +30,22 @@ export const contractInclude = {
           status: true,
         },
       },
+      approvedSources: {
+        orderBy: [{ approvedAt: "asc" }, { id: "asc" }],
+        select: {
+          id: true,
+          sourceFacilityId: true,
+          origin: true,
+          approvedAt: true,
+          sourceFacility: {
+            select: {
+              name: true,
+              facilityCode: true,
+              address: true,
+            },
+          },
+        },
+      },
     },
   },
   documents: { select: documentSelect, orderBy: { createdAt: "asc" } },
@@ -308,3 +324,200 @@ export async function readHandlingAudit(tx: Prisma.TransactionClient) {
     : [];
   return { items, entries };
 }
+
+export const contractSourceRepository = {
+  async findActiveVisibleSourceFacilities(
+    tx: Prisma.TransactionClient,
+    supplierId: string,
+    sourceFacilityIds: readonly string[],
+  ) {
+    return tx.sourceFacility.findMany({
+      where: {
+        id: { in: [...new Set(sourceFacilityIds)] },
+        supplierId,
+        status: "ACTIVE",
+        isVisible: true,
+      },
+      select: { id: true, name: true, facilityCode: true, address: true },
+    });
+  },
+  async findSourceFacilityById(
+    tx: Prisma.TransactionClient,
+    sourceFacilityId: string,
+  ) {
+    return tx.sourceFacility.findUnique({
+      where: { id: sourceFacilityId },
+      select: {
+        id: true,
+        supplierId: true,
+        name: true,
+        facilityCode: true,
+        address: true,
+        status: true,
+        isVisible: true,
+      },
+    });
+  },
+  async findContractForSourceMutation(
+    tx: Prisma.TransactionClient,
+    contractId: string,
+    schoolId: string,
+  ) {
+    return tx.supplierContract.findFirst({
+      where: { id: contractId, schoolId },
+      select: { id: true, schoolId: true, supplierId: true, status: true },
+    });
+  },
+  async findContractItem(
+    tx: Prisma.TransactionClient,
+    contractId: string,
+    ingredientId: string,
+  ) {
+    return tx.supplierContractItem.findUnique({
+      where: { contractId_ingredientId: { contractId, ingredientId } },
+      select: { contractId: true, ingredientId: true },
+    });
+  },
+  async findItemSource(
+    tx: Prisma.TransactionClient,
+    contractId: string,
+    ingredientId: string,
+    sourceFacilityId: string,
+  ) {
+    return tx.supplierContractItemSource.findUnique({
+      where: {
+        contractId_ingredientId_sourceFacilityId: {
+          contractId,
+          ingredientId,
+          sourceFacilityId,
+        },
+      },
+      select: { id: true },
+    });
+  },
+  async createItemSource(
+    tx: Prisma.TransactionClient,
+    data: {
+      contractId: string;
+      ingredientId: string;
+      sourceFacilityId: string;
+      approvedByUserId: string;
+      approvedAt: Date;
+      origin: "CONTRACT_CREATION" | "SCHOOL_ADDED" | "SUPPLIER_REQUEST";
+    },
+  ) {
+    return tx.supplierContractItemSource.create({
+      data,
+      select: {
+        id: true,
+        sourceFacilityId: true,
+        origin: true,
+        approvedAt: true,
+        sourceFacility: {
+          select: {
+            name: true,
+            facilityCode: true,
+            address: true,
+          },
+        },
+      },
+    });
+  },
+  async deleteItemSource(
+    tx: Prisma.TransactionClient,
+    contractId: string,
+    ingredientId: string,
+    sourceFacilityId: string,
+  ) {
+    const result = await tx.supplierContractItemSource.deleteMany({
+      where: { contractId, ingredientId, sourceFacilityId },
+    });
+    return result.count;
+  },
+  async syncDraftItemsAndSources(
+    tx: Prisma.TransactionClient,
+    contractId: string,
+    items: readonly {
+      ingredientId: string;
+      handlingType: HandlingType;
+      dryStockKind: DryStockKind | null;
+      sourceFacilityIds?: readonly string[];
+    }[],
+    actorId: string,
+    at: Date,
+  ) {
+    const existingItems = await tx.supplierContractItem.findMany({
+      where: { contractId },
+      select: { ingredientId: true },
+    });
+    const existingIds = new Set(existingItems.map((item) => item.ingredientId));
+    const nextIds = items.map((item) => item.ingredientId);
+    await tx.supplierContractItem.deleteMany({
+      where: {
+        contractId,
+        ...(nextIds.length ? { ingredientId: { notIn: nextIds } } : {}),
+      },
+    });
+    for (const item of items) {
+      if (existingIds.has(item.ingredientId)) {
+        await tx.supplierContractItem.update({
+          where: {
+            contractId_ingredientId: {
+              contractId,
+              ingredientId: item.ingredientId,
+            },
+          },
+          data: {
+            handlingType: item.handlingType,
+            dryStockKind: item.dryStockKind,
+          },
+        });
+      } else {
+        await tx.supplierContractItem.create({
+          data: {
+            contractId,
+            ingredientId: item.ingredientId,
+            handlingType: item.handlingType,
+            dryStockKind: item.dryStockKind,
+          },
+        });
+      }
+      if (item.sourceFacilityIds !== undefined) {
+        const currentSources = await tx.supplierContractItemSource.findMany({
+          where: { contractId, ingredientId: item.ingredientId },
+          select: { sourceFacilityId: true },
+        });
+        const currentIds = new Set(
+          currentSources.map((src) => src.sourceFacilityId),
+        );
+        const nextSourceIds = [...new Set(item.sourceFacilityIds)];
+        const nextSourceSet = new Set(nextSourceIds);
+        const toRemove = [...currentIds].filter((id) => !nextSourceSet.has(id));
+        if (toRemove.length) {
+          await tx.supplierContractItemSource.deleteMany({
+            where: {
+              contractId,
+              ingredientId: item.ingredientId,
+              sourceFacilityId: { in: toRemove },
+            },
+          });
+        }
+        const toAdd = nextSourceIds.filter((id) => !currentIds.has(id));
+        if (toAdd.length) {
+          await tx.supplierContractItemSource.createMany({
+            data: toAdd.map((sourceFacilityId) => ({
+              contractId,
+              ingredientId: item.ingredientId,
+              sourceFacilityId,
+              approvedByUserId: actorId,
+              approvedAt: at,
+              origin: "CONTRACT_CREATION" as const,
+            })),
+          });
+        }
+      }
+    }
+  },
+};
+
+export type ContractSourceRepository = typeof contractSourceRepository;

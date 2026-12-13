@@ -71,9 +71,10 @@ model Class {
   School                 School                    @relation("classes_school_id__schools", fields: [schoolId], references: [id], onDelete: Restrict, onUpdate: NoAction)
   dailyMealPortions      DailyMealPortion[]        @relation("daily_meal_portions_class_id__classes")
   classAllergies         ClassAllergy[]            @relation("class_allergies_class_id__classes")
-  homeroomAssignments    ClassHomeroomAssignment[]
-  foodSafetyIncidents    FoodSafetyIncident[]      @relation("food_safety_incidents_reported_class")
-  allergyArchives        ClassAllergyArchive[]
+  homeroomAssignments       ClassHomeroomAssignment[]
+  foodSafetyIncidents       FoodSafetyIncident[]      @relation("food_safety_incidents_reported_class")
+  foodSafetyIncidentClasses FoodSafetyIncidentClass[]
+  allergyArchives           ClassAllergyArchive[]
 
   @@unique([schoolId, name, academicYear])
   @@index([schoolId], map: "idx_classes_school_id")
@@ -685,6 +686,45 @@ model FoodSafetyIncidentAllocation {
   @@schema("foodprint")
 }
 
+/// specs/food-safety-incident-v2: danh sách lớp liên quan tới một phiếu sự cố (1..n).
+model FoodSafetyIncidentClass {
+  incidentId String             @map("incident_id") @db.Uuid
+  classId    String             @map("class_id") @db.Uuid
+  createdAt  DateTime           @default(now()) @map("created_at") @db.Timestamptz(6)
+  Incident   FoodSafetyIncident @relation(fields: [incidentId], references: [id], onDelete: Cascade, onUpdate: NoAction, map: "fk_food_safety_incident_classes_incident")
+  Class      Class              @relation(fields: [classId], references: [id], onDelete: Restrict, onUpdate: NoAction, map: "fk_food_safety_incident_classes_class")
+
+  @@id([incidentId, classId])
+  @@index([classId], map: "idx_food_safety_incident_classes_class")
+  @@map("food_safety_incident_classes")
+  @@schema("foodprint")
+}
+
+/// specs/food-safety-incident-v2: nút thủ phạm (lô / NCC / nguồn cung) do ATTP đánh dấu. CHECK đúng 1 FK khác NULL nằm trong SQL migration.
+model FoodSafetyIncidentCulprit {
+  id               String                        @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  incidentId       String                        @map("incident_id") @db.Uuid
+  nodeType         FoodSafetyIncidentCulpritType @map("node_type")
+  ingredientLotId  String?                       @map("ingredient_lot_id") @db.Uuid
+  supplierId       String?                       @map("supplier_id") @db.Uuid
+  sourceFacilityId String?                       @map("source_facility_id") @db.Uuid
+  note             String?                       @db.Text
+  markedByUserId   String                        @map("marked_by_user_id") @db.Uuid
+  markedAt         DateTime                      @default(now()) @map("marked_at") @db.Timestamptz(6)
+  Incident         FoodSafetyIncident            @relation(fields: [incidentId], references: [id], onDelete: Cascade, onUpdate: NoAction, map: "fk_food_safety_incident_culprits_incident")
+  IngredientLot    IngredientLot?                @relation(fields: [ingredientLotId], references: [id], onDelete: Restrict, onUpdate: NoAction, map: "fk_food_safety_incident_culprits_lot")
+  Supplier         Supplier?                     @relation(fields: [supplierId], references: [id], onDelete: Restrict, onUpdate: NoAction, map: "fk_food_safety_incident_culprits_supplier")
+  SourceFacility   SourceFacility?               @relation(fields: [sourceFacilityId], references: [id], onDelete: Restrict, onUpdate: NoAction, map: "fk_food_safety_incident_culprits_source")
+  markedByUser     User                          @relation("food_safety_incident_culprits_marked_by", fields: [markedByUserId], references: [id], onDelete: Restrict, onUpdate: NoAction, map: "fk_food_safety_incident_culprits_marked_by")
+
+  @@unique([incidentId, ingredientLotId], map: "uq_food_safety_incident_culprits_lot", where: raw("ingredient_lot_id IS NOT NULL"))
+  @@unique([incidentId, supplierId], map: "uq_food_safety_incident_culprits_supplier", where: raw("supplier_id IS NOT NULL"))
+  @@unique([incidentId, sourceFacilityId], map: "uq_food_safety_incident_culprits_source", where: raw("source_facility_id IS NOT NULL"))
+  @@index([incidentId], map: "idx_food_safety_incident_culprits_incident")
+  @@map("food_safety_incident_culprits")
+  @@schema("foodprint")
+}
+
 /// Food-safety incident header at School level. Affected class meals are linked through food_safety_incident_allocations for traceability to Class, CookingBatch and IngredientLot.
 /// Luồng B (specs/food-safety-incident-workflow): PH/GVCN báo cáo → BGH xác minh sơ bộ → chuyển ATTP; BGH tự lập hồ sơ (SCHOOL_DIRECT).
 /// CHECK constraints are defined in the source SQL and are not represented in Prisma.
@@ -722,6 +762,8 @@ model FoodSafetyIncident {
   SchoolReviewedBy                 User?                                 @relation("food_safety_incidents_school_reviewed_by", fields: [schoolReviewedByUserId], references: [id], onDelete: Restrict, onUpdate: NoAction, map: "food_safety_incidents_school_reviewed_by_user_id_fkey")
   RecipientUnit                    CommuneFoodSafetyUnit?                @relation("food_safety_incidents_recipient_unit", fields: [recipientCommuneFoodSafetyUnitId], references: [id], onDelete: Restrict, onUpdate: NoAction, map: "food_safety_incidents_recipient_unit_fkey")
   foodSafetyIncidentAllocations    FoodSafetyIncidentAllocation[]        @relation("food_safety_incident_allocations_incident_id__food_safety_incidents")
+  classes                          FoodSafetyIncidentClass[]
+  culprits                         FoodSafetyIncidentCulprit[]
   foodSafetyReportForwardings      FoodSafetyReportForwarding[]          @relation("food_safety_report_forwardings_incident_id__food_safety_incidents")
   foodAnalysisResults              FoodAnalysisResult[]                  @relation("food_analysis_results_incident_id__food_safety_incidents")
   incidentSchoolAlerts             IncidentSchoolAlert[]                 @relation("incident_school_alerts_incident_id__food_safety_incidents")
@@ -807,6 +849,7 @@ model SupplierEnforcementAction {
   id                     String                             @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
   incidentId             String                             @map("incident_id") @db.Uuid
   supplierId             String                             @map("supplier_id") @db.Uuid
+  sourceFacilityId       String?                            @map("source_facility_id") @db.Uuid
   actionType             SupplierEnforcementActionType      @map("action_type")
   requestedByUserId      String                             @map("requested_by_user_id") @db.Uuid
   requestReason          String                             @map("request_reason") @db.Text
@@ -822,6 +865,7 @@ model SupplierEnforcementAction {
   updatedAt              DateTime                           @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
   Incident               FoodSafetyIncident                 @relation(fields: [incidentId], references: [id], onDelete: Restrict, onUpdate: NoAction)
   Supplier               Supplier                           @relation(fields: [supplierId], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  SourceFacility         SourceFacility?                    @relation(fields: [sourceFacilityId], references: [id], onDelete: Restrict, onUpdate: NoAction, map: "fk_supplier_enforcement_actions_source_facility")
   EvidenceInspection     FoodSafetyInspection?              @relation(fields: [incidentId, evidenceInspectionId], references: [incidentId, id], onDelete: Restrict, onUpdate: NoAction, map: "supplier_enforcement_actions_evidence_inspection_fkey")
   requestedByUser        User                               @relation("supplier_enforcement_actions_requested_by_user", fields: [requestedByUserId], references: [id], onDelete: Restrict, onUpdate: NoAction)
   decidedByUser          User?                              @relation("supplier_enforcement_actions_decided_by_user", fields: [decidedByUserId], references: [id], onDelete: Restrict, onUpdate: NoAction)
@@ -833,6 +877,7 @@ model SupplierEnforcementAction {
   @@unique([incidentId, supplierId, actionType], map: "uq_supplier_enforcement_actions_pending", where: raw("(decision_status = 'PENDING'::supplier_enforcement_decision_status)"))
   @@index([decisionStatus, createdAt], map: "idx_supplier_enforcement_actions_queue")
   @@index([supplierId, createdAt], map: "idx_supplier_enforcement_actions_supplier")
+  @@index([sourceFacilityId], map: "idx_supplier_enforcement_actions_source", where: raw("source_facility_id IS NOT NULL"))
   @@map("supplier_enforcement_actions")
   @@schema("foodprint")
 }
@@ -843,6 +888,7 @@ model SupplierRestriction {
   id               String                             @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
   supplierId       String                             @map("supplier_id") @db.Uuid
   incidentId       String?                            @map("incident_id") @db.Uuid
+  sourceFacilityId String?                            @map("source_facility_id") @db.Uuid
   restrictionType  SupplierRestrictionType            @map("restriction_type")
   sourceActionId   String?                            @map("source_action_id") @db.Uuid
   isActive         Boolean                            @default(true) @map("is_active")
@@ -851,12 +897,14 @@ model SupplierRestriction {
   liftedByActionId String?                            @map("lifted_by_action_id") @db.Uuid
   Supplier         Supplier                           @relation(fields: [supplierId], references: [id], onDelete: Restrict, onUpdate: NoAction)
   Incident         FoodSafetyIncident?                @relation(fields: [incidentId], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  SourceFacility   SourceFacility?                    @relation(fields: [sourceFacilityId], references: [id], onDelete: Restrict, onUpdate: NoAction, map: "fk_supplier_restrictions_source_facility")
   SourceAction     SupplierEnforcementAction?         @relation("supplier_restrictions_source_action", fields: [sourceActionId, supplierId, incidentId], references: [id, supplierId, incidentId], onDelete: Restrict, onUpdate: NoAction, map: "supplier_restrictions_source_action_fkey")
   LiftedByAction   SupplierEnforcementAction?         @relation("supplier_restrictions_lifted_by_action", fields: [liftedByActionId, supplierId, incidentId], references: [id, supplierId, incidentId], onDelete: Restrict, onUpdate: NoAction, map: "supplier_restrictions_lifted_by_action_fkey")
   lockedAccounts   SupplierRestrictionLockedAccount[]
 
-  @@unique([supplierId, incidentId, restrictionType], map: "uq_supplier_restrictions_active", where: raw("is_active"))
+  @@unique([supplierId, incidentId, restrictionType, sourceFacilityId], map: "uq_supplier_restrictions_active", where: raw("is_active"))
   @@index([incidentId], map: "idx_supplier_restrictions_incident")
+  @@index([sourceFacilityId], map: "idx_supplier_restrictions_source_active", where: raw("is_active AND source_facility_id IS NOT NULL"))
   @@map("supplier_restrictions")
   @@schema("foodprint")
 }
@@ -964,9 +1012,13 @@ model FoodSafetyReportForwarding {
 /// CHECK constraints are defined in the source SQL and are not represented in Prisma.
 model IncidentSchoolAlert {
   id                 String             @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  /// Mã nghiệp vụ FP-SA-NNNNN (hậu tố Feistel). CHECK nằm trong SQL migration.
+  code               String?            @unique(map: "incident_school_alerts_code_key") @db.VarChar(20)
   incidentId         String             @map("incident_id") @db.Uuid
   targetSchoolId     String             @map("target_school_id") @db.Uuid
   sentByUserId       String?            @map("sent_by_user_id") @db.Uuid
+  matchLevel         String?            @map("match_level") @db.VarChar(30)
+  contextSummary     Json?              @map("context_summary") @db.JsonB
   message            String             @db.Text
   status             NotificationStatus @default(PENDING)
   attemptedAt        DateTime?          @map("attempted_at") @db.Timestamptz(6)
@@ -1056,6 +1108,7 @@ model IngredientLot {
   roundPartLots             CookingBatchRoundPartLot[]
   expiryAlertDispatch       LotExpiryAlertDispatch?
   supplyRoundLeftovers      SupplyRoundLeftover[]
+  incidentCulprits          FoodSafetyIncidentCulprit[]
 
   @@unique([qrToken])
   @@unique([deliveryItemId, lotCode])
@@ -1776,9 +1829,14 @@ model SourceFacility {
   Supplier                 Supplier                  @relation("source_facilities_supplier_id__suppliers", fields: [supplierId], references: [id], onDelete: Restrict, onUpdate: NoAction)
   createdByUser            User?                     @relation("source_facilities_created_by_user_id__users", fields: [createdByUserId], references: [id], onDelete: Restrict, onUpdate: NoAction)
   updatedByUser            User?                     @relation("source_facilities_updated_by_user_id__users", fields: [updatedByUserId], references: [id], onDelete: Restrict, onUpdate: NoAction)
-  deliveryItems            DeliveryItem[]            @relation("delivery_items_source_facility_id__source_facilities")
-  ingredientLots           IngredientLot[]           @relation("ingredient_lots_source_facility_id__source_facilities")
+  deliveryItems            DeliveryItem[]               @relation("delivery_items_source_facility_id__source_facilities")
+  ingredientLots           IngredientLot[]              @relation("ingredient_lots_source_facility_id__source_facilities")
   supplyRequestWeekSources SupplyRequestWeekSource[]
+  incidentCulprits         FoodSafetyIncidentCulprit[]
+  enforcementActions       SupplierEnforcementAction[]
+  restrictions             SupplierRestriction[]
+  contractItemSources      SupplierContractItemSource[]
+  contractSourceRequests   ContractSourceRequest[]
 
   @@unique([supplierId, name])
   @@unique([supplierId, facilityCode], map: "uq_source_facility_supplier_code", where: raw("facility_code IS NOT NULL"))
@@ -1829,6 +1887,7 @@ model Supplier {
   users                        User[]                                @relation("users_supplier_id__suppliers")
   sourceFacilities             SourceFacility[]                      @relation("source_facilities_supplier_id__suppliers")
   foodSafetyInspectionFindings FoodSafetyInspectionSupplierFinding[]
+  incidentCulprits             FoodSafetyIncidentCulprit[]
   enforcementActions           SupplierEnforcementAction[]
   restrictions                 SupplierRestriction[]
   accountStatusHistories       AccountStatusHistory[]
@@ -2024,6 +2083,10 @@ model User {
   wasteRateRequestsReviewed            WasteRateChangeRequest[]       @relation("waste_rate_requests_reviewed_by")
   requestedBlockchainPolicies          SchoolBlockchainPolicy[]       @relation("school_blockchain_policies_requested_by")
   cancelledBlockchainPolicies          SchoolBlockchainPolicy[]       @relation("school_blockchain_policies_cancelled_by")
+  incidentCulpritsMarked               FoodSafetyIncidentCulprit[]    @relation("food_safety_incident_culprits_marked_by")
+  contractItemSourcesApproved          SupplierContractItemSource[]   @relation("contract_item_sources_approved_by")
+  contractSourceRequestsRequested      ContractSourceRequest[]        @relation("contract_source_requests_requested_by")
+  contractSourceRequestsDecided        ContractSourceRequest[]        @relation("contract_source_requests_decided_by")
 
   @@unique([username], map: "uq_users_non_staff_username", where: raw("((role_code)::text <> 'INGREDIENT_SUPPLIER_STAFF'::text)"))
   @@unique([supplierId, username], map: "uq_users_supplier_username", where: raw("supplier_id IS NOT NULL"))
@@ -2175,17 +2238,64 @@ model SupplierContract {
 }
 
 model SupplierContractItem {
-  contractId   String                  @map("contract_id") @db.Uuid
-  ingredientId String                  @map("ingredient_id") @db.Uuid
+  contractId      String                       @map("contract_id") @db.Uuid
+  ingredientId    String                       @map("ingredient_id") @db.Uuid
   /// Loại nguyên liệu chọn trong hồ sơ; được ghi vào IngredientEntry khi kích hoạt. NULL ở hồ sơ tạo trước khi có cột này.
-  handlingType IngredientHandlingType? @map("handling_type")
+  handlingType    IngredientHandlingType?      @map("handling_type")
   /// Loại con khi handlingType = DRY_STOCK (Gia vị / Đồ khô); ghi sang IngredientEntry khi kích hoạt. NULL với DIRECT_USE hoặc hồ sơ cũ.
-  dryStockKind DryStockKind?           @map("dry_stock_kind")
-  contract     SupplierContract        @relation(fields: [contractId], references: [id], onDelete: Restrict, onUpdate: NoAction)
-  ingredient   Ingredient              @relation(fields: [ingredientId], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  dryStockKind    DryStockKind?                @map("dry_stock_kind")
+  contract        SupplierContract             @relation(fields: [contractId], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  ingredient      Ingredient                   @relation(fields: [ingredientId], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  approvedSources SupplierContractItemSource[]
+  sourceRequests  ContractSourceRequest[]
 
   @@id([contractId, ingredientId])
   @@map("supplier_contract_items")
+  @@schema("foodprint")
+}
+
+/// specs/food-safety-incident-v2: nguồn cung được trường duyệt cho một dòng nguyên liệu hợp đồng.
+model SupplierContractItemSource {
+  id               String               @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  contractId       String               @map("contract_id") @db.Uuid
+  ingredientId     String               @map("ingredient_id") @db.Uuid
+  sourceFacilityId String               @map("source_facility_id") @db.Uuid
+  approvedByUserId String               @map("approved_by_user_id") @db.Uuid
+  approvedAt       DateTime             @default(now()) @map("approved_at") @db.Timestamptz(6)
+  origin           ContractSourceOrigin
+  contractItem     SupplierContractItem @relation(fields: [contractId, ingredientId], references: [contractId, ingredientId], onDelete: Cascade, onUpdate: NoAction, map: "fk_contract_item_sources_item")
+  sourceFacility   SourceFacility       @relation(fields: [sourceFacilityId], references: [id], onDelete: Restrict, onUpdate: NoAction, map: "fk_contract_item_sources_source_facility")
+  approvedBy       User                 @relation("contract_item_sources_approved_by", fields: [approvedByUserId], references: [id], onDelete: Restrict, onUpdate: NoAction, map: "fk_contract_item_sources_approved_by")
+
+  @@unique([contractId, ingredientId, sourceFacilityId], map: "uq_supplier_contract_item_sources_key")
+  @@index([sourceFacilityId], map: "idx_supplier_contract_item_sources_facility")
+  @@map("supplier_contract_item_sources")
+  @@schema("foodprint")
+}
+
+/// specs/food-safety-incident-v2: yêu cầu bổ sung nguồn cung giữa kỳ từ NCC tới BGH (mã nghiệp vụ FP-CS-NNNNN).
+/// CHECK constraints và partial unique index cho trạng thái PENDING nằm trong SQL migration.
+model ContractSourceRequest {
+  id                String                      @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  code              String                      @unique(map: "contract_source_requests_code_key") @db.VarChar(20)
+  contractId        String                      @map("contract_id") @db.Uuid
+  ingredientId      String                      @map("ingredient_id") @db.Uuid
+  sourceFacilityId  String                      @map("source_facility_id") @db.Uuid
+  status            ContractSourceRequestStatus @default(PENDING)
+  note              String?                     @db.Text
+  requestedByUserId String                      @map("requested_by_user_id") @db.Uuid
+  requestedAt       DateTime                    @default(now()) @map("requested_at") @db.Timestamptz(6)
+  decidedByUserId   String?                     @map("decided_by_user_id") @db.Uuid
+  decidedAt         DateTime?                   @map("decided_at") @db.Timestamptz(6)
+  decisionNote      String?                     @map("decision_note") @db.Text
+  contractItem      SupplierContractItem        @relation(fields: [contractId, ingredientId], references: [contractId, ingredientId], onDelete: Restrict, onUpdate: NoAction, map: "fk_contract_source_requests_item")
+  sourceFacility    SourceFacility              @relation(fields: [sourceFacilityId], references: [id], onDelete: Restrict, onUpdate: NoAction, map: "fk_contract_source_requests_source_facility")
+  requestedBy       User                        @relation("contract_source_requests_requested_by", fields: [requestedByUserId], references: [id], onDelete: Restrict, onUpdate: NoAction, map: "fk_contract_source_requests_requested_by")
+  decidedBy         User?                       @relation("contract_source_requests_decided_by", fields: [decidedByUserId], references: [id], onDelete: Restrict, onUpdate: NoAction, map: "fk_contract_source_requests_decided_by")
+
+  @@unique([contractId, ingredientId, sourceFacilityId], map: "uq_contract_source_requests_pending", where: raw("status = 'PENDING'::contract_source_request_status"))
+  @@index([contractId, status, requestedAt(sort: Desc)], map: "idx_contract_source_requests_contract_status")
+  @@map("contract_source_requests")
   @@schema("foodprint")
 }
 
@@ -2703,6 +2813,8 @@ enum SupplierEnforcementActionType {
   PAUSE_INTAKE
   LOCK_ACCOUNT
   RESTORE
+  SUSPEND_SOURCE
+  RESTORE_SOURCE
 
   @@map("supplier_enforcement_action_type")
   @@schema("foodprint")
@@ -2739,8 +2851,37 @@ enum ComplaintEmailEvent {
 enum SupplierRestrictionType {
   PAUSE_INTAKE
   ACCOUNT_LOCKED
+  SOURCE_SUSPENDED
 
   @@map("supplier_restriction_type")
+  @@schema("foodprint")
+}
+
+enum FoodSafetyIncidentCulpritType {
+  INGREDIENT_LOT
+  SUPPLIER
+  SOURCE_FACILITY
+
+  @@map("food_safety_incident_culprit_type")
+  @@schema("foodprint")
+}
+
+enum ContractSourceOrigin {
+  CONTRACT_CREATION
+  SCHOOL_ADDED
+  SUPPLIER_REQUEST
+
+  @@map("contract_source_origin")
+  @@schema("foodprint")
+}
+
+enum ContractSourceRequestStatus {
+  PENDING
+  APPROVED
+  REJECTED
+  CANCELLED
+
+  @@map("contract_source_request_status")
   @@schema("foodprint")
 }
 

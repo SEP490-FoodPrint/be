@@ -798,6 +798,7 @@ function createRoundFlowHarness(input: {
       findMany: () => ok(occurrences),
     },
     menuMealSeasoning: { findMany: () => ok([]) },
+    supplierRestriction: { findMany: () => ok([]) },
     ingredientEntry: {
       findMany: ({ where }: { where?: { id?: { in?: string[] } } }) => {
         const ids = where?.id?.in ?? [...entryById.keys()];

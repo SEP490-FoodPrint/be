@@ -241,6 +241,25 @@ function setup(
       Promise.resolve(
         options.payloads ?? [{ suppliers: [{ id: supplierA, name: "A" }] }],
       ),
+    findLatestSnapshotPayload: () =>
+      Promise.resolve(
+        (options.payloads ?? [
+          {
+            suppliers: [{ id: supplierA, name: "A" }],
+            ingredientLots: [],
+            sourceFacilities: [],
+          },
+        ])[0] ?? null,
+      ),
+    replaceCulprits: () => {
+      calls.push("culprits");
+      return Promise.resolve();
+    },
+    findResultEmailContext: () => Promise.resolve(null),
+    enqueueEmails: () => {
+      calls.push("emails");
+      return Promise.resolve();
+    },
     suppliersByIds: (_db: unknown, ids: string[]) =>
       Promise.resolve(ids.map((id) => ({ id, name: id }))),
     schoolSuppliers: () => Promise.resolve([{ id: supplierB, name: "B" }]),

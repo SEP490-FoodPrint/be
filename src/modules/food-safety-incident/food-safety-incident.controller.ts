@@ -8,14 +8,16 @@ import {
   type FoodSafetyIncidentService,
 } from "./food-safety-incident.service";
 import {
-  validateAddFoodSafetyIncidentAllocations,
   validateCancelFoodSafetyIncident,
   validateDirectFoodSafetyIncident,
   validateFoodSafetyIncidentListQuery,
+  validateFoodSafetyIncidentMealOptionsQuery,
   validateFoodSafetyIncidentParams,
   validateFoodSafetyIncidentSnapshotParams,
   validateForwardFoodSafetyIncident,
   validateReportFoodSafetyIncident,
+  validateSendFoodSafetyIncidentSchoolAlerts,
+  validateUpdateFoodSafetyIncidentCulprits,
 } from "./food-safety-incident.validation";
 
 /** PR-G: thêm file multipart (trường `files`) vào body trước khi validate. */
@@ -48,12 +50,30 @@ export function createFoodSafetyIncidentController(
         "Lấy danh sách sự cố an toàn thực phẩm thành công",
       );
     }),
+    getMealOptions: asyncHandler(async (req, res) => {
+      privateResult(
+        res,
+        await service.getMealOptions(
+          validateFoodSafetyIncidentMealOptionsQuery(req.query),
+          requirePrincipal(req),
+        ),
+        "Lấy danh sách bữa ăn nghi ngờ thành công",
+      );
+    }),
     getOne: asyncHandler(async (req, res) => {
       const { id } = validateFoodSafetyIncidentParams(req.params);
       privateResult(
         res,
         await service.getOne(id, requirePrincipal(req)),
         "Lấy chi tiết sự cố an toàn thực phẩm thành công",
+      );
+    }),
+    getTraceTree: asyncHandler(async (req, res) => {
+      const { id } = validateFoodSafetyIncidentParams(req.params);
+      privateResult(
+        res,
+        await service.getTraceTree(id, requirePrincipal(req)),
+        "Lấy cây truy xuất sự cố thành công",
       );
     }),
     getTraceSnapshot: asyncHandler(async (req, res) => {
@@ -64,6 +84,39 @@ export function createFoodSafetyIncidentController(
         res,
         await service.getTraceSnapshot(id, version, requirePrincipal(req)),
         "Lấy snapshot truy xuất thành công",
+      );
+    }),
+    updateCulprits: asyncHandler(async (req, res) => {
+      const { id } = validateFoodSafetyIncidentParams(req.params);
+      privateResult(
+        res,
+        await service.updateCulprits(
+          id,
+          validateUpdateFoodSafetyIncidentCulprits(req.body),
+          requirePrincipal(req),
+        ),
+        "Đã cập nhật danh sách đối tượng nguyên nhân",
+      );
+    }),
+    getRelatedSchools: asyncHandler(async (req, res) => {
+      const { id } = validateFoodSafetyIncidentParams(req.params);
+      privateResult(
+        res,
+        await service.getRelatedSchools(id, requirePrincipal(req)),
+        "Lấy danh sách trường liên đới thành công",
+      );
+    }),
+    sendSchoolAlerts: asyncHandler(async (req, res) => {
+      const { id } = validateFoodSafetyIncidentParams(req.params);
+      privateResult(
+        res,
+        await service.sendSchoolAlerts(
+          id,
+          validateSendFoodSafetyIncidentSchoolAlerts(req.body),
+          requirePrincipal(req),
+        ),
+        "Đã gửi cảnh báo tới các trường liên đới",
+        201,
       );
     }),
     report: asyncHandler(async (req, res) => {
@@ -94,7 +147,7 @@ export function createFoodSafetyIncidentController(
         res,
         await service.forward(
           id,
-          validateForwardFoodSafetyIncident(withFiles(req)),
+          validateForwardFoodSafetyIncident(req.body),
           requirePrincipal(req),
         ),
         "Đã chuyển hồ sơ sự cố lên ATTP",
@@ -110,18 +163,6 @@ export function createFoodSafetyIncidentController(
           requirePrincipal(req),
         ),
         "Đã hủy hồ sơ sự cố",
-      );
-    }),
-    addAllocations: asyncHandler(async (req, res) => {
-      const { id } = validateFoodSafetyIncidentParams(req.params);
-      privateResult(
-        res,
-        await service.addAllocations(
-          id,
-          validateAddFoodSafetyIncidentAllocations(req.body),
-          requirePrincipal(req),
-        ),
-        "Đã gắn suất ăn vào hồ sơ sự cố",
       );
     }),
   };

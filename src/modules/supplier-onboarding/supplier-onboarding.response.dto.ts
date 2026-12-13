@@ -42,3 +42,21 @@ export interface IngredientHandlingResponseDTO {
     to: HandlingKind;
   }[];
 }
+
+export interface ContractApprovedSourceResponseDTO {
+  id: string;
+  sourceFacilityId: string;
+  name: string;
+  facilityCode: string | null;
+  address: string | null;
+  suspended: boolean;
+  origin: "CONTRACT_CREATION" | "SCHOOL_ADDED" | "SUPPLIER_REQUEST";
+  approvedAt: string;
+}
+
+export interface RemoveContractItemSourceResponseDTO {
+  removed: true;
+  contractId: string;
+  ingredientId: string;
+  sourceFacilityId: string;
+}

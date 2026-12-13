@@ -35,6 +35,14 @@ import {
   supplierOrderReadScope,
   supplierOrderSourceOptionScope,
 } from "../../utils/resource-access";
+import {
+  assertSourceFacilitiesAllowedForSupply,
+  assertSourceFacilitiesNotSuspended,
+  findContractApprovedSourcesByIngredient,
+  findSuspendedSourceFacilityIds,
+  type SourceGuardDb,
+  type SupplySourceCheckItem,
+} from "../../utils/source-facility-guard";
 import { createIntakeAccessService } from "../account-lifecycle/intake-access.service";
 import { requiresSupplyRoundSampleStep } from "../school-time-window/batch1-meal";
 import { loadBatch1MealIngredientIds } from "../supply-order/batch1-full-meals";
@@ -56,11 +64,12 @@ import type {
   CreateSupplierOrderBodyDTO,
   CreateSupplierOrderRequestDTO,
   DispatchSupplierOrderBodyDTO,
+  SupplierIngredientOptionsQueryDTO,
   SupplierOrderDetailParamsDTO,
   SupplierOrderLabelsQueryDTO,
   SupplierOrderListQueryDTO,
-  SupplierOrderOptionsQueryDTO,
   SupplierSchoolOptionsQueryDTO,
+  SupplierSourceFacilityOptionsQueryDTO,
 } from "./supplier-order.request.dto";
 import type {
   DeliveryLabelListResponseDTO,
@@ -104,7 +113,57 @@ type Dependencies = {
   readOrigin?: () => string;
   generateToken?: () => string;
   renderQrBatch?: (urls: readonly string[]) => Promise<string[]>;
+  assertSourceAllowed?: (
+    db: SourceGuardDb,
+    input: {
+      schoolId: string;
+      supplierId: string;
+      items: readonly SupplySourceCheckItem[];
+      actionDescription?: string;
+    },
+  ) => Promise<void>;
 };
+
+function hasDbDelegateMethod(
+  db: unknown,
+  key: "supplierRestriction" | "supplierContract",
+  method: "findMany" | "findFirst",
+): boolean {
+  if (!db || typeof db !== "object") return false;
+  const delegate = (db as Record<string, unknown>)[key];
+  return (
+    Boolean(delegate) &&
+    typeof (delegate as Record<string, unknown>)[method] === "function"
+  );
+}
+
+async function defaultAssertSupplierOrderSourceAllowed(
+  db: SourceGuardDb,
+  input: {
+    schoolId: string;
+    supplierId: string;
+    items: readonly SupplySourceCheckItem[];
+    actionDescription?: string;
+  },
+): Promise<void> {
+  const hasRestriction = hasDbDelegateMethod(
+    db,
+    "supplierRestriction",
+    "findMany",
+  );
+  const hasContract = hasDbDelegateMethod(db, "supplierContract", "findFirst");
+  if (hasRestriction && hasContract) {
+    await assertSourceFacilitiesAllowedForSupply(db, input);
+    return;
+  }
+  if (hasRestriction) {
+    await assertSourceFacilitiesNotSuspended(
+      db,
+      input.items.flatMap((item) => item.sourceFacilityIds),
+      input.actionDescription,
+    );
+  }
+}
 
 interface PreparedQrCandidate {
   qrToken: string;
@@ -604,6 +663,9 @@ export function createSupplierOrderService(
   const renderQrBatch =
     dependencies?.renderQrBatch ??
     ((urls: readonly string[]) => renderDeliveryQrBatch(urls));
+  const assertSourceAllowed =
+    dependencies?.assertSourceAllowed ??
+    defaultAssertSupplierOrderSourceAllowed;
 
   async function prepareQrCandidates(
     count: number,
@@ -790,6 +852,35 @@ export function createSupplierOrderService(
       liveScope.supplierId,
       sourceFacilityIds,
     );
+    const requestCheckByIngredient = new Map<
+      string,
+      {
+        ingredientId: string;
+        ingredientName: string;
+        sourceFacilityIds: Set<string>;
+      }
+    >();
+    for (const allocation of body.sources) {
+      const requestItem = requestItemById.get(allocation.supplyRequestItemId)!;
+      const ingId = requestItem.IngredientEntry.ingredientId;
+      const entry = requestCheckByIngredient.get(ingId) ?? {
+        ingredientId: ingId,
+        ingredientName: requestItem.IngredientEntry.Ingredient.name,
+        sourceFacilityIds: new Set<string>(),
+      };
+      entry.sourceFacilityIds.add(allocation.sourceFacilityId);
+      requestCheckByIngredient.set(ingId, entry);
+    }
+    await assertSourceAllowed(tx, {
+      schoolId: requestRow.schoolId,
+      supplierId: liveScope.supplierId,
+      items: [...requestCheckByIngredient.values()].map((item) => ({
+        ingredientId: item.ingredientId,
+        ingredientName: item.ingredientName,
+        sourceFacilityIds: [...item.sourceFacilityIds],
+      })),
+      actionDescription: "lập phiếu giao hàng",
+    });
     const deliveryNo = await reserveNextDeliveryNo(tx);
     // Đợt 2 nấu riêng hoặc Đợt 1 nấu riêng có nguyên liệu thuộc món bữa Đợt 1 đi luồng 4 bước (D1, D2).
     const checksRoundSampleStep =
@@ -962,6 +1053,33 @@ export function createSupplierOrderService(
       liveScope.supplierId,
       sourceFacilityIds,
     );
+    const standaloneCheckByIngredient = new Map<
+      string,
+      {
+        ingredientId: string;
+        ingredientName: string;
+        sourceFacilityIds: Set<string>;
+      }
+    >();
+    for (const item of body.items) {
+      const entry = standaloneCheckByIngredient.get(item.ingredientId) ?? {
+        ingredientId: item.ingredientId,
+        ingredientName: ingredientById.get(item.ingredientId)!.name,
+        sourceFacilityIds: new Set<string>(),
+      };
+      entry.sourceFacilityIds.add(item.sourceFacilityId);
+      standaloneCheckByIngredient.set(item.ingredientId, entry);
+    }
+    await assertSourceAllowed(tx, {
+      schoolId: body.schoolId,
+      supplierId: liveScope.supplierId,
+      items: [...standaloneCheckByIngredient.values()].map((item) => ({
+        ingredientId: item.ingredientId,
+        ingredientName: item.ingredientName,
+        sourceFacilityIds: [...item.sourceFacilityIds],
+      })),
+      actionDescription: "lập phiếu giao hàng",
+    });
 
     const activeEntries = await repository.findIngredientEntriesForSchool(
       tx,
@@ -1174,12 +1292,12 @@ export function createSupplierOrderService(
     },
 
     async listIngredientOptions(
-      query: SupplierOrderOptionsQueryDTO,
+      query: SupplierIngredientOptionsQueryDTO,
       principal: AuthPrincipal,
     ): Promise<SupplierIngredientOptionListResponseDTO> {
       const scope = supplierOrderManagementScope(principal);
       const db = await databaseOperation(() => repository.connect());
-      const window = listWindow(query);
+      const window = listWindow({ page: query.page, limit: query.limit });
       const page = await readListPage(
         () =>
           repository.listIngredientOptions(db, {
@@ -1187,32 +1305,87 @@ export function createSupplierOrderService(
             skip: window.skip,
             take: window.take,
           }),
-        query,
+        { page: query.page, limit: query.limit },
       );
+      const approvedByIngredient =
+        query.schoolId &&
+        hasDbDelegateMethod(db, "supplierContract", "findFirst")
+          ? await findContractApprovedSourcesByIngredient(
+              db,
+              query.schoolId,
+              scope.supplierId,
+            )
+          : null;
       return {
-        items: page.items.map(mapIngredientOption),
+        items: page.items.map((ingredient) => {
+          const base = mapIngredientOption(ingredient);
+          if (!approvedByIngredient) return base;
+          const approved = approvedByIngredient.get(ingredient.id);
+          return {
+            ...base,
+            approvedSourceIds: approved ? [...approved] : [],
+            missingApprovedSources: !approved || approved.size === 0,
+          };
+        }),
         pagination: page.pagination,
       };
     },
 
     async listSourceFacilityOptions(
-      query: SupplierOrderOptionsQueryDTO,
+      query: SupplierSourceFacilityOptionsQueryDTO,
       principal: AuthPrincipal,
     ): Promise<SupplierSourceFacilityOptionListResponseDTO> {
       const scope = supplierOrderSourceOptionScope(principal);
       const db = await databaseOperation(() => repository.connect());
-      const window = listWindow(query);
+      const window = listWindow({ page: query.page, limit: query.limit });
+      const approvedSet =
+        query.schoolId &&
+        query.ingredientId &&
+        hasDbDelegateMethod(db, "supplierContract", "findFirst")
+          ? ((
+              await findContractApprovedSourcesByIngredient(
+                db,
+                query.schoolId,
+                scope.supplierId,
+              )
+            ).get(query.ingredientId) ?? new Set<string>())
+          : null;
+      const effectiveScope =
+        approvedSet && query.approvedOnly
+          ? { ...scope, id: { in: [...approvedSet] } }
+          : scope;
       const page = await readListPage(
         () =>
           repository.listSourceFacilityOptions(db, {
-            scope,
+            scope: effectiveScope,
             skip: window.skip,
             take: window.take,
           }),
-        query,
+        { page: query.page, limit: query.limit },
       );
+      const suspendedIds = hasDbDelegateMethod(
+        db,
+        "supplierRestriction",
+        "findMany",
+      )
+        ? await findSuspendedSourceFacilityIds(
+            db,
+            page.items.map((facility) => facility.id),
+          )
+        : null;
       return {
-        items: page.items.map(mapSourceFacilityOption),
+        items: page.items.map((facility) => ({
+          ...mapSourceFacilityOption(facility),
+          ...(suspendedIds !== null
+            ? { suspended: suspendedIds.has(facility.id) }
+            : {}),
+          ...(approvedSet !== null
+            ? { approved: approvedSet.has(facility.id) }
+            : {}),
+        })),
+        ...(approvedSet !== null
+          ? { missingApprovedSources: approvedSet.size === 0 }
+          : {}),
         pagination: page.pagination,
       };
     },
