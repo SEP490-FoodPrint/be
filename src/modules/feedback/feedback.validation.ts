@@ -48,7 +48,10 @@ export const validateMealOptionsQuery = (query: unknown) =>
   parse(mealOptionsQuerySchema, query);
 
 export const createComplaintSchema = z.strictObject({
-  dailyMealPortionId: uuid,
+  dailyMealPortionId: z.preprocess(
+    (value) => (value === "" || value === null ? undefined : value),
+    uuid.optional(),
+  ),
   complaintType: z.enum(submittableComplaintTypes, {
     error: "Loại khiếu nại không hợp lệ; vấn đề sức khỏe gửi qua báo cáo sự cố",
   }),

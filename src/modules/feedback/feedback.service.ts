@@ -111,16 +111,18 @@ function toResponse(
     submittedAt: row.submittedAt.toISOString(),
     updatedAt: row.updatedAt.toISOString(),
     submitter: row.senderUser,
-    meal: {
-      dailyMealPortionId: portion.id,
-      allocationId: portion.MealAllocation?.id ?? null,
-      allocationStatus: portion.MealAllocation?.status ?? null,
-      classId: portion.Class.id,
-      className: portion.Class.name,
-      academicYear: portion.Class.academicYear,
-      mealDate: portion.mealDate.toISOString().slice(0, 10),
-      mealType: mealCodeOf(portion),
-    },
+    meal: portion
+      ? {
+          dailyMealPortionId: portion.id,
+          allocationId: portion.MealAllocation?.id ?? null,
+          allocationStatus: portion.MealAllocation?.status ?? null,
+          classId: portion.Class.id,
+          className: portion.Class.name,
+          academicYear: portion.Class.academicYear,
+          mealDate: portion.mealDate.toISOString().slice(0, 10),
+          mealType: mealCodeOf(portion),
+        }
+      : null,
     // Chỉ người gửi thấy hồ sơ C05 đã chuyển; BGH không xem thông tin leo thang (specs/board-escalation-view FR-002).
     escalatedAuthorityComplaint:
       child.authorityEscalation && row.senderUserId === principal.id
@@ -386,20 +388,24 @@ export function createFeedbackService(
           principal,
           "meal_complaint.submit",
           async (tx, actor, schoolId) => {
-            const options = await readMealOptions(tx, actor);
-            const match = options.classes
-              .flatMap((item) => item.meals)
-              .find(
-                (option) =>
-                  option.dailyMealPortionId === input.dailyMealPortionId,
-              );
-            if (!match)
-              throw new HttpError(
-                404,
-                "Suất ăn không thuộc phạm vi được gửi hôm nay",
-              );
-            if (!match.canComplain)
-              throw new HttpError(409, "Bữa ăn chưa được xác nhận giao");
+            let dailyMealPortionId: string | null = null;
+            if (input.dailyMealPortionId) {
+              const options = await readMealOptions(tx, actor);
+              const match = options.classes
+                .flatMap((item) => item.meals)
+                .find(
+                  (option) =>
+                    option.dailyMealPortionId === input.dailyMealPortionId,
+                );
+              if (!match)
+                throw new HttpError(
+                  404,
+                  "Suất ăn không thuộc phạm vi được gửi hôm nay",
+                );
+              if (!match.canComplain)
+                throw new HttpError(409, "Bữa ăn chưa được xác nhận giao");
+              dailyMealPortionId = input.dailyMealPortionId;
+            }
             const code = await tickets.allocateCode(tx, "MC");
             const created = await repository.create(tx, {
               code,
@@ -408,7 +414,7 @@ export function createFeedbackService(
               senderUserId: actor.id,
               senderRoleCode: actor.role,
               schoolId,
-              dailyMealPortionId: input.dailyMealPortionId,
+              dailyMealPortionId,
               complaintType: input.complaintType,
             });
             await tickets.addAttachments(tx, {

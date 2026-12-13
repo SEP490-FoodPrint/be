@@ -1276,11 +1276,11 @@ model MealComplaint {
   id                  String              @id @db.Uuid
   kind                ComplaintKind       @default(MEAL)
   schoolId            String              @map("school_id") @db.Uuid
-  dailyMealPortionId  String              @map("daily_meal_portion_id") @db.Uuid
+  dailyMealPortionId  String?             @map("daily_meal_portion_id") @db.Uuid
   complaintType       MealComplaintType   @map("complaint_type")
   Complaint           Complaint           @relation(fields: [id, kind], references: [id, kind], onDelete: Restrict, onUpdate: NoAction, map: "meal_complaints_id_kind_fkey")
   School              School              @relation("meal_complaints_school_id__schools", fields: [schoolId], references: [id], onDelete: Restrict, onUpdate: NoAction)
-  DailyMealPortion    DailyMealPortion    @relation(fields: [dailyMealPortionId], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  DailyMealPortion    DailyMealPortion?   @relation(fields: [dailyMealPortionId], references: [id], onDelete: Restrict, onUpdate: NoAction)
   /// C05 sinh từ đơn này khi phụ huynh "Chuyển ATTP" (0..1).
   authorityEscalation AuthorityComplaint? @relation("authority_complaints_escalated_from")
 
