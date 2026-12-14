@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { idParamsSchema } from "../../utils/directory-validation";
 import {
   parseRequest,
   requestUuidSchema,
@@ -60,17 +61,34 @@ export const sampleStorageWriteSchema = z
 
 export type SampleStorageWriteInput = z.infer<typeof sampleStorageWriteSchema>;
 
-export const sampleStorageQuerySchema = z.object({
+const optionalPositiveInteger = (max?: number) =>
+  z
+    .string({ error: "Giá trị phải là số nguyên dương" })
+    .regex(/^[1-9]\d*$/, { error: "Giá trị phải là số nguyên dương" })
+    .transform(Number)
+    .refine(Number.isSafeInteger, { error: "Số vượt giới hạn cho phép" })
+    .refine((value) => max === undefined || value <= max, {
+      error: `limit tối đa ${max}`,
+    })
+    .optional();
+
+export const sampleStorageQuerySchema = z.strictObject({
   search: z.string().trim().optional(),
   status: z.string().trim().optional(),
   schoolId: requestUuidSchema.optional(),
+  page: optionalPositiveInteger(),
+  limit: optionalPositiveInteger(100),
 });
 
 export type SampleStorageQueryInput = z.infer<typeof sampleStorageQuerySchema>;
+
+export const validateSampleStorageParams = (value: unknown) =>
+  parseRequest(idParamsSchema, value);
 
 export const validateSampleStorageWrite = (value: unknown) =>
   parseRequest(sampleStorageWriteSchema, value);
 
 export const validateSampleStorageQuery = (
   value: unknown,
-): SampleStorageQueryInput => sampleStorageQuerySchema.parse(value || {});
+): SampleStorageQueryInput =>
+  parseRequest(sampleStorageQuerySchema, value || {});

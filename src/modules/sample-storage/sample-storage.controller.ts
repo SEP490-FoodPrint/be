@@ -6,6 +6,7 @@ import {
   type SampleStorageService,
 } from "./sample-storage.service";
 import {
+  validateSampleStorageParams,
   validateSampleStorageQuery,
   validateSampleStorageWrite,
 } from "./sample-storage.validation";
@@ -23,7 +24,7 @@ export function createSampleStorageController(
 
     getById: asyncHandler(async (req, res) => {
       const principal = requirePrincipal(req);
-      const { id } = req.params;
+      const { id } = validateSampleStorageParams(req.params);
       const result = await service.getById(principal, id);
       sendSuccess(res, result, "Lấy thông tin chi tiết tủ lưu mẫu thành công");
     }),
@@ -37,7 +38,7 @@ export function createSampleStorageController(
 
     update: asyncHandler(async (req, res) => {
       const principal = requirePrincipal(req);
-      const { id } = req.params;
+      const { id } = validateSampleStorageParams(req.params);
       const input = validateSampleStorageWrite(req.body);
       const result = await service.update(principal, id, input);
       sendSuccess(res, result, "Cập nhật thông tin tủ lưu mẫu thành công");
@@ -45,7 +46,7 @@ export function createSampleStorageController(
 
     remove: asyncHandler(async (req, res) => {
       const principal = requirePrincipal(req);
-      const { id } = req.params;
+      const { id } = validateSampleStorageParams(req.params);
       const result = await service.delete(principal, id);
       sendSuccess(res, result, "Xóa tủ lưu mẫu thành công");
     }),

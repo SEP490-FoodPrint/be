@@ -783,8 +783,16 @@ export const menuRepository = {
     meal: MealWriteReference,
     seasonings: SeasoningWrite[],
   ) {
+    // Chỉ ghi đúng cột của bảng: công thức tính lại từ món (TASK-27) còn kèm `name`.
     return client.menuMealSeasoning.createMany({
-      data: seasonings.map((row) => ({ ...meal, ...row })),
+      data: seasonings.map(
+        ({ ingredientEntryId, quantityPerPortion, unit }) => ({
+          ...meal,
+          ingredientEntryId,
+          quantityPerPortion,
+          unit,
+        }),
+      ),
     });
   },
   touchMenuDay(client: Tx, menuDayId: string) {

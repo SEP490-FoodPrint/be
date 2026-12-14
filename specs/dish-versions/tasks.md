@@ -6,3 +6,4 @@
 - [x] Route `GET /api/dishes/:id/versions`.
 - [x] Test unit, test migration, tài liệu module; chạy kiểm tra chất lượng.
 - [x] TASK-28: khóa NCC ẩn nguyên liệu/gia vị khi còn hợp đồng hiệu lực, món đang dùng hoặc gia vị chung sắp tới; test `supplier-ingredient-hide-lock.test.ts`.
+- [x] BUG-7: `insertMealSeasonings` chỉ ghi đúng cột của `menu_meal_seasonings` (đổi món trong thực đơn nháp có gia vị không còn 503); siết test `dish-versions.test.ts`.

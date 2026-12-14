@@ -39,3 +39,9 @@
 - `supply-round/pipeline-lock.repository.ts`: `readIngredientSchoolLinks` gồm 3 truy vấn đọc (hợp đồng, món, gia vị chung), trả về tên trường đã bỏ trùng.
 - `supply-round/pipeline-lock.ts`: `assertSupplierIngredientUnlocked(…, "status")` gọi kiểm tra liên kết sau khóa cũ, trong cùng transaction và sau khi đã khóa dòng nguyên liệu.
 - Không đổi schema, không thêm migration, không đổi API contract (chỉ thêm trường hợp 409).
+
+## Bổ sung BUG-7
+
+- `menu/menu.repository.ts`: `insertMealSeasonings` chỉ ghi `menuDayId`, `schoolMealId`, `ingredientEntryId`, `quantityPerPortion`, `unit`; không spread cả dòng. Mọi nơi gọi đều an toàn khi dữ liệu có thêm field (ví dụ `name` từ `readDatabaseMealRecipe`).
+- `tests/dish-versions.test.ts`: mock `menuMealSeasoning.createMany` ghi nguyên dòng; assert đúng tập cột.
+- Không đổi schema, không thêm migration, không đổi API contract.
