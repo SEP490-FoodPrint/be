@@ -24,6 +24,13 @@ export function createSupplierEnforcementRouter(
   const resource = requireResource("supplier-enforcement");
   const decide = requirePermission(DECIDE_PERMISSION);
   router.get("/", authHandler, resource, controller.list);
+  // E23: đăng ký trước `/:actionId` để "mine" không bị hiểu là mã yêu cầu.
+  router.get(
+    "/mine",
+    authHandler,
+    requireResource("supplier-enforcement-own"),
+    controller.mine,
+  );
   router.get("/:actionId", authHandler, resource, controller.getOne);
   router.post("/:actionId/approve", authHandler, decide, controller.approve);
   router.post("/:actionId/reject", authHandler, decide, controller.reject);

@@ -109,7 +109,9 @@ void test("all list resources deny absent grants, including System Admin", () =>
       // C05 không có phạm vi SYSTEM (specs/authority-complaints FR-005).
       resource === "authority-complaint" ||
       // Trường thuộc địa bàn chỉ dành cho cán bộ ATTP (specs/authority-officer-accounts FR-009).
-      resource === "authority-school"
+      resource === "authority-school" ||
+      // Trang chế tài chỉ dành cho NCC (specs/supplier-enforcement-notifications FR-006).
+      resource === "supplier-enforcement-own"
     ) {
       assert.throws(() => scope(grantedSystem), status(403));
     } else if (resource === "feedback") {

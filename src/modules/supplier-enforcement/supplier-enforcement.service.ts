@@ -15,6 +15,7 @@ import {
   readEmailLogoUrl,
   renderLetterEmail,
 } from "../../utils/branded-email";
+import { formatVietnamDateTime } from "../../utils/complaint-email";
 import { getPrisma } from "../../utils/database";
 import { HttpError } from "../../utils/http-error";
 import { RequestValidationError } from "../../utils/request-validation";
@@ -25,6 +26,7 @@ import {
   type AffectedStockLotRow,
   type DecisionTarget,
   type IntakeStateValue,
+  type OwnRestrictionRow,
   type RestrictionType,
   type SupplierEnforcementActionRow,
   type SupplierEnforcementRepository,
@@ -32,6 +34,7 @@ import {
 import type {
   ApproveEnforcementRequestDTO,
   EnforcementListQueryRequestDTO,
+  OwnEnforcementListQueryRequestDTO,
   RejectEnforcementRequestDTO,
   RequestEnforcementRequestDTO,
 } from "./supplier-enforcement.request.dto";
@@ -42,6 +45,8 @@ import type {
   SupplierEnforcementActionDTO,
   SupplierEnforcementDecisionResponseDTO,
   SupplierEnforcementListResponseDTO,
+  SupplierOwnEnforcementItemDTO,
+  SupplierOwnEnforcementListResponseDTO,
   SupplierRestrictionDTO,
 } from "./supplier-enforcement.response.dto";
 
@@ -74,6 +79,8 @@ type Effect = {
   locked: number;
   unlocked: number;
   revokeUserIds: string[];
+  /** RESTORE: NCC còn hạn chế cấp NCC khác đang hiệu lực (E21, nội dung email gỡ). */
+  stillRestricted: boolean;
 };
 
 const hashEmail = (email: string) =>
@@ -237,6 +244,185 @@ export function renderSourceEnforcementEmail(input: {
   return { subject: subject.slice(0, 255), html, text };
 }
 
+export type SupplierEnforcementEmailType =
+  "PAUSE_INTAKE" | "LOCK_ACCOUNT" | "RESTORE";
+
+const SUPPLIER_EMAIL_CONTENT: Record<
+  SupplierEnforcementEmailType,
+  { subject: string; decision: string; intro: string; blocked: string[] }
+> = {
+  PAUSE_INTAKE: {
+    subject: "[FoodPrint] Quyết định tạm dừng tiếp nhận đơn hàng",
+    decision: "Tạm dừng tiếp nhận đơn hàng",
+    intro:
+      "Cơ quan quản lý An toàn thực phẩm đã đề nghị và Quản trị hệ thống FoodPrint đã phê duyệt quyết định tạm dừng tiếp nhận đơn hàng đối với đơn vị của quý đối tác. Quyết định có hiệu lực ngay trên toàn hệ thống FoodPrint.",
+    blocked: [
+      "Trong thời gian tạm dừng, hệ thống chặn việc lập và nhận đơn hàng mới của nhà cung cấp cho tới khi có quyết định gỡ hạn chế.",
+    ],
+  },
+  LOCK_ACCOUNT: {
+    subject: "[FoodPrint] Quyết định khóa tài khoản nhà cung cấp",
+    decision: "Khóa tài khoản nhà cung cấp",
+    intro:
+      "Cơ quan quản lý An toàn thực phẩm đã đề nghị và Quản trị hệ thống FoodPrint đã phê duyệt quyết định khóa tài khoản đối với đơn vị của quý đối tác. Quyết định có hiệu lực ngay trên toàn hệ thống FoodPrint.",
+    blocked: [
+      "Mọi tài khoản đang hoạt động của nhà cung cấp đã bị khóa và đăng xuất khỏi các phiên đăng nhập; các tài khoản này không đăng nhập được cho tới khi có quyết định gỡ hạn chế.",
+      "Hệ thống đồng thời tạm dừng việc lập và nhận đơn hàng mới của nhà cung cấp.",
+    ],
+  },
+  RESTORE: {
+    subject: "[FoodPrint] Thông báo gỡ hạn chế nhà cung cấp",
+    decision: "Gỡ hạn chế nhà cung cấp",
+    intro:
+      "Cơ quan quản lý An toàn thực phẩm đã đề nghị và Quản trị hệ thống FoodPrint đã phê duyệt quyết định gỡ hạn chế đối với đơn vị của quý đối tác. Quyết định có hiệu lực ngay trên toàn hệ thống FoodPrint.",
+    blocked: [
+      "Nhà cung cấp hoạt động trở lại: hệ thống mở lại việc lập và nhận đơn hàng mới, các tài khoản đã bị khóa theo quyết định chế tài (nếu có) được mở khóa và đăng nhập lại được.",
+    ],
+  },
+};
+
+/** RESTORE khi NCC vẫn còn hạn chế cấp NCC khác (sự cố khác): không báo "hoạt động trở lại". */
+const RESTORE_PARTIAL_OUTRO = [
+  "Các hạn chế theo quyết định trước đó đã được gỡ. Tuy nhiên nhà cung cấp vẫn còn hạn chế khác đang hiệu lực theo quyết định khác của cơ quan quản lý; các thao tác tương ứng tiếp tục bị chặn cho tới khi hạn chế đó được gỡ.",
+];
+
+/**
+ * E21: email báo quyết định chế tài nấc 2, 3 (tạm dừng tiếp nhận, khóa tài khoản) hoặc gỡ hạn chế tới quản trị NCC.
+ * Chỉ gồm loại quyết định, thời điểm hiệu lực, lý do và thao tác bị chặn/được mở lại;
+ * TUYỆT ĐỐI không có mã phiếu sự cố (`FP-IC`), chi tiết phiếu hay tên trường học.
+ */
+export function renderSupplierEnforcementEmail(input: {
+  actionType: SupplierEnforcementEmailType;
+  recipientName: string;
+  supplierName: string;
+  reason: string;
+  effectiveAt: Date;
+  /** Chỉ dùng cho `RESTORE`: NCC còn hạn chế khác đang hiệu lực. */
+  stillRestricted?: boolean;
+}): { subject: string; html: string; text: string } {
+  const content = SUPPLIER_EMAIL_CONTENT[input.actionType];
+  const subject = content.subject.slice(0, 255);
+  const outro =
+    input.actionType === "RESTORE" && input.stillRestricted
+      ? RESTORE_PARTIAL_OUTRO
+      : content.blocked;
+  const { html, text } = renderLetterEmail(
+    {
+      title: subject,
+      preheader: `${content.decision} đối với ${input.supplierName}`,
+      greeting: `Kính gửi ${input.recipientName},`,
+      intro: [content.intro],
+      fields: [
+        { label: "Nhà cung cấp", value: input.supplierName },
+        { label: "Quyết định", value: content.decision },
+        {
+          label: "Thời điểm hiệu lực",
+          value: `${formatVietnamDateTime(input.effectiveAt)} (giờ Việt Nam)`,
+        },
+        { label: "Lý do / Căn cứ", value: input.reason, block: true },
+      ],
+      outro,
+      // Tài khoản đã bị khóa thì nút vào web không dùng được.
+      ...(input.actionType === "LOCK_ACCOUNT" ? { action: null } : {}),
+    },
+    { logoUrl: readEmailLogoUrl() },
+  );
+  return { subject, html, text };
+}
+
+const SUPPLIER_EMAIL_TYPES: ReadonlySet<string> =
+  new Set<SupplierEnforcementEmailType>([
+    "PAUSE_INTAKE",
+    "LOCK_ACCOUNT",
+    "RESTORE",
+  ]);
+
+const isSupplierEmailType = (
+  value: string,
+): value is SupplierEnforcementEmailType => SUPPLIER_EMAIL_TYPES.has(value);
+
+type OutboxEmail = {
+  menuEventKey: string;
+  recipientEmail: string;
+  subject: string;
+  text: string;
+  html: string;
+};
+
+/** E21: một email mỗi quản trị NCC; khóa chống trùng `supplier-enforcement/<actionId>/<hash email>`. */
+function supplierEnforcementEmails(
+  recipients: readonly { fullName: string; email: string }[],
+  input: {
+    actionId: string;
+    actionType: string;
+    supplierName: string;
+    reason: string;
+    effectiveAt: Date;
+    stillRestricted: boolean;
+  },
+): OutboxEmail[] {
+  const actionType = input.actionType;
+  if (!isSupplierEmailType(actionType)) return [];
+  return recipients.map((recipient) => {
+    const mail = renderSupplierEnforcementEmail({
+      actionType,
+      recipientName: recipient.fullName,
+      supplierName: input.supplierName,
+      reason: input.reason,
+      effectiveAt: input.effectiveAt,
+      stillRestricted: input.stillRestricted,
+    });
+    return {
+      menuEventKey: `supplier-enforcement/${input.actionId}/${hashEmail(recipient.email)}`,
+      recipientEmail: recipient.email,
+      subject: mail.subject,
+      text: mail.text,
+      html: mail.html,
+    };
+  });
+}
+
+const OWN_ACTION_OF = {
+  SOURCE_SUSPENDED: "SUSPEND_SOURCE",
+  PAUSE_INTAKE: "PAUSE_INTAKE",
+  ACCOUNT_LOCKED: "LOCK_ACCOUNT",
+} as const satisfies Record<
+  RestrictionType,
+  SupplierOwnEnforcementItemDTO["actionType"]
+>;
+
+/** E23: allowlist cho trang NCC; không lộ phiếu sự cố, đợt kiểm tra, người đề nghị hay người duyệt. */
+function mapOwnRestriction(
+  row: OwnRestrictionRow,
+): SupplierOwnEnforcementItemDTO {
+  const facility = row.SourceFacility;
+  const isSource = row.restrictionType === "SOURCE_SUSPENDED";
+  if (!row.SourceAction || (isSource && !facility))
+    throw new HttpError(503, "Dữ liệu chế tài không hợp lệ");
+  return {
+    id: row.SourceAction.id,
+    actionType: OWN_ACTION_OF[row.restrictionType],
+    target:
+      isSource && facility
+        ? {
+            type: "SOURCE_FACILITY",
+            id: facility.id,
+            name: facility.name,
+            facilityCode: facility.facilityCode,
+          }
+        : {
+            type: "SUPPLIER",
+            id: row.Supplier.id,
+            name: row.Supplier.name,
+            facilityCode: null,
+          },
+    reason: row.SourceAction.requestReason,
+    effectiveAt: row.activatedAt.toISOString(),
+    liftedAt: row.liftedAt?.toISOString() ?? null,
+    status: row.isActive ? "ACTIVE" : "LIFTED",
+  };
+}
+
 export function createSupplierEnforcementService(
   repository: SupplierEnforcementRepository = supplierEnforcementRepository,
   connect: () => Promise<PrismaClient> = getPrisma,
@@ -312,6 +498,7 @@ export function createSupplierEnforcementService(
         locked: 0,
         unlocked: 0,
         revokeUserIds: [],
+        stillRestricted: false,
       };
     const userIds = await repository.activeSupplierUserIds(
       tx,
@@ -345,6 +532,7 @@ export function createSupplierEnforcementService(
       locked: userIds.length,
       unlocked: 0,
       revokeUserIds: userIds,
+      stillRestricted: false,
     };
   }
 
@@ -435,7 +623,13 @@ export function createSupplierEnforcementService(
       );
       notes.push(`Đã mở khóa ${unlocked} tài khoản.`);
     }
-    return { note: notes.join(" "), locked: 0, unlocked, revokeUserIds: [] };
+    return {
+      note: notes.join(" "),
+      locked: 0,
+      unlocked,
+      revokeUserIds: [],
+      stillRestricted: remaining.length > 0,
+    };
   }
 
   async function queueSourceEnforcementEmails(
@@ -515,12 +709,17 @@ export function createSupplierEnforcementService(
     });
   }
 
+  /**
+   * Thu hồi phiên sau commit rồi chốt `APPLIED`/`FAILED`. E21: `emails` (đã dựng sẵn, người nhận lấy trước khi khóa)
+   * chỉ được xếp hàng cùng transaction chốt `APPLIED`; `FAILED` không gửi, chờ chạy lại.
+   */
   async function finish(
     actionId: string,
     effect: Effect,
     intake: IntakeStateValue,
     action: SupplierEnforcementActionDTO,
     from: "APPLIED" | "FAILED",
+    emails: readonly OutboxEmail[] = [],
   ): Promise<SupplierEnforcementDecisionResponseDTO> {
     let result = action;
     if (effect.revokeUserIds.length) {
@@ -529,10 +728,17 @@ export function createSupplierEnforcementService(
         ? `${effect.note} Thu hồi phiên đăng nhập thất bại cho ${failed.length}/${effect.revokeUserIds.length} tài khoản; System Admin cần chạy lại.`
         : `${effect.note} Đã thu hồi phiên đăng nhập của ${effect.revokeUserIds.length} tài khoản.`;
       const to = failed.length ? "FAILED" : "APPLIED";
-      const db = await database();
-      await databaseOperation(() =>
-        repository.markExecution(db, actionId, from, to, note),
-      );
+      await authorizationTransaction(await database(), async (tx) => {
+        const changed = await repository.markExecution(
+          tx,
+          actionId,
+          from,
+          to,
+          note,
+        );
+        if (changed === 1 && to === "APPLIED")
+          await repository.enqueueEmails(tx, emails);
+      });
       result = { ...action, executionStatus: to, executionNote: note };
     }
     return {
@@ -827,6 +1033,29 @@ export function createSupplierEnforcementService(
       };
     },
 
+    /** E23: trang chỉ đọc của NCC; mỗi quyết định đã áp dụng (có hạn chế) là một dòng, trạng thái theo hạn chế. */
+    async listMine(
+      query: OwnEnforcementListQueryRequestDTO,
+      principal: AuthPrincipal,
+    ): Promise<SupplierOwnEnforcementListResponseDTO> {
+      const scope = listScopes["supplier-enforcement-own"](principal);
+      const db = await database();
+      const rows = await databaseOperation(() =>
+        repository.listOwnRestrictions(db, scope, query.status, {
+          skip: (query.page - 1) * query.limit,
+          take: query.limit + 1,
+        }),
+      );
+      return {
+        items: rows.slice(0, query.limit).map(mapOwnRestriction),
+        pagination: {
+          page: query.page,
+          limit: query.limit,
+          hasNext: rows.length > query.limit,
+        },
+      };
+    },
+
     async getOne(
       actionId: string,
       principal: AuthPrincipal,
@@ -862,10 +1091,18 @@ export function createSupplierEnforcementService(
         async (tx, action, actorId, at) => {
           if (action.decisionStatus !== "PENDING")
             throw new HttpError(409, "Yêu cầu chế tài đã được xử lý");
-          const effect =
-            action.actionType === "RESTORE"
-              ? await restore(tx, action, actorId, at)
-              : await applyRestriction(tx, action, actorId, at);
+          const isRestore = action.actionType === "RESTORE";
+          // E21: chỉ lấy quản trị ACTIVE nên phải đọc người nhận TRƯỚC khi khóa tài khoản;
+          // RESTORE đọc SAU khi gỡ để gồm cả tài khoản vừa được mở khóa.
+          const recipientsBefore = isRestore
+            ? null
+            : await repository.findSupplierAdminRecipients(
+                tx,
+                action.supplierId,
+              );
+          const effect = isRestore
+            ? await restore(tx, action, actorId, at)
+            : await applyRestriction(tx, action, actorId, at);
           const changed = await repository.decide(tx, action.id, {
             decisionStatus: "APPROVED",
             decidedByUserId: actorId,
@@ -876,10 +1113,30 @@ export function createSupplierEnforcementService(
           });
           if (changed !== 1)
             throw new HttpError(409, "Yêu cầu chế tài đã được xử lý");
+          const decided = await readAction(tx, action.id);
+          const recipients =
+            recipientsBefore ??
+            (await repository.findSupplierAdminRecipients(
+              tx,
+              action.supplierId,
+            ));
+          const emails = supplierEnforcementEmails(recipients, {
+            actionId: action.id,
+            actionType: action.actionType,
+            supplierName: decided.supplier.name,
+            reason: decided.requestReason,
+            effectiveAt: at,
+            stillRestricted: effect.stillRestricted,
+          });
+          // Không cần thu hồi phiên: đã APPLIED trong transaction này → xếp email ngay tại đây.
+          // Còn phiên cần thu hồi (LOCK_ACCOUNT): `finish` chỉ xếp email khi chốt APPLIED.
+          const deferred = effect.revokeUserIds.length > 0;
+          if (!deferred) await repository.enqueueEmails(tx, emails);
           return {
             effect,
             intake: await repository.supplierIntake(tx, action.supplierId),
-            action: await readAction(tx, action.id),
+            action: decided,
+            emails: deferred ? emails : [],
           };
         },
       );
@@ -889,6 +1146,7 @@ export function createSupplierEnforcementService(
         outcome.intake,
         outcome.action,
         "APPLIED",
+        outcome.emails,
       );
     },
 
@@ -926,49 +1184,83 @@ export function createSupplierEnforcementService(
       const outcome = await adminAction(
         actionId,
         principal,
-        async (tx, action) => {
+        async (tx, action, _actorId, at) => {
           if (
             action.actionType !== "LOCK_ACCOUNT" ||
             action.executionStatus !== "FAILED"
           )
             throw new HttpError(409, "Chỉ thử lại được yêu cầu bị lỗi.");
           const userIds = await repository.lockedUserIdsOfAction(tx, action.id);
+          const current = await readAction(tx, action.id);
+          // E21: quản trị đã bị chính yêu cầu này khóa (trước đó ACTIVE) vẫn nhận email;
+          // hạn chế đã bị RESTORE gỡ trong lúc FAILED thì không báo khóa nữa.
+          const recipients = (await repository.hasActiveRestrictionOfAction(
+            tx,
+            action.id,
+          ))
+            ? await repository.findSupplierAdminRecipients(
+                tx,
+                action.supplierId,
+                userIds,
+              )
+            : [];
+          const emails = supplierEnforcementEmails(recipients, {
+            actionId: action.id,
+            actionType: action.actionType,
+            supplierName: current.supplier.name,
+            reason: current.requestReason,
+            effectiveAt: current.executedAt ? new Date(current.executedAt) : at,
+            stillRestricted: false,
+          });
+          const intake = await repository.supplierIntake(tx, action.supplierId);
+          if (userIds.length)
+            return { userIds, intake, action: current, emails };
+          // Không còn phiên cần thu hồi: chốt APPLIED và xếp email trong cùng transaction.
+          const note =
+            "Chạy lại: không còn tài khoản bị khóa cần thu hồi phiên.";
+          if (
+            (await repository.markExecution(
+              tx,
+              action.id,
+              "FAILED",
+              "APPLIED",
+              note,
+            )) === 1
+          )
+            await repository.enqueueEmails(tx, emails);
           return {
             userIds,
-            intake: await repository.supplierIntake(tx, action.supplierId),
-            action: await readAction(tx, action.id),
+            intake,
+            action: {
+              ...current,
+              executionStatus: "APPLIED" as const,
+              executionNote: note,
+            },
+            emails: [],
           };
         },
       );
+      if (!outcome.userIds.length)
+        return {
+          action: outcome.action,
+          lockedAccountCount: 0,
+          unlockedAccountCount: 0,
+          supplierIntakeState: outcome.intake,
+        };
       const effect: Effect = {
         note: "Chạy lại thu hồi phiên.",
         locked: 0,
         unlocked: 0,
         revokeUserIds: outcome.userIds,
+        stillRestricted: false,
       };
-      if (!outcome.userIds.length) {
-        const note = "Chạy lại: không còn tài khoản bị khóa cần thu hồi phiên.";
-        const db = await database();
-        await databaseOperation(() =>
-          repository.markExecution(db, actionId, "FAILED", "APPLIED", note),
-        );
-        return {
-          action: {
-            ...outcome.action,
-            executionStatus: "APPLIED",
-            executionNote: note,
-          },
-          lockedAccountCount: 0,
-          unlockedAccountCount: 0,
-          supplierIntakeState: outcome.intake,
-        };
-      }
       const response = await finish(
         actionId,
         effect,
         outcome.intake,
         outcome.action,
         "FAILED",
+        outcome.emails,
       );
       return { ...response, lockedAccountCount: outcome.userIds.length };
     },

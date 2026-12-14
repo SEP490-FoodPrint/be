@@ -34,6 +34,7 @@ const schoolId = "60000000-0000-4000-8000-000000000008";
 const adminUser = "60000000-0000-4000-8000-000000000031";
 const staffActive = "60000000-0000-4000-8000-000000000032";
 const staffManual = "60000000-0000-4000-8000-000000000033";
+const ADMIN_EMAIL = "admin@ncca.vn";
 
 const officer: AuthPrincipal = {
   id: "60000000-0000-4000-8000-000000000010",
@@ -157,6 +158,15 @@ function setup() {
       fromStatus: string;
       toStatus: string;
     }[],
+    emails: [] as {
+      menuEventKey: string;
+      recipientEmail: string;
+      subject: string;
+      text: string;
+      html: string;
+    }[],
+    /** Thứ tự gọi repository liên quan email (E21: người nhận đọc trước khi khóa). */
+    events: [] as string[],
   };
   let actor = officer;
   const client = {
@@ -260,8 +270,35 @@ function setup() {
     findSourceFacility: () => Promise.resolve(null),
     findActiveSourceSuspension: () => Promise.resolve(null),
     findAffectedStockLots: () => Promise.resolve([]),
-    findSupplierAdminRecipients: () => Promise.resolve([]),
-    enqueueEmails: () => Promise.resolve(),
+    findSupplierAdminRecipients: (
+      _db: unknown,
+      _supplier: string,
+      alsoUserIds: readonly string[] = [],
+    ) => {
+      state.events.push("recipients");
+      const admin =
+        state.users.get(adminUser) === "ACTIVE" ||
+        alsoUserIds.includes(adminUser);
+      return Promise.resolve(
+        admin
+          ? [{ id: adminUser, fullName: "Quản trị NCC A", email: ADMIN_EMAIL }]
+          : [],
+      );
+    },
+    enqueueEmails: (
+      _tx: unknown,
+      rows: readonly {
+        menuEventKey: string;
+        recipientEmail: string;
+        subject: string;
+        text: string;
+        html: string;
+      }[],
+    ) => {
+      state.events.push(`enqueue:${rows.length}`);
+      state.emails.push(...rows);
+      return Promise.resolve();
+    },
     snapshotPayloads: () =>
       Promise.resolve([{ suppliers: [{ id: supplierId }] }]),
     schoolSupplierIds: () => Promise.resolve([]),
@@ -443,6 +480,7 @@ function setup() {
       from: string,
       to: string,
     ) => {
+      state.events.push(`status:${from}->${to}`);
       let count = 0;
       for (const userId of ids)
         if (state.users.get(userId) === from) {
@@ -486,6 +524,12 @@ function setup() {
           lock.unlockedAt = at;
       return Promise.resolve();
     },
+    hasActiveRestrictionOfAction: (_tx: unknown, actionId: string) =>
+      Promise.resolve(
+        state.restrictions.some(
+          (item) => item.sourceActionId === actionId && item.isActive,
+        ),
+      ),
     lockedUserIdsOfAction: (_tx: unknown, actionId: string) =>
       Promise.resolve(
         state.locks
@@ -576,6 +620,8 @@ void test("PR6b catalog: request for officer, decide for System Admin", () => {
   assert.deepEqual(grants.map(([role, code]) => `${role}:${code}`).sort(), [
     "COMMUNE_FOOD_SAFETY_OFFICER:supplier_enforcement.request",
     "COMMUNE_FOOD_SAFETY_OFFICER:supplier_enforcement.suspend_source",
+    "INGREDIENT_SUPPLIER_ADMIN:supplier_enforcement.view_own",
+    "INGREDIENT_SUPPLIER_STAFF:supplier_enforcement.view_own",
     "SYSTEM_ADMIN:supplier_enforcement.decide",
   ]);
 });
@@ -798,4 +844,127 @@ void test("PR6b RESTORE keeps intake paused while a PAUSE from another incident 
   await assert.rejects(f.request(incidentA, "RESTORE"), status(409));
   const restoreB = await f.approve((await f.request(incidentB, "RESTORE")).id);
   assert.equal(restoreB.supplierIntakeState, "ACTIVE");
+});
+
+// ---- E21 (specs/supplier-enforcement-notifications): email nấc 2, 3 và gỡ ----
+
+const keyOf = (actionId: string) =>
+  new RegExp(`^supplier-enforcement/${actionId}/[0-9a-f]{16}$`);
+
+void test("E21 approve PAUSE_INTAKE queues one email in the decision transaction, without incident data", async () => {
+  const f = setup();
+  const pause = await f.request(incidentA, "PAUSE_INTAKE");
+  assert.equal(f.state.emails.length, 0, "đề nghị chưa gửi email");
+  await f.approve(pause.id);
+  assert.equal(f.state.emails.length, 1);
+  const [mail] = f.state.emails;
+  assert.equal(mail.recipientEmail, ADMIN_EMAIL);
+  assert.match(mail.menuEventKey, keyOf(pause.id));
+  assert.match(mail.subject, /tạm dừng tiếp nhận đơn hàng/i);
+  assert.match(mail.text, /Phát hiện nguyên liệu quá hạn/);
+  assert.match(mail.text, /lập và nhận đơn hàng mới/);
+  for (const body of [mail.subject, mail.text, mail.html]) {
+    assert.doesNotMatch(body, /FP-IC/);
+    assert.doesNotMatch(body, new RegExp(incidentA));
+  }
+});
+
+void test("E21 reject and failed approval queue no email", async () => {
+  const f = setup();
+  const pause = await f.request(incidentA, "PAUSE_INTAKE");
+  f.as(sysadmin);
+  await f.service.reject(
+    pause.id,
+    validateRejectEnforcement({ note: "Chưa đủ căn cứ" }),
+    sysadmin,
+  );
+  assert.equal(f.state.emails.length, 0);
+
+  // Duyệt thất bại (409 do đã có hạn chế cùng loại) không xếp email.
+  const first = await f.request(incidentA, "PAUSE_INTAKE");
+  const second = await f.request(incidentB, "PAUSE_INTAKE");
+  f.state.actions.find((item) => item.id === second.id)!.incidentId = incidentA;
+  await f.approve(first.id);
+  const queued = f.state.emails.length;
+  await assert.rejects(f.approve(second.id), status(409));
+  assert.equal(f.state.emails.length, queued);
+});
+
+void test("E21 LOCK_ACCOUNT reads recipients before locking and emails only once APPLIED", async () => {
+  const f = setup();
+  const lock = await f.request(incidentA, "LOCK_ACCOUNT", inspectionA);
+  await f.approve(lock.id);
+  const recipients = f.state.events.indexOf("recipients");
+  const locking = f.state.events.indexOf("status:ACTIVE->LOCKED");
+  assert(recipients >= 0 && locking > recipients, f.state.events.join(","));
+  assert.equal(f.state.users.get(adminUser), "LOCKED");
+  assert.equal(f.state.emails.length, 1);
+  assert.equal(f.state.emails[0].recipientEmail, ADMIN_EMAIL);
+  assert.match(f.state.emails[0].menuEventKey, keyOf(lock.id));
+  assert.match(f.state.emails[0].subject, /khóa tài khoản/i);
+  assert.match(f.state.emails[0].text, /khóa và đăng xuất/);
+  assert.doesNotMatch(f.state.emails[0].text, /FP-IC/);
+});
+
+void test("E21 LOCK_ACCOUNT with failed session revocation sends nothing until retry succeeds", async () => {
+  const f = setup();
+  const lock = await f.request(incidentA, "LOCK_ACCOUNT", inspectionA);
+  f.failRevoke(true);
+  const failed = await f.approve(lock.id);
+  assert.equal(failed.action.executionStatus, "FAILED");
+  assert.equal(f.state.emails.length, 0);
+  f.as(sysadmin);
+  const stillFailed = await f.service.retry(lock.id, sysadmin);
+  assert.equal(stillFailed.action.executionStatus, "FAILED");
+  assert.equal(f.state.emails.length, 0, "chạy lại vẫn lỗi: không gửi");
+  f.failRevoke(false);
+  const retried = await f.service.retry(lock.id, sysadmin);
+  assert.equal(retried.action.executionStatus, "APPLIED");
+  // Quản trị đã LOCKED bởi chính yêu cầu này vẫn nhận email.
+  assert.equal(f.state.users.get(adminUser), "LOCKED");
+  assert.equal(f.state.emails.length, 1);
+  assert.equal(f.state.emails[0].recipientEmail, ADMIN_EMAIL);
+  assert.match(f.state.emails[0].menuEventKey, keyOf(lock.id));
+});
+
+void test("E21 RESTORE emails after unlocking and flags remaining restrictions", async () => {
+  const f = setup();
+  await f.approve((await f.request(incidentA, "PAUSE_INTAKE")).id);
+  await f.approve((await f.request(incidentB, "PAUSE_INTAKE")).id);
+  f.state.emails.length = 0;
+  const restoreA = await f.approve((await f.request(incidentA, "RESTORE")).id);
+  assert.equal(f.state.emails.length, 1);
+  assert.match(f.state.emails[0].menuEventKey, keyOf(restoreA.action.id));
+  assert.match(f.state.emails[0].subject, /gỡ hạn chế/i);
+  assert.match(f.state.emails[0].text, /vẫn còn hạn chế khác/);
+  assert.doesNotMatch(f.state.emails[0].text, /hoạt động trở lại/);
+
+  const restoreB = await f.approve((await f.request(incidentB, "RESTORE")).id);
+  assert.equal(f.state.emails.length, 2);
+  assert.match(f.state.emails[1].menuEventKey, keyOf(restoreB.action.id));
+  assert.match(f.state.emails[1].text, /hoạt động trở lại/);
+
+  // Gỡ khóa tài khoản: người nhận đọc sau khi mở khóa nên quản trị nhận được.
+  const g = setup();
+  await g.approve((await g.request(incidentA, "LOCK_ACCOUNT", inspectionA)).id);
+  g.state.emails.length = 0;
+  await g.approve((await g.request(incidentA, "RESTORE")).id);
+  assert.equal(g.state.users.get(adminUser), "ACTIVE");
+  assert.equal(g.state.emails.length, 1);
+  assert.equal(g.state.emails[0].recipientEmail, ADMIN_EMAIL);
+});
+
+void test("E21 retry after the lock was already lifted by RESTORE sends no lock email", async () => {
+  const f = setup();
+  const lock = await f.request(incidentA, "LOCK_ACCOUNT", inspectionA);
+  f.failRevoke(true);
+  await f.approve(lock.id);
+  f.failRevoke(false);
+  await f.approve((await f.request(incidentA, "RESTORE")).id);
+  assert.equal(f.state.emails.length, 1);
+  assert.match(f.state.emails[0].subject, /gỡ hạn chế/i);
+  f.as(sysadmin);
+  const retried = await f.service.retry(lock.id, sysadmin);
+  assert.equal(retried.action.executionStatus, "APPLIED");
+  assert.equal(f.state.emails.length, 1);
 });

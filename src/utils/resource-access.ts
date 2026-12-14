@@ -132,6 +132,7 @@ export const RESOURCE_PERMISSIONS = {
     "supplier_enforcement.decide",
     "supplier_enforcement.suspend_source",
   ],
+  "supplier-enforcement-own": ["supplier_enforcement.view_own"],
   "food-analysis": ["food_analysis_result.view"],
   "school-alert": ["school_alert.view"],
   "contract-source-request": [
@@ -584,6 +585,13 @@ export const listScopes = {
       };
     }
     throw new HttpError(403, "Bạn không có quyền xem nội dung này.");
+  },
+  /** E23: NCC chỉ xem hạn chế do quyết định chế tài tạo trên chính mình; `supplierId` lấy từ phiên. */
+  "supplier-enforcement-own": (
+    p: AuthPrincipal,
+  ): Prisma.SupplierRestrictionWhereInput => {
+    assertPermission(p, ...RESOURCE_PERMISSIONS["supplier-enforcement-own"]);
+    return { supplierId: supplier(p) };
   },
   "menu-review": (p: AuthPrincipal): Prisma.MenuReviewRecordWhereInput => {
     assertPermission(p, ...RESOURCE_PERMISSIONS["menu-review"]);
