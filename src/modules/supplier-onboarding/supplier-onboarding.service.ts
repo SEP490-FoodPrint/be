@@ -14,11 +14,10 @@ import {
 } from "../supply-order/fresh-demand.service";
 import { HttpError } from "../../utils/http-error";
 import {
-  batch1AttendanceDeadline,
   formatVietnamDateTime,
   minuteOfTime,
 } from "../school-time-window/batch1-meal";
-import { loadFullBatch1Meals } from "../supply-order/batch1-full-meals";
+import { mealAttendanceService } from "../meal-attendance/meal-attendance.service";
 import { assertIngredientHandlingUnlocked } from "../supply-round/pipeline-lock";
 import { uuid } from "../../utils/auth-validation";
 import { listScopes } from "../../utils/resource-access";
@@ -1094,10 +1093,14 @@ export function createOrderIntakeService(
       load: typeof loadFreshDemand;
       saveBatch1: typeof saveBatch1Snapshot;
     };
+    finalizeBatch1Meals?: typeof mealAttendanceService.finalizeBatch1MealsForOrder;
     now?: () => Date;
   } = {},
 ) {
   const now = dependencies.now ?? (() => new Date());
+  const finalizeBatch1Meals =
+    dependencies.finalizeBatch1Meals ??
+    mealAttendanceService.finalizeBatch1MealsForOrder;
   const freshDemand = dependencies.freshDemand ?? {
     load: loadFreshDemand,
     saveBatch1: saveBatch1Snapshot,
@@ -1108,14 +1111,13 @@ export function createOrderIntakeService(
   /**
    * Đợt 1 đồ tươi theo ngày của ngày giao D (specs/next-day-attendance FR-010, FR-011): mốc "Tạo yêu cầu
    * nhập hàng đợt 1" của BGH tính trên chính ngày D là hạn chót: tạo/gửi trước mốc được, sau mốc thì không.
-   * Khi tạo (`checkOpen`), trường có bữa sáng còn phải đợi điểm danh ngày D đóng (mốc − 30 phút) để bản
-   * chụp suất là số cuối. Chưa cấu hình mốc thì không chặn.
+   * Không đợi điểm danh đóng: khi tạo, lớp chưa điểm danh bữa sáng được chốt đủ sĩ số bán trú
+   * (specs/batch1-order-finalize-breakfast). Chưa cấu hình mốc thì không chặn.
    */
   async function assertDailyBatch1Window(
     tx: Prisma.TransactionClient,
     schoolId: string,
     deliveryDate: Date,
-    checkOpen: boolean,
   ) {
     const milestone = await tx.schoolProcessWindow.findFirst({
       where: { schoolId, process: "SUPPLY_REQUEST_BATCH_1" },
@@ -1136,16 +1138,6 @@ export function createOrderIntakeService(
       throw new HttpError(
         409,
         `Đã qua mốc "Tạo yêu cầu nhập hàng đợt 1" của ngày giao ${day} (${formatVietnamDateTime(dueAt)}): không tạo, gửi Đợt 1 ngày này nữa.`,
-      );
-    if (!checkOpen || !(await loadFullBatch1Meals(tx, schoolId)).size) return;
-    const closesAt = batch1AttendanceDeadline(
-      deliveryDate,
-      milestone.timeOfDay,
-    );
-    if (now() <= closesAt)
-      throw new HttpError(
-        409,
-        `Điểm danh ngày giao ${day} chưa đóng (đóng lúc ${formatVietnamDateTime(closesAt)}). Tạo yêu cầu Đợt 1 sau thời điểm này.`,
       );
   }
 
@@ -1213,7 +1205,9 @@ export function createOrderIntakeService(
               409,
               'Đợt 1 đồ tươi tạo theo tuần: dùng "Tạo yêu cầu Đợt 1 theo tuần" ở màn Đồ tươi.',
             );
-          await assertDailyBatch1Window(tx, schoolId, body.deliveryDate, true);
+          await assertDailyBatch1Window(tx, schoolId, body.deliveryDate);
+          // Lớp chưa điểm danh bữa sáng ngày giao: chốt luôn đủ sĩ số bán trú trước khi tính suất đơn.
+          await finalizeBatch1Meals(tx, schoolId, body.deliveryDate, actor.id);
         }
         if (body.orderType === "DIRECT_USE" && body.batchNo === 2) {
           // Mỗi lớp chốt đủ các bữa có thực đơn cho khối (UC 22).
@@ -1369,7 +1363,6 @@ export function createOrderIntakeService(
             tx,
             schoolId,
             order.requestedDeliveryDate,
-            false,
           );
         const contract = await orderRepository.findEligibleContract(
           tx,

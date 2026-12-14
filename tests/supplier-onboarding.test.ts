@@ -489,8 +489,14 @@ function draftService(
     },
   } as unknown as Prisma.TransactionClient;
   let created: Record<string, unknown> | undefined;
+  const finalizedDays: string[] = [];
   const service = createOrderIntakeService({
     ...(options.now ? { now: () => options.now! } : {}),
+    // specs/batch1-order-finalize-breakfast: ghi lại ngày giao được chốt bữa sáng khi tạo Đợt 1.
+    finalizeBatch1Meals: (_tx, _schoolId, date) => {
+      finalizedDays.push(date.toISOString().slice(0, 10));
+      return Promise.resolve(0);
+    },
     write: (_p, _s, operation) =>
       operation(tx, schoolActor, schoolActor.schoolId!),
     guard: { assertAccess: () => Promise.resolve(schoolActor) },
@@ -538,7 +544,7 @@ function draftService(
       },
     },
   });
-  return { service, created: () => created };
+  return { service, created: () => created, finalizedDays };
 }
 
 void test("T2: mismatched ingredient handling type is rejected", async () => {
@@ -571,11 +577,11 @@ void test("auto-send: manual fresh order is blocked once the system already sent
   assert.equal(created(), undefined);
 });
 
-void test("specs/next-day-attendance FR-010: trường có bữa sáng tạo Đợt 1 sau khi điểm danh ngày giao đã đóng, trước mốc BGH vẫn được", async () => {
+void test("specs/batch1-order-finalize-breakfast: tạo Đợt 1 không đợi điểm danh đóng, chốt bữa sáng ngày giao; mốc BGH vẫn là hạn chót", async () => {
   const principal = { ...testStaff, permissions: ["supply_request.create"] };
   const milestone = new Date("1970-01-01T05:00:00.000Z");
   const attempt = async (now: string, breakfast = true) => {
-    const { service, created } = draftService(
+    const { service, created, finalizedDays } = draftService(
       "DIRECT_USE",
       [],
       "DAILY_MANUAL",
@@ -587,43 +593,29 @@ void test("specs/next-day-attendance FR-010: trường có bữa sáng tạo Đ�
         principal,
         orderPayload({ ...baseOrder, orderType: "DIRECT_USE", batchNo: 1 }),
       );
-      return { message: "", created: created() };
+      return { message: "", created: created(), finalizedDays };
     } catch (error) {
-      return { message: (error as Error).message, created: created() };
+      return {
+        message: (error as Error).message,
+        created: created(),
+        finalizedDays,
+      };
     }
   };
-  // Giao 21/11, mốc BGH 05:00 -> điểm danh đóng 04:30 21/11 (20/11 21:30Z).
+  // Giao 21/11, mốc BGH 05:00. Chiều hôm trước (điểm danh chưa đóng) vẫn tạo được và chốt bữa sáng ngày giao.
   const afternoon = await attempt("2026-11-20T07:00:00.000Z");
-  assert.match(
-    afternoon.message,
-    /Điểm danh ngày giao 21\/11\/2026 chưa đóng \(đóng lúc 04:30 21\/11\/2026\)/,
-  );
-  assert.equal(afternoon.created, undefined);
-  assert.match(
-    (await attempt("2026-11-20T21:30:00.000Z")).message,
-    /chưa đóng/,
-  );
-  // 04:31: điểm danh đã đóng, chưa tới mốc 05:00 của BGH vẫn tạo được (qua bước chặn giờ).
-  assert.doesNotMatch(
-    (await attempt("2026-11-20T21:31:00.000Z")).message,
-    /chưa đóng/,
-  );
-  // Trường không có bữa sáng: không chặn theo điểm danh.
-  assert.doesNotMatch(
-    (await attempt("2026-11-20T07:00:00.000Z", false)).message,
-    /chưa đóng/,
-  );
-  // Mốc 05:00 của BGH là hạn chót: đúng 05:00 vẫn tạo được, 05:01 thì không (cả trường không có bữa sáng).
-  assert.doesNotMatch(
-    (await attempt("2026-11-20T22:00:00.000Z")).message,
-    /chưa đóng|Đã qua mốc/,
-  );
+  assert.equal(afternoon.message, "");
+  assert.ok(afternoon.created);
+  assert.deepEqual(afternoon.finalizedDays, ["2026-11-21"]);
+  // Mốc 05:00 của BGH là hạn chót: đúng 05:00 vẫn tạo được, 05:01 thì không và không chốt gì.
+  assert.equal((await attempt("2026-11-20T22:00:00.000Z")).message, "");
   const late = await attempt("2026-11-20T22:01:00.000Z");
   assert.match(
     late.message,
     /Đã qua mốc "Tạo yêu cầu nhập hàng đợt 1" của ngày giao 21\/11\/2026 \(05:00 21\/11\/2026\)/,
   );
   assert.equal(late.created, undefined);
+  assert.deepEqual(late.finalizedDays, []);
   assert.match(
     (await attempt("2026-11-20T22:01:00.000Z", false)).message,
     /Đã qua mốc/,

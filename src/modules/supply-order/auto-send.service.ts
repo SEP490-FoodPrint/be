@@ -11,7 +11,7 @@
  * - Không gửi được (chưa có thực đơn duyệt, hợp đồng hết hiệu lực...) thì báo email BQL NL, mỗi lý do một lần.
  */
 import { createHash } from "node:crypto";
-import type { PrismaClient } from "../../generated/prisma/client";
+import type { Prisma, PrismaClient } from "../../generated/prisma/client";
 import { renderLetterEmail } from "../../utils/branded-email";
 import { getPrisma } from "../../utils/database";
 import { formatDateDMY } from "../../utils/date-time";
@@ -132,6 +132,13 @@ export interface AutoSendDependencies {
     date: Date,
     logError: (message: string) => void,
   ) => Promise<number>;
+  /** Đợt 1: lớp chưa điểm danh bữa sáng ngày giao được chốt đủ sĩ số trong transaction gửi đơn. */
+  finalizeBatch1Meals: (
+    tx: Prisma.TransactionClient,
+    schoolId: string,
+    date: Date,
+    actorId: string,
+  ) => Promise<number>;
   ensureRound1Planned: (
     schoolId: string,
     date: Date,
@@ -149,6 +156,13 @@ export function createAutoSendService(
     repository: autoSendRepository,
     autoFinalizeDay: (schoolId, date, logError) =>
       mealAttendanceService.autoFinalizeDay(schoolId, date, logError),
+    finalizeBatch1Meals: (tx, schoolId, date, actorId) =>
+      mealAttendanceService.finalizeBatch1MealsForOrder(
+        tx,
+        schoolId,
+        date,
+        actorId,
+      ),
     ensureRound1Planned: (schoolId, date, actorId) =>
       supplyRoundService.ensureRound1Planned(schoolId, date, actorId),
     logError: console.error,
@@ -281,6 +295,8 @@ export function createAutoSendService(
       // Đơn tay vừa tạo song song: không gửi trùng.
       if (await repository.hasRequest(tx, school.id, due.date, due.batchNo))
         return 0;
+      if (due.batchNo === 1)
+        await deps.finalizeBatch1Meals(tx, school.id, due.date, actor.id);
       const demand = await loadFreshDemand(tx, school.id, date, due.batchNo);
       if (due.batchNo === 2 && demand.batch2NotNeeded) return 0;
       await saveBatch1Snapshot(
