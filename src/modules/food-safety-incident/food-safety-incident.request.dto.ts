@@ -7,7 +7,6 @@ import type {
   forwardFoodSafetyIncidentSchema,
   reportFoodSafetyIncidentSchema,
   sendFoodSafetyIncidentSchoolAlertsSchema,
-  updateFoodSafetyIncidentCulpritsSchema,
 } from "./food-safety-incident.validation";
 
 export type FoodSafetyIncidentListRequestDTO = z.output<
@@ -27,9 +26,6 @@ export type ForwardFoodSafetyIncidentRequestDTO = z.output<
 >;
 export type CancelFoodSafetyIncidentRequestDTO = z.output<
   typeof cancelFoodSafetyIncidentSchema
->;
-export type UpdateFoodSafetyIncidentCulpritsRequestDTO = z.output<
-  typeof updateFoodSafetyIncidentCulpritsSchema
 >;
 export type SendFoodSafetyIncidentSchoolAlertsRequestDTO = z.output<
   typeof sendFoodSafetyIncidentSchoolAlertsSchema

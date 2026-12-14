@@ -340,12 +340,16 @@ export interface FoodSafetyIncidentMealOptionsResponseDTO {
   items: FoodSafetyIncidentMealOptionDTO[];
 }
 
-/** GĐ2: Cây truy xuất 7 tầng bất biến dựng từ snapshot mới nhất. */
+/**
+ * GĐ2: Cây truy xuất bất biến dựng từ snapshot mới nhất. specs/incident-sample-assessment:
+ * thêm tầng `RETAINED_SAMPLE` giữa `COOKING_BATCH` và `INGREDIENT_LOT`.
+ */
 export type TraceTreeNodeTypeDTO =
   | "CLASS"
   | "MEAL"
   | "DISH"
   | "COOKING_BATCH"
+  | "RETAINED_SAMPLE"
   | "INGREDIENT_LOT"
   | "SUPPLIER"
   | "SOURCE_FACILITY";
@@ -359,6 +363,15 @@ export interface TraceTreeNodeDTO {
   flagged: boolean;
   directCulprit?: boolean;
   suspended?: boolean;
+  /** RETAINED_SAMPLE: món trong mẻ nấu có mẫu lưu theo snapshot. */
+  hasRetainedSample?: boolean;
+  retainedSampleStatus?: "STORED" | "DISPOSED" | null;
+  /** RETAINED_SAMPLE: `null` khi chưa xác nhận hoặc người xem chưa được thấy (E14). */
+  assessmentStatus?: "NO_ISSUE" | "HAS_ISSUE" | null;
+  assessmentDescription?: string | null;
+  /** MEAL: lỗi chế biến/bảo quản tại bếp; `null` khi chưa xác nhận hoặc chưa được thấy (E14). */
+  kitchenFault?: boolean | null;
+  kitchenFaultDescription?: string | null;
   children: TraceTreeNodeDTO[];
 }
 
@@ -374,11 +387,6 @@ export interface FoodSafetyIncidentTraceTreeResponseDTO {
   culpritsVisible: boolean;
   culprits: FoodSafetyIncidentCulpritDTO[];
   nodes: TraceTreeNodeDTO[];
-}
-
-export interface FoodSafetyIncidentCulpritsResponseDTO {
-  incidentId: string;
-  culprits: FoodSafetyIncidentCulpritDTO[];
 }
 
 /** GĐ2: Trường liên đới 3 mức trên toàn hệ thống. */
@@ -397,6 +405,8 @@ export interface RelatedSchoolItemDTO {
   matchedSourceFacilities: string[];
   alertCount: number;
   lastAlertedAt: string | null;
+  /** E15: trường liên quan tới lô bị chọn ở xác nhận "Có vấn đề"; `false` khi chưa có kết quả. */
+  linkedToIssue: boolean;
 }
 
 export interface FoodSafetyIncidentRelatedSchoolsResponseDTO {

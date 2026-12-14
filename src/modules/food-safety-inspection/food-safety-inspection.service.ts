@@ -1,4 +1,3 @@
-import { createHash } from "node:crypto";
 import type { Prisma, PrismaClient } from "../../generated/prisma/client";
 import type { AuthPrincipal } from "../../types/auth";
 import { ROLES } from "../../constants/roles";
@@ -8,11 +7,6 @@ import {
   databaseOperation,
   loadPrincipal,
 } from "../../utils/authorization";
-import {
-  appAction,
-  readEmailLogoUrl,
-  renderLetterEmail,
-} from "../../utils/branded-email";
 import { getPrisma } from "../../utils/database";
 import {
   cloudinaryEvidenceStorage,
@@ -25,8 +19,10 @@ import {
   parseInspectionTeam,
   serializeInspectionTeam,
 } from "../../utils/inspection-team";
-import { RequestValidationError } from "../../utils/request-validation";
-import { validateCulpritsAgainstSnapshot } from "../food-safety-incident/food-safety-incident.service";
+import {
+  incidentSampleAssessmentService,
+  type IncidentSampleAssessmentService,
+} from "../incident-sample-assessment/incident-sample-assessment.service";
 import {
   createFoodSafetyInspectionRepository,
   type FoodSafetyInspectionRepository,
@@ -51,62 +47,6 @@ type Tx = Prisma.TransactionClient;
 export const INSPECTION_PERMISSION = "food_safety_inspection.manage";
 const NOT_FOUND = "Không tìm thấy hồ sơ sự cố";
 const ONLY_OFFICER = "Chỉ cán bộ ATTP được thực hiện thao tác này";
-const hashEmail = (email: string) =>
-  createHash("sha256")
-    .update(email.trim().toLowerCase())
-    .digest("hex")
-    .slice(0, 16);
-
-export function renderInspectionResultEmail(input: {
-  recipientName: string;
-  incidentId: string;
-  incidentCode: string | null;
-  incidentTitle: string;
-  schoolName: string;
-  resultSummary: string;
-  culpritCount: number;
-}): { subject: string; html: string; text: string } {
-  const codeLabel = input.incidentCode ?? input.incidentId;
-  const subject =
-    `[FoodPrint] Kết quả kiểm tra sự cố ATTP (${codeLabel})`.slice(0, 255);
-  const fields: { label: string; value: string; block?: boolean }[] = [
-    { label: "Trường học", value: input.schoolName },
-    { label: "Mã hồ sơ sự cố", value: codeLabel },
-    { label: "Tiêu đề sự cố", value: input.incidentTitle },
-    {
-      label: "Tóm tắt kết quả kiểm tra",
-      value: input.resultSummary,
-      block: true,
-    },
-  ];
-  if (input.culpritCount > 0) {
-    fields.push({
-      label: "Đối tượng nguyên nhân được đánh dấu",
-      value: `${input.culpritCount} đối tượng trên cây truy xuất`,
-    });
-  }
-  const { html, text } = renderLetterEmail(
-    {
-      title: subject,
-      preheader: `Cơ quan ATTP đã ghi nhận kết quả kiểm tra cho hồ sơ ${codeLabel}`,
-      greeting: `Kính gửi ${input.recipientName},`,
-      intro: [
-        "Cơ quan quản lý An toàn thực phẩm vừa hoàn tất ghi nhận kết quả kiểm tra đối với hồ sơ sự cố an toàn thực phẩm liên quan đến nhà trường.",
-      ],
-      fields,
-      action: appAction(
-        "Xem chi tiết hồ sơ và cây truy xuất",
-        `/food-safety-incidents/${input.incidentId}`,
-      ),
-      outro: [
-        "Vui lòng đăng nhập FoodPrint để xem đầy đủ biên bản kết quả và nhánh truy xuất liên quan.",
-      ],
-    },
-    { logoUrl: readEmailLogoUrl() },
-  );
-  return { subject, html, text };
-}
-
 function isOfficer(p: AuthPrincipal): p is AuthPrincipal & {
   communeFoodSafetyUnitId: string;
 } {
@@ -180,6 +120,11 @@ export function createFoodSafetyInspectionService(
   connect: () => Promise<PrismaClient> = getPrisma,
   now = () => new Date(),
   storage: EvidenceStorage = cloudinaryEvidenceStorage,
+  /** specs/incident-sample-assessment: bộ ghi xác nhận mẫu lưu dùng chung transaction kết quả. */
+  assessments: Pick<
+    IncidentSampleAssessmentService,
+    "saveWithinTransaction"
+  > = incidentSampleAssessmentService,
 ) {
   const database = () => databaseOperation(() => connect());
 
@@ -333,7 +278,10 @@ export function createFoodSafetyInspectionService(
       });
     },
 
-    /** US2: ghi kết quả một lần (file + tóm tắt + NCC vi phạm); hết đợt PLANNED → INSPECTION_COMPLETED. */
+    /**
+     * US2: ghi kết quả một lần (file + tóm tắt + xác nhận mẫu lưu theo bữa); hết đợt PLANNED →
+     * INSPECTION_COMPLETED. NCC vi phạm, culprit và email được suy ra trong cùng transaction.
+     */
     async recordResult(
       id: string,
       inspectionId: string,
@@ -358,28 +306,6 @@ export function createFoodSafetyInspectionService(
               throw new HttpError(404, "Không tìm thấy đợt kiểm tra");
             if (inspection.status !== "PLANNED")
               throw new HttpError(409, "Đợt kiểm tra đã có kết quả");
-            const allowed = new Set(
-              (await supplierOptions(tx, target)).items.map((item) => item.id),
-            );
-            const invalid = body.atFaultSupplierIds.flatMap(
-              (supplierId, index) =>
-                allowed.has(supplierId)
-                  ? []
-                  : [
-                      {
-                        field: `atFaultSupplierIds.${index}`,
-                        message: "NCC không thuộc chuỗi truy xuất của hồ sơ",
-                      },
-                    ],
-            );
-            if (invalid.length) throw new RequestValidationError(invalid);
-            if (body.culprits !== undefined) {
-              const latestPayload = await repository.findLatestSnapshotPayload(
-                tx,
-                id,
-              );
-              validateCulpritsAgainstSnapshot(body.culprits, latestPayload);
-            }
             const changed = await repository.recordResult(tx, inspectionId, {
               resultSummary: body.resultSummary,
               recordedByUserId: actor.id,
@@ -387,25 +313,6 @@ export function createFoodSafetyInspectionService(
             });
             if (changed !== 1)
               throw new HttpError(409, "Đợt kiểm tra đã có kết quả");
-            // NCC vi phạm = finding AT_FAULT: đề nghị khóa tài khoản NCC dựa vào đây (FR-005).
-            await repository.createFindings(
-              tx,
-              inspectionId,
-              body.atFaultSupplierIds.map((supplierId) => ({
-                supplierId,
-                finding: "AT_FAULT" as const,
-                evidenceNote: null,
-              })),
-            );
-            if (body.culprits !== undefined) {
-              await repository.replaceCulprits(
-                tx,
-                id,
-                body.culprits,
-                actor.id,
-                at,
-              );
-            }
             await repository.addResultAttachments(tx, {
               incidentId: id,
               inspectionId,
@@ -434,34 +341,17 @@ export function createFoodSafetyInspectionService(
               });
               incidentStatus = "INSPECTION_COMPLETED";
             }
-            const emailContext = await repository.findResultEmailContext(
-              tx,
-              id,
-            );
-            if (emailContext && emailContext.recipients.length > 0) {
-              const culpritCount = body.culprits?.length ?? 0;
-              await repository.enqueueEmails(
-                tx,
-                emailContext.recipients.map((recipient) => {
-                  const mail = renderInspectionResultEmail({
-                    recipientName: recipient.fullName,
-                    incidentId: id,
-                    incidentCode: emailContext.code,
-                    incidentTitle: emailContext.title,
-                    schoolName: emailContext.schoolName,
-                    resultSummary: body.resultSummary,
-                    culpritCount,
-                  });
-                  return {
-                    menuEventKey: `inspection-result/${inspectionId}/${hashEmail(recipient.email)}`,
-                    recipientEmail: recipient.email,
-                    subject: mail.subject,
-                    text: mail.text,
-                    html: mail.html,
-                  };
-                }),
-              );
-            }
+            // Xác nhận mẫu lưu sau khi đợt COMPLETED để finding AT_FAULT suy ra ghi vào đợt này (Q3).
+            await assessments.saveWithinTransaction(tx, {
+              incidentId: id,
+              inspectionId,
+              actorId: actor.id,
+              at,
+              mode: "RESULT",
+              resultSummary: body.resultSummary,
+              sampleAssessments: body.sampleAssessments,
+              mealAssessments: body.mealAssessments,
+            });
             return {
               incidentStatus,
               inspection: await readInspection(tx, inspectionId),

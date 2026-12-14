@@ -458,19 +458,33 @@ void test("validation: multipart strings, optional files ≤ 5 on report/direct,
     invalid("files"),
   );
   const result = { resultSummary: "Phát hiện thịt quá hạn sử dụng" };
+  const kitchen = {
+    mealDate: "2026-11-20",
+    schoolMealId: supplierId,
+    kitchenFaultDescription: "Thức ăn để nguội quá 4 giờ",
+  };
   assert.deepEqual(
     validateRecordFoodSafetyInspectionResult({
       ...result,
-      atFaultSupplierIds: JSON.stringify([supplierId]),
+      mealAssessments: JSON.stringify([kitchen]),
       files: [pdf],
-    }).atFaultSupplierIds,
-    [supplierId],
+    }).mealAssessments,
+    [kitchen],
   );
   assert.throws(
     () =>
       validateRecordFoodSafetyInspectionResult({
         ...result,
-        atFaultSupplierIds: "[không phải JSON",
+        sampleAssessments: "[không phải JSON",
+        files: [pdf],
+      }),
+    invalid("sampleAssessments"),
+  );
+  assert.throws(
+    () =>
+      validateRecordFoodSafetyInspectionResult({
+        ...result,
+        atFaultSupplierIds: JSON.stringify([supplierId]),
         files: [pdf],
       }),
     invalid("atFaultSupplierIds"),
@@ -748,25 +762,12 @@ function inspectionSetup(
       Promise.resolve({ id: inspectionId, status: inspectionStatus }),
     snapshotPayloads: () =>
       Promise.resolve([{ suppliers: [{ id: supplierId }] }]),
-    findLatestSnapshotPayload: () =>
-      Promise.resolve({
-        suppliers: [{ id: supplierId }],
-        ingredientLots: [],
-        sourceFacilities: [],
-      }),
-    replaceCulprits: () => Promise.resolve(),
-    findResultEmailContext: () => Promise.resolve(null),
-    enqueueEmails: () => Promise.resolve(),
     suppliersByIds: (_db: unknown, ids: string[]) =>
       Promise.resolve(ids.map((id) => ({ id, name: id }))),
     schoolSuppliers: () => Promise.resolve([]),
     recordResult: () => {
       calls.push("result");
       return Promise.resolve(1);
-    },
-    createFindings: () => {
-      calls.push("findings");
-      return Promise.resolve();
     },
     addResultAttachments: (_tx: unknown, data: (typeof written)[number]) => {
       if (!data.files.length) return Promise.resolve();
@@ -779,11 +780,18 @@ function inspectionSetup(
     moveIncident: () => Promise.resolve(1),
     recordHistory: () => Promise.resolve(),
   };
+  const assessments = {
+    saveWithinTransaction: () => {
+      calls.push("assessments");
+      return Promise.resolve({ scope: {}, assessments: {} });
+    },
+  } as unknown as Parameters<typeof createFoodSafetyInspectionService>[4];
   const service = createFoodSafetyInspectionService(
     repository as unknown as FoodSafetyInspectionRepository,
     () => Promise.resolve(fakeClient(officer)),
     () => NOW,
     storage,
+    assessments,
   );
   return { service, calls, written };
 }
@@ -791,7 +799,8 @@ function inspectionSetup(
 void test("inspection result: INSPECTION_RESULT files bound to the inspection; rejected result removes uploads", async () => {
   const body = {
     resultSummary: "Phát hiện thịt quá hạn sử dụng",
-    atFaultSupplierIds: [supplierId],
+    sampleAssessments: [],
+    mealAssessments: [],
   };
   const memory = memoryStorage();
   const f = inspectionSetup(memory.storage);
@@ -801,7 +810,7 @@ void test("inspection result: INSPECTION_RESULT files bound to the inspection; r
     { ...body, files: [pdf] },
     officer,
   );
-  assert.deepEqual(f.calls, ["result", "findings", "attachments"]);
+  assert.deepEqual(f.calls, ["result", "attachments", "assessments"]);
   assert.equal(f.written[0].inspectionId, inspectionId);
   assert.equal(f.written[0].incidentId, incidentId);
   assert.ok(
@@ -937,7 +946,16 @@ void test("routes: multipart report and inspection result reach the service with
   );
   const result = new FormData();
   result.set("resultSummary", "Phát hiện thịt quá hạn sử dụng");
-  result.set("atFaultSupplierIds", JSON.stringify([supplierId]));
+  result.set(
+    "mealAssessments",
+    JSON.stringify([
+      {
+        mealDate: "2026-11-20",
+        schoolMealId: supplierId,
+        kitchenFaultDescription: "Thức ăn để nguội quá 4 giờ",
+      },
+    ]),
+  );
   result.append(
     "files",
     new Blob([PDF], { type: "application/pdf" }),
@@ -949,9 +967,11 @@ void test("routes: multipart report and inspection result reach the service with
   );
   assert.equal(recorded.status, 200);
   const input = received[2] as {
-    atFaultSupplierIds: string[];
+    sampleAssessments: unknown[];
+    mealAssessments: { schoolMealId: string }[];
     files: EvidenceFile[];
   };
-  assert.deepEqual(input.atFaultSupplierIds, [supplierId]);
+  assert.deepEqual(input.sampleAssessments, []);
+  assert.equal(input.mealAssessments[0].schoolMealId, supplierId);
   assert.equal(input.files[0].mimeType, "application/pdf");
 });
