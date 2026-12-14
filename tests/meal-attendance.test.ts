@@ -216,7 +216,7 @@ const serviceAt = (
   };
 };
 
-void test("bữa giữa Đợt 1 và Đợt 2: hạn điểm danh là mốc tạo yêu cầu Đợt 1 của chính ngày ăn trừ 30 phút", () => {
+void test("bữa giữa Đợt 1 và Đợt 2: hạn điểm danh là mốc tạo yêu cầu Đợt 1 của chính ngày ăn (đóng đúng mốc)", () => {
   assert.equal(
     isBatch1Meal(time("07:00"), {
       deliveryReceiptBatch1: time("06:00"),
@@ -238,22 +238,22 @@ void test("bữa giữa Đợt 1 và Đợt 2: hạn điểm danh là mốc tạ
     }),
     false,
   );
-  // Ăn Thứ Năm 05/11, Đợt 1 tạo 05:00 Thứ Năm -> hạn 04:30 Thứ Năm (21:30Z hôm trước).
+  // Ăn Thứ Năm 05/11, Đợt 1 tạo 05:00 Thứ Năm -> hạn 05:00 Thứ Năm (22:00Z hôm trước).
   assert.equal(
     batch1AttendanceDeadline(THURSDAY, time("05:00")).toISOString(),
-    "2026-11-04T21:30:00.000Z",
+    "2026-11-04T22:00:00.000Z",
   );
-  // Ăn Thứ Hai 09/11 -> hạn 04:30 Thứ Hai.
+  // Ăn Thứ Hai 09/11 -> hạn 05:00 Thứ Hai.
   assert.equal(
     batch1AttendanceDeadline(
       new Date("2026-11-09T00:00:00.000Z"),
       time("05:00"),
     ).toISOString(),
-    "2026-11-08T21:30:00.000Z",
+    "2026-11-08T22:00:00.000Z",
   );
 });
 
-void test("specs/next-day-attendance: điểm danh Thứ Năm mở sau khi phân bổ xong Thứ Tư, sửa được tới 04:30 Thứ Năm", async () => {
+void test("specs/next-day-attendance: điểm danh Thứ Năm mở sau khi phân bổ xong Thứ Tư, sửa được tới 05:00 Thứ Năm", async () => {
   // Thứ Tư mới phân bổ bữa trưa, chưa phân bổ bữa cuối (bữa chiều): chưa mở điểm danh Thứ Năm.
   const pending = serviceAt(clock, "pending");
   await assert.rejects(
@@ -279,10 +279,10 @@ void test("specs/next-day-attendance: điểm danh Thứ Năm mở sau khi phân
     teacher,
   );
   assert.equal(served.writes.length > 0, true);
-  // Thứ Tư đã qua hạn 04:30 Thứ Tư.
+  // Thứ Tư đã qua hạn 05:00 Thứ Tư.
   await assert.rejects(served.service.saveDraft(draftInput(), teacher), {
     statusCode: 422,
-    message: /quá hạn điểm danh ngày 04\/11\/2026 \(04:30 04\/11\/2026\)/,
+    message: /quá hạn điểm danh ngày 04\/11\/2026 \(05:00 04\/11\/2026\)/,
   });
   const schedule = await served.service.getMySchedule(teacher);
   assert.deepEqual(
@@ -294,8 +294,8 @@ void test("specs/next-day-attendance: điểm danh Thứ Năm mở sau khi phân
       meal.deadline,
     ]),
     [
-      ["LUNCH", true, "2026-11-05", true, "2026-11-04T21:30:00.000Z"],
-      ["MEAL_3", true, "2026-11-05", true, "2026-11-04T21:30:00.000Z"],
+      ["LUNCH", true, "2026-11-05", true, "2026-11-04T22:00:00.000Z"],
+      ["MEAL_3", true, "2026-11-05", true, "2026-11-04T22:00:00.000Z"],
     ],
   );
 
@@ -304,13 +304,13 @@ void test("specs/next-day-attendance: điểm danh Thứ Năm mở sau khi phân
   await early.service.saveDraft(draftInput({ date: THURSDAY }), teacher);
   assert.equal(early.writes[0].operation, "upsert");
 
-  // 05:00 Thứ Năm: đã quá hạn 04:30, chuyển sang điểm danh Thứ Sáu.
-  const late = serviceAt(() => new Date("2026-11-04T22:00:00.000Z"), "served");
+  // 05:01 Thứ Năm: đã quá hạn 05:00, chuyển sang điểm danh Thứ Sáu.
+  const late = serviceAt(() => new Date("2026-11-04T22:01:00.000Z"), "served");
   await assert.rejects(
     late.service.saveDraft(draftInput({ date: THURSDAY }), teacher),
     {
       statusCode: 422,
-      message: /quá hạn điểm danh ngày 05\/11\/2026 \(04:30 05\/11\/2026\)/,
+      message: /quá hạn điểm danh ngày 05\/11\/2026 \(05:00 05\/11\/2026\)/,
     },
   );
   const next = await late.service.getMySchedule(teacher);
@@ -338,14 +338,14 @@ void test("specs/next-day-attendance: đã gửi bếp vẫn gửi lại đượ
     ["clearPortionGroups", "upsert", "deleteAllergies", "update"],
   );
 
-  // Quá hạn 04:30 Thứ Năm: không gửi lại được.
+  // Quá hạn 05:00 Thứ Năm: không gửi lại được.
   const late = database("FINALIZED", { ...batch1Calendar, today: "served" });
   await assert.rejects(
     createMealAttendanceService(
       undefined,
       () => Promise.resolve(late.db),
       undefined,
-      () => new Date("2026-11-04T22:00:00.000Z"),
+      () => new Date("2026-11-04T22:01:00.000Z"),
     ).saveDraft(draftInput({ date: THURSDAY }), teacher),
     { statusCode: 422, message: /quá hạn/ },
   );

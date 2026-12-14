@@ -222,7 +222,7 @@ export function createMealAttendanceService(
   /**
    * Trường có bữa giữa Đợt 1 và Đợt 2 (bữa sáng, specs/next-day-attendance): GVCN điểm danh mọi bữa của
    * ngày học D. Đợt 1 của D tạo vào chính ngày D theo mốc BGH, nên điểm danh D đóng ở mốc "Tạo yêu cầu
-   * nhập hàng đợt 1" của D trừ 30 phút, và mở khi ngày học trước D đã phân bổ xong (ngày đó không có
+   * nhập hàng đợt 1" của D, và mở khi ngày học trước D đã phân bổ xong (ngày đó không có
    * thực đơn thì mở luôn). D là ngày học sớm nhất từ hôm nay còn chưa tới hạn.
    * `null` nếu trường không có bữa sáng: mọi bữa điểm danh trong ngày như cũ.
    */

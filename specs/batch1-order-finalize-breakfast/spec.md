@@ -17,6 +17,7 @@
 - Chốt giống job quá hạn điểm danh: số suất = sĩ số bán trú, suất dị ứng = số em từng nhóm (không ai vắng), chia nhóm suất theo thực đơn đã duyệt. Lớp đã chốt bữa sáng, lớp không có thực đơn bữa sáng thì giữ nguyên.
 - Người chốt ghi là GVCN; lớp chưa có GVCN thì là người tạo đơn (job vẫn bỏ qua lớp chưa có GVCN như cũ).
 - Chỉ chốt bữa sáng; trưa/xế GVCN vẫn điểm danh như cũ. Bữa sáng đã chốt thì GVCN không gửi lại được (ngày đã đặt hàng, specs/next-day-attendance FR-008).
+- Bỏ mốc trừ 30 phút (User 14/12/2026): điểm danh ngày D đóng đúng mốc "Tạo yêu cầu nhập hàng đợt 1" của D (vd. Minh Khai 07:00). Trước mốc: tạo đơn được và chốt bữa sáng lớp chưa điểm danh; sau mốc: job đóng điểm danh chốt mọi bữa như cũ. Nhắc GVCN và lịch điểm danh lấy hạn mới.
 - Nhập tự động Đợt 1 (tự gửi) chốt cùng cách. Đợt 1 theo tuần không chốt (tạo trước nhiều ngày).
 
 ## User Scenarios & Testing _(mandatory)_
@@ -34,7 +35,8 @@
 - **FR-002**: Trong cùng transaction tạo đơn, trước khi tính suất, lớp đang hoạt động có suất bán trú chưa chốt bữa sáng ngày giao (có thực đơn bữa đó) được chốt đủ sĩ số bán trú, dị ứng đủ số em, chia nhóm suất; người chốt là GVCN hoặc người tạo đơn.
 - **FR-003**: Nhập tự động Đợt 1 chốt như FR-002 trong transaction gửi đơn.
 - **FR-004**: Job quá hạn điểm danh dùng chung bước chốt một lớp × một bữa, giữ nguyên hành vi.
+- **FR-005**: Hạn điểm danh ngày D của trường có bữa sáng = mốc "Tạo yêu cầu nhập hàng đợt 1" của D (`BATCH1_ATTENDANCE_LEAD_MINUTES = 0`), thay "mốc − 30 phút" của specs/next-day-attendance FR-001; áp cho GVCN gửi/gửi lại, lịch, job tự chốt, nhắc việc.
 
 ## Success Criteria _(mandatory)_
 
-- **SC-001**: Test `tests/batch1-order-finalize-breakfast.test.ts`, `tests/supplier-onboarding.test.ts`, `tests/auto-send.test.ts` qua.
+- **SC-001**: Test `tests/batch1-order-finalize-breakfast.test.ts`, `tests/supplier-onboarding.test.ts`, `tests/auto-send.test.ts`, `tests/meal-attendance.test.ts`, `tests/process-reminders.test.ts` qua.

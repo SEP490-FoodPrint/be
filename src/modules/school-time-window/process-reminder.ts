@@ -249,7 +249,7 @@ export function schoolMilestones(school: ReminderSchool): ProcessMilestone[] {
       minuteOfDay: timeOfDayMinutes(window.timeOfDay),
     });
   }
-  // Trường có bữa giữa Đợt 1 và Đợt 2: hạn điểm danh = mốc "Tạo yêu cầu nhập hàng đợt 1" của ngày ăn − 30 phút.
+  // Trường có bữa giữa Đợt 1 và Đợt 2: hạn điểm danh = mốc "Tạo yêu cầu nhập hàng đợt 1" của ngày ăn.
   const windowTime = (process: SchoolProcess) =>
     school.processWindows.find((window) => window.process === process)
       ?.timeOfDay ?? null;
