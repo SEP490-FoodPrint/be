@@ -1109,18 +1109,25 @@ export function createOrderIntakeService(
   const guard = dependencies.guard ?? intakeAccess;
   const writeOrder = dependencies.write ?? write;
   /**
-   * Đợt 1 đồ tươi theo ngày của ngày giao D (specs/next-day-attendance FR-010, FR-011): mốc "Tạo yêu cầu
-   * nhập hàng đợt 1" của BGH tính trên chính ngày D là hạn chót: tạo/gửi trước mốc được, sau mốc thì không.
-   * Không đợi điểm danh đóng: khi tạo, lớp chưa điểm danh bữa sáng được chốt đủ sĩ số bán trú
-   * (specs/batch1-order-finalize-breakfast). Chưa cấu hình mốc thì không chặn.
+   * Đơn đồ tươi theo đợt của ngày giao D (specs/batch1-order-finalize-breakfast FR-006): khung giờ vận hành
+   * chỉ để thông báo, trừ giờ giao. Mốc "Nhận đơn hàng đợt N" của BGH tính trên chính ngày D là hạn chót
+   * tạo/gửi đơn Đợt N: trước mốc được (kể cả sau mốc "Tạo yêu cầu"), sau mốc thì không.
+   * Chưa cấu hình mốc thì không chặn.
    */
-  async function assertDailyBatch1Window(
+  async function assertDeliveryWindow(
     tx: Prisma.TransactionClient,
     schoolId: string,
     deliveryDate: Date,
+    batchNo: 1 | 2,
   ) {
     const milestone = await tx.schoolProcessWindow.findFirst({
-      where: { schoolId, process: "SUPPLY_REQUEST_BATCH_1" },
+      where: {
+        schoolId,
+        process:
+          batchNo === 1
+            ? "DELIVERY_RECEIPT_BATCH_1"
+            : "DELIVERY_RECEIPT_BATCH_2",
+      },
       select: { timeOfDay: true },
     });
     if (!milestone) return;
@@ -1137,7 +1144,7 @@ export function createOrderIntakeService(
     if (now() > dueAt)
       throw new HttpError(
         409,
-        `Đã qua mốc "Tạo yêu cầu nhập hàng đợt 1" của ngày giao ${day} (${formatVietnamDateTime(dueAt)}): không tạo, gửi Đợt 1 ngày này nữa.`,
+        `Đã qua giờ giao Đợt ${batchNo} ("Nhận đơn hàng đợt ${batchNo}") của ngày giao ${day} (${formatVietnamDateTime(dueAt)}): không tạo, gửi Đợt ${batchNo} ngày này nữa.`,
       );
   }
 
@@ -1205,11 +1212,12 @@ export function createOrderIntakeService(
               409,
               'Đợt 1 đồ tươi tạo theo tuần: dùng "Tạo yêu cầu Đợt 1 theo tuần" ở màn Đồ tươi.',
             );
-          await assertDailyBatch1Window(tx, schoolId, body.deliveryDate);
+          await assertDeliveryWindow(tx, schoolId, body.deliveryDate, 1);
           // Lớp chưa điểm danh bữa sáng ngày giao: chốt luôn đủ sĩ số bán trú trước khi tính suất đơn.
           await finalizeBatch1Meals(tx, schoolId, body.deliveryDate, actor.id);
         }
         if (body.orderType === "DIRECT_USE" && body.batchNo === 2) {
+          await assertDeliveryWindow(tx, schoolId, body.deliveryDate, 2);
           // Mỗi lớp chốt đủ các bữa có thực đơn cho khối (UC 22).
           const notFinalized = (
             await roundSampleRepository.attendanceByMeal(
@@ -1353,16 +1361,17 @@ export function createOrderIntakeService(
           operation: "SCHOOL_SEND_ORDER",
           orderId: id,
         });
-        // Đợt 1 theo ngày (đơn tuần tạo thẳng trạng thái đã gửi, không qua đây): không gửi sau mốc BGH.
+        // Đơn theo ngày (đơn tuần tạo thẳng trạng thái đã gửi, không qua đây): không gửi sau giờ giao của đợt.
         if (
           order.orderType === "DIRECT_USE" &&
-          order.batchNo === 1 &&
+          (order.batchNo === 1 || order.batchNo === 2) &&
           !order.weekId
         )
-          await assertDailyBatch1Window(
+          await assertDeliveryWindow(
             tx,
             schoolId,
             order.requestedDeliveryDate,
+            order.batchNo,
           );
         const contract = await orderRepository.findEligibleContract(
           tx,
