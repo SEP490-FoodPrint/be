@@ -131,6 +131,7 @@ model CommuneFoodSafetyUnit {
 /// CHECK constraints are defined in the source SQL and are not represented in Prisma.
 model CookingBatchLot {
   allocationMaterials MealAllocationMaterial[]
+  incidentAssessmentLots FoodSafetyIncidentSampleAssessmentLot[]
   cookingBatchId      String                   @map("cooking_batch_id") @db.Uuid
   dishId              String                   @map("dish_id") @db.Uuid
   ingredientLotId     String                   @map("ingredient_lot_id") @db.Uuid
@@ -229,6 +230,7 @@ model CookingBatchDish {
   mealAllocationBatches    MealAllocationBatch[]
   roundParts               CookingBatchRoundPart[]
   menuDishes               CookingBatchMenuDish[]
+  incidentSampleAssessments FoodSafetyIncidentSampleAssessment[]
 
   @@id([cookingBatchId, dishId])
   @@index([dishId], map: "idx_cooking_batch_dishes_dish")
@@ -725,6 +727,75 @@ model FoodSafetyIncidentCulprit {
   @@schema("foodprint")
 }
 
+/// specs/incident-sample-assessment (E1-E8): xác nhận mẫu lưu của từng (mẻ nấu, món) trong phạm vi phiếu sự cố.
+/// Mỗi lần lưu thay toàn bộ tập xác nhận của phiếu; `revision` tăng theo lần lưu. CHECK nằm trong SQL migration.
+model FoodSafetyIncidentSampleAssessment {
+  id                   String                                  @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  incidentId           String                                  @map("incident_id") @db.Uuid
+  cookingBatchId       String                                  @map("cooking_batch_id") @db.Uuid
+  dishId               String                                  @map("dish_id") @db.Uuid
+  /// Mẫu lưu theo snapshot lúc xác nhận; NULL khi món trong mẻ nấu không có mẫu (E3).
+  retainedFoodSampleId String?                                 @map("retained_food_sample_id") @db.Uuid
+  status               FoodSafetySampleAssessmentStatus
+  /// Bắt buộc khi HAS_ISSUE, NULL khi NO_ISSUE (CHECK).
+  description          String?                                 @db.Text
+  /// Đợt kiểm tra của lần lưu đầu tiên; giữ nguyên khi sửa.
+  inspectionId         String                                  @map("inspection_id") @db.Uuid
+  revision             Int
+  assessedByUserId     String                                  @map("assessed_by_user_id") @db.Uuid
+  assessedAt           DateTime                                @map("assessed_at") @db.Timestamptz(6)
+  Incident             FoodSafetyIncident                      @relation(fields: [incidentId], references: [id], onDelete: Cascade, onUpdate: NoAction, map: "fk_fs_sample_assessments_incident")
+  Inspection           FoodSafetyInspection                    @relation(fields: [incidentId, inspectionId], references: [incidentId, id], onDelete: Restrict, onUpdate: NoAction, map: "fk_fs_sample_assessments_inspection")
+  CookingBatchDish     CookingBatchDish                        @relation(fields: [cookingBatchId, dishId], references: [cookingBatchId, dishId], onDelete: Restrict, onUpdate: NoAction, map: "fk_fs_sample_assessments_batch_dish")
+  RetainedFoodSample   RetainedFoodSample?                     @relation(fields: [retainedFoodSampleId], references: [id], onDelete: SetNull, onUpdate: NoAction, map: "fk_fs_sample_assessments_sample")
+  assessedByUser       User                                    @relation("fs_sample_assessments_assessed_by", fields: [assessedByUserId], references: [id], onDelete: Restrict, onUpdate: NoAction, map: "fk_fs_sample_assessments_assessed_by")
+  lots                 FoodSafetyIncidentSampleAssessmentLot[]
+
+  @@unique([incidentId, cookingBatchId, dishId], map: "uq_fs_sample_assessments_item")
+  /// Đích của FK kép từ bảng lô bị chọn: lô phải cùng (mẻ nấu, món) với dòng cha.
+  @@unique([id, cookingBatchId, dishId], map: "uq_fs_sample_assessments_id_item")
+  @@index([cookingBatchId, dishId], map: "idx_fs_sample_assessments_batch_dish")
+  @@map("food_safety_incident_sample_assessments")
+  @@schema("foodprint")
+}
+
+/// specs/incident-sample-assessment (E4): lô nguyên liệu bị chọn của một xác nhận HAS_ISSUE.
+/// FK kép tới cooking_batch_lots bảo đảm lô thuộc đúng món trong mẻ nấu; FK kép tới dòng cha bảo đảm cùng (mẻ nấu, món).
+model FoodSafetyIncidentSampleAssessmentLot {
+  assessmentId    String                             @map("assessment_id") @db.Uuid
+  cookingBatchId  String                             @map("cooking_batch_id") @db.Uuid
+  dishId          String                             @map("dish_id") @db.Uuid
+  ingredientLotId String                             @map("ingredient_lot_id") @db.Uuid
+  Assessment      FoodSafetyIncidentSampleAssessment @relation(fields: [assessmentId, cookingBatchId, dishId], references: [id, cookingBatchId, dishId], onDelete: Cascade, onUpdate: NoAction, map: "fk_fs_sample_assessment_lots_assessment")
+  CookingBatchLot CookingBatchLot                    @relation(fields: [cookingBatchId, dishId, ingredientLotId], references: [cookingBatchId, dishId, ingredientLotId], onDelete: Restrict, onUpdate: NoAction, map: "fk_fs_sample_assessment_lots_batch_lot")
+
+  @@id([assessmentId, ingredientLotId])
+  @@index([cookingBatchId, dishId, ingredientLotId], map: "idx_fs_sample_assessment_lots_batch_lot")
+  @@map("food_safety_incident_sample_assessment_lots")
+  @@schema("foodprint")
+}
+
+/// specs/incident-sample-assessment (E6): lỗi chế biến hoặc bảo quản tại bếp theo bữa (ngày, bữa của trường).
+/// Mỗi lần lưu ghi một dòng cho mọi bữa của phiếu. CHECK: kitchen_fault ⇔ có mô tả.
+model FoodSafetyIncidentMealAssessment {
+  incidentId              String             @map("incident_id") @db.Uuid
+  mealDate                DateTime           @map("meal_date") @db.Date
+  schoolMealId            String             @map("school_meal_id") @db.Uuid
+  kitchenFault            Boolean            @map("kitchen_fault")
+  kitchenFaultDescription String?            @map("kitchen_fault_description") @db.Text
+  revision                Int
+  assessedByUserId        String             @map("assessed_by_user_id") @db.Uuid
+  assessedAt              DateTime           @map("assessed_at") @db.Timestamptz(6)
+  Incident                FoodSafetyIncident @relation(fields: [incidentId], references: [id], onDelete: Cascade, onUpdate: NoAction, map: "fk_fs_meal_assessments_incident")
+  schoolMeal              SchoolMeal         @relation(fields: [schoolMealId], references: [id], onDelete: Restrict, onUpdate: NoAction, map: "fk_fs_meal_assessments_school_meal")
+  assessedByUser          User               @relation("fs_meal_assessments_assessed_by", fields: [assessedByUserId], references: [id], onDelete: Restrict, onUpdate: NoAction, map: "fk_fs_meal_assessments_assessed_by")
+
+  @@id([incidentId, mealDate, schoolMealId])
+  @@index([schoolMealId], map: "idx_fs_meal_assessments_school_meal")
+  @@map("food_safety_incident_meal_assessments")
+  @@schema("foodprint")
+}
+
 /// Food-safety incident header at School level. Affected class meals are linked through food_safety_incident_allocations for traceability to Class, CookingBatch and IngredientLot.
 /// Luồng B (specs/food-safety-incident-workflow): PH/GVCN báo cáo → BGH xác minh sơ bộ → chuyển ATTP; BGH tự lập hồ sơ (SCHOOL_DIRECT).
 /// CHECK constraints are defined in the source SQL and are not represented in Prisma.
@@ -773,6 +844,8 @@ model FoodSafetyIncident {
   enforcementActions               SupplierEnforcementAction[]
   supplierRestrictions             SupplierRestriction[]
   attachments                      FoodSafetyIncidentAttachment[]
+  sampleAssessments                FoodSafetyIncidentSampleAssessment[]
+  mealAssessments                  FoodSafetyIncidentMealAssessment[]
 
   @@index([schoolId, status], map: "idx_food_safety_incidents_school_status")
   @@index([reportedByUserId, createdAt], map: "idx_food_safety_incidents_reporter", where: raw("(reported_by_user_id IS NOT NULL)"))
@@ -821,6 +894,7 @@ model FoodSafetyInspection {
   findings           FoodSafetyInspectionSupplierFinding[]
   enforcementActions SupplierEnforcementAction[]
   attachments        FoodSafetyIncidentAttachment[]
+  sampleAssessments  FoodSafetyIncidentSampleAssessment[]
 
   @@unique([incidentId, id])
   @@index([incidentId, status], map: "idx_food_safety_inspections_incident")
@@ -1600,6 +1674,7 @@ model RetainedFoodSample {
   foodAnalysisResults FoodAnalysisResult[] @relation("food_analysis_results_retained_food_sample_id__retained_food_samples")
   blockchainProofs    BlockchainProof[]    @relation("blockchain_proofs_retained_food_sample_id__retained_food_samples")
   recordCorrections   RecordCorrection[]   @relation("record_corrections_retained_food_sample")
+  incidentSampleAssessments FoodSafetyIncidentSampleAssessment[]
 
   CookingBatchDish CookingBatchDish @relation(fields: [cookingBatchId, dishId], references: [cookingBatchId, dishId], onDelete: Restrict, onUpdate: NoAction)
 
@@ -2084,6 +2159,8 @@ model User {
   requestedBlockchainPolicies          SchoolBlockchainPolicy[]       @relation("school_blockchain_policies_requested_by")
   cancelledBlockchainPolicies          SchoolBlockchainPolicy[]       @relation("school_blockchain_policies_cancelled_by")
   incidentCulpritsMarked               FoodSafetyIncidentCulprit[]    @relation("food_safety_incident_culprits_marked_by")
+  incidentSampleAssessments            FoodSafetyIncidentSampleAssessment[] @relation("fs_sample_assessments_assessed_by")
+  incidentMealAssessments              FoodSafetyIncidentMealAssessment[] @relation("fs_meal_assessments_assessed_by")
   contractItemSourcesApproved          SupplierContractItemSource[]   @relation("contract_item_sources_approved_by")
   contractSourceRequestsRequested      ContractSourceRequest[]        @relation("contract_source_requests_requested_by")
   contractSourceRequestsDecided        ContractSourceRequest[]        @relation("contract_source_requests_decided_by")
@@ -2863,6 +2940,15 @@ enum FoodSafetyIncidentCulpritType {
   SOURCE_FACILITY
 
   @@map("food_safety_incident_culprit_type")
+  @@schema("foodprint")
+}
+
+/// specs/incident-sample-assessment (E2): hai trạng thái xác nhận mẫu lưu.
+enum FoodSafetySampleAssessmentStatus {
+  NO_ISSUE
+  HAS_ISSUE
+
+  @@map("food_safety_sample_assessment_status")
   @@schema("foodprint")
 }
 
@@ -3661,6 +3747,7 @@ model SchoolMeal {
   supplyRoundLeftovers      SupplyRoundLeftover[]
   dishSchoolMeals           DishSchoolMeal[]
   processReminderDispatches ProcessReminderDispatch[]
+  incidentMealAssessments   FoodSafetyIncidentMealAssessment[]
 
   @@unique([schoolId, code], map: "uq_school_meals_school_code")
   @@unique([id, schoolId], map: "uq_school_meals_id_school")

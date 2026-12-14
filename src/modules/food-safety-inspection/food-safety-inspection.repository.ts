@@ -11,8 +11,6 @@ type Db = Pick<
   | "schoolSupplierRelationship"
 >;
 export type IncidentStatus = Prisma.FoodSafetyIncidentCreateInput["status"];
-export type SupplierFindingValue =
-  Prisma.FoodSafetyInspectionSupplierFindingCreateManyInput["finding"];
 
 const inspectionSelect = {
   id: true,
@@ -57,18 +55,6 @@ export type InspectionIncidentTarget = {
   source: Prisma.FoodSafetyIncidentCreateInput["source"];
 };
 export type InspectionActor = { id: string; roleCode: string };
-export type InspectionCulpritWriteInput = {
-  nodeType: "INGREDIENT_LOT" | "SUPPLIER" | "SOURCE_FACILITY";
-  targetId: string;
-  note?: string;
-};
-export type InspectionResultEmailContext = {
-  code: string | null;
-  title: string;
-  schoolName: string;
-  recipients: { fullName: string; email: string }[];
-};
-
 export function createFoodSafetyInspectionRepository(connect = getPrisma) {
   return {
     connect,
@@ -171,20 +157,6 @@ export function createFoodSafetyInspectionRepository(connect = getPrisma) {
       });
       return result.count;
     },
-    async createFindings(
-      tx: Tx,
-      inspectionId: string,
-      findings: readonly {
-        supplierId: string;
-        finding: SupplierFindingValue;
-        evidenceNote: string | null;
-      }[],
-    ): Promise<void> {
-      if (!findings.length) return;
-      await tx.foodSafetyInspectionSupplierFinding.createMany({
-        data: findings.map((item) => ({ inspectionId, ...item })),
-      });
-    },
     /** File INSPECTION_RESULT ghi cùng transaction với kết quả (bất biến, Q26/Q31). */
     async addResultAttachments(
       tx: Tx,
@@ -263,113 +235,6 @@ export function createFoodSafetyInspectionRepository(connect = getPrisma) {
         select: { payload: true },
       });
       return rows.map((row) => row.payload);
-    },
-    async findLatestSnapshotPayload(
-      db: Pick<Tx, "foodSafetyIncidentTraceSnapshot">,
-      incidentId: string,
-    ): Promise<unknown> {
-      const row = await db.foodSafetyIncidentTraceSnapshot.findFirst({
-        where: { incidentId },
-        select: { payload: true },
-        orderBy: { version: "desc" },
-      });
-      return row?.payload ?? null;
-    },
-    async replaceCulprits(
-      tx: Tx,
-      incidentId: string,
-      culprits: readonly InspectionCulpritWriteInput[],
-      markedByUserId: string,
-      at: Date,
-    ): Promise<void> {
-      await tx.foodSafetyIncidentCulprit.deleteMany({
-        where: { incidentId },
-      });
-      if (!culprits.length) return;
-      await tx.foodSafetyIncidentCulprit.createMany({
-        data: culprits.map((item) => ({
-          incidentId,
-          nodeType: item.nodeType,
-          ingredientLotId:
-            item.nodeType === "INGREDIENT_LOT" ? item.targetId : null,
-          supplierId: item.nodeType === "SUPPLIER" ? item.targetId : null,
-          sourceFacilityId:
-            item.nodeType === "SOURCE_FACILITY" ? item.targetId : null,
-          note: item.note ?? null,
-          markedByUserId,
-          markedAt: at,
-        })),
-      });
-    },
-    async findResultEmailContext(
-      tx: Tx,
-      incidentId: string,
-    ): Promise<InspectionResultEmailContext | null> {
-      const incident = await tx.foodSafetyIncident.findUnique({
-        where: { id: incidentId },
-        select: {
-          code: true,
-          title: true,
-          schoolId: true,
-          School: { select: { name: true } },
-          User: {
-            select: {
-              fullName: true,
-              email: true,
-              status: true,
-            },
-          },
-        },
-      });
-      if (!incident) return null;
-      const boardUsers = await tx.user.findMany({
-        where: {
-          schoolId: incident.schoolId,
-          roleCode: "SCHOOL_MANAGEMENT_BOARD",
-          status: "ACTIVE",
-          email: { not: null },
-        },
-        select: { fullName: true, email: true },
-        orderBy: { id: "asc" },
-      });
-      const seen = new Set<string>();
-      const recipients: { fullName: string; email: string }[] = [];
-      const addRecipient = (fullName: string, email: string | null) => {
-        const trimmed = email?.trim();
-        if (!trimmed) return;
-        const key = trimmed.toLowerCase();
-        if (seen.has(key)) return;
-        seen.add(key);
-        recipients.push({ fullName, email: trimmed });
-      };
-      for (const user of boardUsers) {
-        addRecipient(user.fullName, user.email);
-      }
-      if (incident.User && incident.User.status === "ACTIVE") {
-        addRecipient(incident.User.fullName, incident.User.email);
-      }
-      return {
-        code: incident.code,
-        title: incident.title,
-        schoolName: incident.School.name,
-        recipients,
-      };
-    },
-    async enqueueEmails(
-      tx: Tx,
-      rows: readonly {
-        menuEventKey: string;
-        recipientEmail: string;
-        subject: string;
-        text: string;
-        html: string;
-      }[],
-    ): Promise<void> {
-      if (!rows.length) return;
-      await tx.emailOutbox.createMany({
-        data: [...rows],
-        skipDuplicates: true,
-      });
     },
     suppliersByIds(
       db: Db,

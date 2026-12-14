@@ -30,6 +30,7 @@ import { createAuthorityComplaintRouter } from "../modules/authority-complaint/a
 import { createAuthorityOfficerRouter } from "../modules/authority-officer/authority-officer.routes";
 import { createFoodSafetyIncidentRouter } from "../modules/food-safety-incident/food-safety-incident.routes";
 import { createFoodSafetyInspectionRouter } from "../modules/food-safety-inspection/food-safety-inspection.routes";
+import { createIncidentSampleAssessmentRouter } from "../modules/incident-sample-assessment/incident-sample-assessment.routes";
 import {
   createIncidentEnforcementRouter,
   createSupplierEnforcementRouter,
@@ -193,6 +194,10 @@ export function createApiRouter(
   router.use(
     "/food-safety-incidents",
     createFoodSafetyInspectionRouter(undefined, authHandler),
+  );
+  router.use(
+    "/food-safety-incidents",
+    createIncidentSampleAssessmentRouter(undefined, authHandler),
   );
   router.use(
     "/food-safety-incidents",

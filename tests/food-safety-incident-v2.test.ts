@@ -19,7 +19,6 @@ import {
   PORTION_COUNT_NOTE,
   renderSchoolAlertEmail,
   resolveMealEventTime,
-  validateCulpritsAgainstSnapshot,
   vietnamDateKey,
   type FoodSafetyIncidentService,
 } from "../src/modules/food-safety-incident/food-safety-incident.service";
@@ -27,11 +26,7 @@ import type { TracePayloadV2DTO } from "../src/modules/food-safety-incident/food
 import {
   validateFoodSafetyIncidentMealOptionsQuery,
   validateSendFoodSafetyIncidentSchoolAlerts,
-  validateUpdateFoodSafetyIncidentCulprits,
 } from "../src/modules/food-safety-incident/food-safety-incident.validation";
-import type { FoodSafetyInspectionRepository } from "../src/modules/food-safety-inspection/food-safety-inspection.repository";
-import { createFoodSafetyInspectionService } from "../src/modules/food-safety-inspection/food-safety-inspection.service";
-import { validateRecordFoodSafetyInspectionResult } from "../src/modules/food-safety-inspection/food-safety-inspection.validation";
 import { createSchoolAlertService } from "../src/modules/school-alert/school-alert.service";
 import type { AuthPrincipal } from "../src/types/auth";
 import { HttpError } from "../src/utils/http-error";
@@ -44,7 +39,6 @@ const schoolC = "90000000-0000-4000-8000-000000000003";
 const schoolD = "90000000-0000-4000-8000-000000000004";
 const unitId = "90000000-0000-4000-8000-000000000010";
 const incidentId = "90000000-0000-4000-8000-000000000020";
-const inspectionId = "90000000-0000-4000-8000-000000000021";
 const class1A = "90000000-0000-4000-8000-000000000031";
 const class1B = "90000000-0000-4000-8000-000000000032";
 const alloc1 = "90000000-0000-4000-8000-000000000041";
@@ -475,7 +469,7 @@ void test("GĐ1: router exposes GET /meal-options before /:id and removes POST /
   assert.equal(allocRes.status, 404);
 });
 
-void test("GĐ2: buildTraceTreeFromSnapshot builds 7 levels, deduplicates meal portions, propagates flagged, hides when culpritsVisible=false, attaches suspended", () => {
+void test("GĐ2: buildTraceTreeFromSnapshot builds 8 levels (with RETAINED_SAMPLE), deduplicates meal portions, propagates flagged, hides when culpritsVisible=false, attaches suspended", () => {
   const payload = sampleSnapshotPayload();
   const culprits = [
     {
@@ -511,7 +505,16 @@ void test("GĐ2: buildTraceTreeFromSnapshot builds 7 levels, deduplicates meal p
   // Dish 2 ("Canh cải") -> batch2 -> lot2 (no sourceFacility) -> supplier2 (suspended=true, flagged=false)
   const canhNode = mealNode.children.find((d) => d.id === dish2)!;
   assert.equal(canhNode.flagged, false);
-  const lot2Node = canhNode.children[0].children[0];
+  // specs/incident-sample-assessment: COOKING_BATCH → RETAINED_SAMPLE (một nút, kể cả khi không có mẫu) → INGREDIENT_LOT
+  const canhSample = canhNode.children[0].children[0];
+  assert.equal(canhNode.children[0].children.length, 1);
+  assert.equal(canhSample.type, "RETAINED_SAMPLE");
+  assert.equal(canhSample.id, `${batch2}:${dish2}`);
+  assert.equal(canhSample.label, "Không có mẫu lưu");
+  assert.equal(canhSample.hasRetainedSample, false);
+  assert.equal(canhSample.retainedSampleStatus, null);
+  assert.equal(canhSample.assessmentStatus, null);
+  const lot2Node = canhSample.children[0];
   assert.equal(lot2Node.type, "INGREDIENT_LOT");
   const sup2Node = lot2Node.children[0];
   assert.equal(sup2Node.type, "SUPPLIER");
@@ -524,7 +527,13 @@ void test("GĐ2: buildTraceTreeFromSnapshot builds 7 levels, deduplicates meal p
   const batch1Node = thitNode.children.find((b) => b.id === batch1)!;
   assert.equal(batch1Node.portionCount, 18);
   assert.equal(batch1Node.flagged, true);
-  const lot1Node = batch1Node.children[0];
+  const sample1Node = batch1Node.children[0];
+  assert.equal(sample1Node.type, "RETAINED_SAMPLE");
+  // Phiếu chưa có dòng xác nhận: nút mẫu đỏ theo lô con (cách tô theo đối tượng cũ).
+  assert.equal(sample1Node.flagged, true);
+  assert.equal(sample1Node.directCulprit, false);
+  assert.equal(mealNode.kitchenFault, null);
+  const lot1Node = sample1Node.children[0];
   const sup1Node = lot1Node.children[0];
   const src1Node = sup1Node.children[0];
   assert.equal(src1Node.type, "SOURCE_FACILITY");
@@ -582,6 +591,8 @@ void test("GĐ2: getTraceTree allows GVCN/BGH/ATTP, hides culprits before comple
         createdByUser: { id: board.id, fullName: board.fullName },
       },
     ],
+    sampleAssessments: [],
+    mealAssessments: [],
   } as unknown as TraceTreeIncidentRow;
 
   const repo = {
@@ -617,186 +628,43 @@ void test("GĐ2: getTraceTree allows GVCN/BGH/ATTP, hides culprits before comple
   assert.equal(officerTree.nodes[0].flagged, true);
 });
 
-void test("GĐ2: PUT /:id/culprits validates targets against snapshot and rejects CLOSED/CANCELLED", async () => {
-  const payload = sampleSnapshotPayload();
-  // Direct pure validator check
-  validateCulpritsAgainstSnapshot(
-    [{ nodeType: "SOURCE_FACILITY", targetId: source1 }],
-    payload,
+void test("specs/incident-sample-assessment: PUT /:id/culprits is removed (404)", async (context: TestContext) => {
+  const app = express();
+  app.use(express.json());
+  app.use((req, _res, next) => {
+    req.auth = officer;
+    next();
+  });
+  app.use(
+    "/api/food-safety-incidents",
+    createFoodSafetyIncidentRouter(
+      {} as unknown as FoodSafetyIncidentService,
+      (_req, _res, next) => next(),
+    ),
   );
-  assert.throws(
+  app.use(globalErrorHandler);
+  const server = app.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  context.after(
     () =>
-      validateCulpritsAgainstSnapshot(
-        [
-          {
-            nodeType: "SUPPLIER",
-            targetId: "90000000-0000-4000-8000-000000009999",
-          },
-        ],
-        payload,
-      ),
-    RequestValidationError,
+      new Promise<void>((resolve, reject) => {
+        server.close((err) => (err ? reject(err) : resolve()));
+        server.closeAllConnections();
+      }),
   );
-
-  let incidentStatus = "UNDER_INSPECTION";
-  const saved: unknown[] = [];
-  const repo = {
-    lockIncident: () => Promise.resolve(),
-    findOfficerTarget: () =>
-      Promise.resolve({
-        id: incidentId,
-        code: "FP-IC-77777",
-        schoolId: schoolA,
-        status: incidentStatus,
-        recipientCommuneFoodSafetyUnitId: unitId,
-      }),
-    findLatestSnapshot: () => Promise.resolve({ payload }),
-    replaceCulprits: (_tx: unknown, _id: string, items: unknown[]) => {
-      saved.push(...items);
-      return Promise.resolve([
-        {
-          id: "c-new",
-          nodeType: "INGREDIENT_LOT",
-          ingredientLotId: lot1,
-          supplierId: null,
-          sourceFacilityId: null,
-          note: "Lô dương tính",
-          markedAt: NOW,
-        },
-      ]);
-    },
-  } as unknown as FoodSafetyIncidentRepository;
-
-  const service = createFoodSafetyIncidentService(
-    repo,
-    () => Promise.resolve(fakeClient(officer)),
-    () => NOW,
-  );
-
-  const body = validateUpdateFoodSafetyIncidentCulprits({
-    culprits: [
-      { nodeType: "INGREDIENT_LOT", targetId: lot1, note: "Lô dương tính" },
-    ],
-  });
-  const updated = await service.updateCulprits(incidentId, body, officer);
-  assert.equal(updated.culprits.length, 1);
-  assert.equal(saved.length, 1);
-
-  incidentStatus = "CLOSED";
-  await assert.rejects(
-    service.updateCulprits(incidentId, body, officer),
-    status(409),
-  );
-});
-
-void test("GĐ2: inspection recordResult saves culprits and enqueues branded emails to active BGH + reporter", async () => {
-  const payload = sampleSnapshotPayload();
-  const savedCulprits: unknown[] = [];
-  const queuedEmails: {
-    recipientEmail: string;
-    subject: string;
-    text: string;
-  }[] = [];
-
-  const repo = {
-    lockIncident: () => Promise.resolve(),
-    findOfficerTarget: () =>
-      Promise.resolve({
-        id: incidentId,
-        schoolId: schoolA,
-        status: "UNDER_INSPECTION",
-        source: "PARENT_REPORT",
-      }),
-    findInspection: () =>
-      Promise.resolve({ id: inspectionId, status: "PLANNED" }),
-    snapshotPayloads: () => Promise.resolve([payload]),
-    findLatestSnapshotPayload: () => Promise.resolve(payload),
-    suppliersByIds: () =>
-      Promise.resolve([{ id: supplier1, name: "NCC Thịt Sạch" }]),
-    schoolSuppliers: () => Promise.resolve([]),
-    recordResult: () => Promise.resolve(1),
-    createFindings: () => Promise.resolve(),
-    replaceCulprits: (_tx: unknown, _id: string, culprits: unknown[]) => {
-      savedCulprits.push(...culprits);
-      return Promise.resolve();
-    },
-    addResultAttachments: () => Promise.resolve(),
-    countInspections: () => Promise.resolve({ planned: 0, completed: 1 }),
-    moveIncident: () => Promise.resolve(1),
-    recordHistory: () => Promise.resolve(),
-    findResultEmailContext: () =>
-      Promise.resolve({
-        code: "FP-IC-77777",
-        title: "Sự cố bữa trưa",
-        schoolName: "Trường Tiểu học A",
-        recipients: [
-          { fullName: "Hiệu trưởng A", email: "bgh@truonga.edu.vn" },
-          { fullName: "Phụ huynh B", email: "ph@truonga.edu.vn" },
-        ],
-      }),
-    enqueueEmails: (_tx: unknown, rows: typeof queuedEmails) => {
-      queuedEmails.push(...rows);
-      return Promise.resolve();
-    },
-    readInspection: () =>
-      Promise.resolve({
-        id: inspectionId,
-        incidentId,
-        status: "COMPLETED",
-        teamDescription: JSON.stringify([
-          { fullName: "Nguyễn Văn An", jobTitle: "Trưởng đoàn" },
-        ]),
-        scheduledAt: NOW,
-        resultSummary: "Phát hiện lô thịt heo nhiễm khuẩn",
-        overallConclusion: null,
-        completedAt: NOW,
-        createdAt: NOW,
-        findings: [],
-        attachments: [],
-      }),
-  } as unknown as FoodSafetyInspectionRepository;
-
-  const validated = validateRecordFoodSafetyInspectionResult({
-    resultSummary: "Phát hiện lô thịt heo nhiễm khuẩn",
-    atFaultSupplierIds: JSON.stringify([supplier1]),
-    culprits: JSON.stringify([
-      { nodeType: "SOURCE_FACILITY", targetId: source1, note: "Nguồn ô nhiễm" },
-    ]),
-    files: [
-      {
-        buffer: Buffer.from("%PDF-1.4\n"),
-        size: 9,
-        mimeType: "application/pdf",
-        originalName: "ket-qua.pdf",
-      },
-    ],
-  });
-
-  const inspectionService = createFoodSafetyInspectionService(
-    repo,
-    () => Promise.resolve(fakeClient(officer)),
-    () => NOW,
+  const addr = server.address();
+  assert(addr && typeof addr !== "string");
+  const res = await fetch(
+    `http://127.0.0.1:${addr.port}/api/food-safety-incidents/${incidentId}/culprits`,
     {
-      upload: () => Promise.resolve(),
-      remove: () => Promise.resolve(),
-      url: (p) => `signed:${p}`,
+      method: "PUT",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        culprits: [{ nodeType: "INGREDIENT_LOT", targetId: lot1 }],
+      }),
     },
   );
-
-  const res = await inspectionService.recordResult(
-    incidentId,
-    inspectionId,
-    validated,
-    officer,
-  );
-  assert.equal(res.incidentStatus, "INSPECTION_COMPLETED");
-  assert.equal(savedCulprits.length, 1);
-  assert.equal(queuedEmails.length, 2);
-  assert.deepEqual(
-    queuedEmails.map((m) => m.recipientEmail),
-    ["bgh@truonga.edu.vn", "ph@truonga.edu.vn"],
-  );
-  assert.match(queuedEmails[0].subject, /FP-IC-77777/);
+  assert.equal(res.status, 404);
 });
 
 void test("GĐ2: classifyRelatedSchools ranks SAME_LOT > SAME_SOURCE_SAME_DAY > SAME_SUPPLIER_SAME_DAY, deduplicates per school and excludes source school", () => {
