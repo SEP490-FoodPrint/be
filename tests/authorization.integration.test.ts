@@ -12629,16 +12629,34 @@ void test("authorization with real PostgreSQL, scoped HTTP APIs and concurrent a
         "url",
         (publicId: string) => `signed:${publicId}`,
       );
-      const submitResult = (
+      // specs/incident-sample-assessment: kết quả kèm xác nhận mọi mẫu lưu trong phạm vi
+      // (ở đây đều "Không có vấn đề"); NCC vi phạm không còn chọn tay.
+      const submitResult = async (
         incidentId: string,
         inspectionId: string,
-        atFaultSupplierIds: string[],
         resultSummary = "Phát hiện thịt quá hạn sử dụng tại bếp",
         withFile = true,
+        extra: Record<string, string> = {},
       ) => {
+        const scope = data(
+          await request(
+            `${route}/${incidentId}/sample-assessment-options`,
+            receiver,
+          ),
+        );
+        const sampleAssessments = (
+          scope.meals as Record<string, unknown>[]
+        ).flatMap((meal) =>
+          (meal.items as Record<string, unknown>[]).map((item) => ({
+            cookingBatchId: item.cookingBatchId,
+            dishId: item.dishId,
+            status: "NO_ISSUE",
+          })),
+        );
         const form = new FormData();
         form.set("resultSummary", resultSummary);
-        form.set("atFaultSupplierIds", JSON.stringify(atFaultSupplierIds));
+        form.set("sampleAssessments", JSON.stringify(sampleAssessments));
+        for (const [key, value] of Object.entries(extra)) form.set(key, value);
         if (withFile)
           form.append(
             "files",
@@ -12768,41 +12786,35 @@ void test("authorization with real PostgreSQL, scoped HTTP APIs and concurrent a
           note: "Đã hoàn tất xử lý",
         });
       assert.equal((await closeIncident()).status, 409);
-      const recordResult = (supplierId: string) =>
-        submitResult(parentIncident, inspectionId, [supplierId]);
+      const recordResult = () => submitResult(parentIncident, inspectionId);
       assert.equal(
-        (
-          await submitResult(
-            parentIncident,
-            inspectionId,
-            [supplierA.id],
-            undefined,
-            false,
-          )
-        ).status,
+        (await submitResult(parentIncident, inspectionId, undefined, false))
+          .status,
         400,
         "thiếu file kết quả",
       );
       assert.equal(
-        (await recordResult(supplierB.id)).status,
+        (
+          await submitResult(parentIncident, inspectionId, undefined, true, {
+            atFaultSupplierIds: JSON.stringify([supplierA.id]),
+          })
+        ).status,
         400,
-        "NCC đã gỡ liên kết không được kết luận",
+        "NCC vi phạm không còn chọn tay",
       );
-      const raced = await Promise.all([
-        recordResult(supplierA.id),
-        recordResult(supplierA.id),
-      ]);
+      const raced = await Promise.all([recordResult(), recordResult()]);
       assert.deepEqual(raced.map((r) => r.status).sort(), [200, 409]);
       const recorded = raced.find((r) => r.status === 200);
       assert.equal(
         recorded && data(recorded).incidentStatus,
         "INSPECTION_COMPLETED",
       );
+      // Mọi mẫu "Không có vấn đề" → không suy ra NCC vi phạm.
       assert.equal(
         await db.foodSafetyInspectionSupplierFinding.count({
           where: { inspectionId },
         }),
-        1,
+        0,
       );
       assert.equal(
         (await updateTeam()).status,
@@ -12830,13 +12842,7 @@ void test("authorization with real PostgreSQL, scoped HTTP APIs and concurrent a
         (shown[0].attachments as Record<string, unknown>[])[0].fileName,
         "bien-ban.pdf",
       );
-      assert.deepEqual(
-        (shown[0].findings as Record<string, unknown>[]).map((item) => [
-          record(item.supplier).id,
-          item.finding,
-        ]),
-        [[supplierA.id, "AT_FAULT"]],
-      );
+      assert.deepEqual(shown[0].findings, []);
       assert.equal("id" in record(shown[0].recordedBy), false);
       assert.deepEqual(
         data(await request(`${route}/${parentIncident}`, receiver))
@@ -12899,7 +12905,10 @@ void test("authorization with real PostgreSQL, scoped HTTP APIs and concurrent a
       const intakeOfC = async () =>
         (await db.supplier.findUniqueOrThrow({ where: { id: supplierC.id } }))
           .intakeState;
-      /** Hồ sơ gửi thẳng → ATTP tiếp nhận → 1 đợt kết luận NCC C AT_FAULT + đánh dấu culprit NCC C (D15). */
+      /**
+       * Hồ sơ gửi thẳng → ATTP tiếp nhận → 1 đợt có kết quả; finding AT_FAULT + culprit NCC C
+       * ghi trực tiếp (hồ sơ test không có lô của NCC C để suy ra từ xác nhận mẫu lưu) (D15).
+       */
       const completedIncident = async () => {
         const filed = await request(`${route}/direct`, board, "POST", {
           ...teacherBody,
@@ -12928,11 +12937,13 @@ void test("authorization with real PostgreSQL, scoped HTTP APIs and concurrent a
         const result = await submitResult(
           incidentId,
           inspectionId,
-          [supplierC.id],
           "Phát hiện nguyên liệu quá hạn của NCC C",
         );
         assert.equal(result.status, 200);
         assert.equal(data(result).incidentStatus, "INSPECTION_COMPLETED");
+        await db.foodSafetyInspectionSupplierFinding.create({
+          data: { inspectionId, supplierId: supplierC.id, finding: "AT_FAULT" },
+        });
         await db.foodSafetyIncidentCulprit.create({
           data: {
             incidentId,

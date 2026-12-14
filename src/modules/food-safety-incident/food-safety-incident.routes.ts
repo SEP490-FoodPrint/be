@@ -52,12 +52,6 @@ export function createFoodSafetyIncidentRouter(
     resource,
     controller.getTraceSnapshot,
   );
-  router.put(
-    "/:id/culprits",
-    authHandler,
-    requirePermission("food_safety_inspection.manage"),
-    controller.updateCulprits,
-  );
   router.get(
     "/:id/related-schools",
     authHandler,

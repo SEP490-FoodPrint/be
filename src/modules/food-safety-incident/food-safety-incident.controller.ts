@@ -17,7 +17,6 @@ import {
   validateForwardFoodSafetyIncident,
   validateReportFoodSafetyIncident,
   validateSendFoodSafetyIncidentSchoolAlerts,
-  validateUpdateFoodSafetyIncidentCulprits,
 } from "./food-safety-incident.validation";
 
 /** PR-G: thêm file multipart (trường `files`) vào body trước khi validate. */
@@ -84,18 +83,6 @@ export function createFoodSafetyIncidentController(
         res,
         await service.getTraceSnapshot(id, version, requirePrincipal(req)),
         "Lấy snapshot truy xuất thành công",
-      );
-    }),
-    updateCulprits: asyncHandler(async (req, res) => {
-      const { id } = validateFoodSafetyIncidentParams(req.params);
-      privateResult(
-        res,
-        await service.updateCulprits(
-          id,
-          validateUpdateFoodSafetyIncidentCulprits(req.body),
-          requirePrincipal(req),
-        ),
-        "Đã cập nhật danh sách đối tượng nguyên nhân",
       );
     }),
     getRelatedSchools: asyncHandler(async (req, res) => {

@@ -91,6 +91,7 @@ export const CANCELLATION_REASONS = [
   "DATA_ENTRY_ERROR",
 ] as const;
 
+/** Loại culprit (chỉ hệ thống ghi, suy ra từ xác nhận mẫu lưu — specs/incident-sample-assessment). */
 export const CULPRIT_NODE_TYPES = [
   "INGREDIENT_LOT",
   "SUPPLIER",
@@ -201,27 +202,6 @@ export const cancelFoodSafetyIncidentSchema = z.strictObject({
   note: requiredText(2000),
 });
 
-export const culpritInputSchema = z.strictObject({
-  nodeType: z.enum(CULPRIT_NODE_TYPES, {
-    error: "Loại đối tượng nguyên nhân không hợp lệ",
-  }),
-  targetId: requestUuidSchema,
-  note: optionalText(1000),
-});
-
-/** GĐ2: `PUT /:id/culprits`. */
-export const updateFoodSafetyIncidentCulpritsSchema = z.strictObject({
-  culprits: z
-    .array(culpritInputSchema, { error: "Danh sách nguyên nhân không hợp lệ" })
-    .max(100, { error: "Tối đa 100 nguyên nhân mỗi phiếu" })
-    .refine(
-      (items) =>
-        new Set(items.map((item) => `${item.nodeType}:${item.targetId}`))
-          .size === items.length,
-      { error: "Mỗi nguyên nhân chỉ được chọn một lần" },
-    ),
-});
-
 /** GĐ2: `POST /:id/school-alerts`. */
 export const sendFoodSafetyIncidentSchoolAlertsSchema = z.strictObject({
   schoolIds: z
@@ -248,7 +228,5 @@ export const validateForwardFoodSafetyIncident = (value: unknown) =>
   parseRequest(forwardFoodSafetyIncidentSchema, value);
 export const validateCancelFoodSafetyIncident = (value: unknown) =>
   parseRequest(cancelFoodSafetyIncidentSchema, value);
-export const validateUpdateFoodSafetyIncidentCulprits = (value: unknown) =>
-  parseRequest(updateFoodSafetyIncidentCulpritsSchema, value);
 export const validateSendFoodSafetyIncidentSchoolAlerts = (value: unknown) =>
   parseRequest(sendFoodSafetyIncidentSchoolAlertsSchema, value);

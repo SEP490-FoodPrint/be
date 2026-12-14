@@ -383,6 +383,29 @@ const traceTreeIncidentSelect = {
     orderBy: { version: "desc" },
     take: 1,
   },
+  /** specs/incident-sample-assessment: tô đỏ theo đường đi (E11, E12). */
+  sampleAssessments: {
+    select: {
+      cookingBatchId: true,
+      dishId: true,
+      status: true,
+      description: true,
+      lots: {
+        select: { ingredientLotId: true },
+        orderBy: { ingredientLotId: "asc" },
+      },
+    },
+    orderBy: [{ cookingBatchId: "asc" }, { dishId: "asc" }],
+  },
+  mealAssessments: {
+    select: {
+      mealDate: true,
+      kitchenFault: true,
+      kitchenFaultDescription: true,
+      schoolMeal: { select: { code: true } },
+    },
+    orderBy: [{ mealDate: "asc" }, { schoolMealId: "asc" }],
+  },
 } as const satisfies Prisma.FoodSafetyIncidentSelect;
 
 const relatedSchoolDeliveryItemSelect = {
@@ -503,11 +526,6 @@ export type IncidentRecipient = {
   unitId: string;
   unitName: string;
   officerId: string;
-};
-export type CulpritWriteInput = {
-  nodeType: "INGREDIENT_LOT" | "SUPPLIER" | "SOURCE_FACILITY";
-  targetId: string;
-  note?: string;
 };
 export type SchoolAlertStatRow = {
   targetSchoolId: string;
@@ -947,37 +965,16 @@ export function createFoodSafetyIncidentRepository(connect = getPrisma) {
         select: snapshotSelect,
       });
     },
-    async replaceCulprits(
-      tx: Tx,
+    /** E15: lô bị chọn ở xác nhận "Có vấn đề" của hồ sơ. */
+    async findSelectedIssueLotIds(
+      db: Pick<Tx, "foodSafetyIncidentSampleAssessmentLot">,
       incidentId: string,
-      culprits: readonly CulpritWriteInput[],
-      markedByUserId: string,
-      at: Date,
-    ): Promise<IncidentCulpritRow[]> {
-      await tx.foodSafetyIncidentCulprit.deleteMany({
-        where: { incidentId },
+    ): Promise<Set<string>> {
+      const rows = await db.foodSafetyIncidentSampleAssessmentLot.findMany({
+        where: { Assessment: { incidentId, status: "HAS_ISSUE" } },
+        select: { ingredientLotId: true },
       });
-      if (culprits.length > 0) {
-        await tx.foodSafetyIncidentCulprit.createMany({
-          data: culprits.map((item) => ({
-            incidentId,
-            nodeType: item.nodeType,
-            ingredientLotId:
-              item.nodeType === "INGREDIENT_LOT" ? item.targetId : null,
-            supplierId: item.nodeType === "SUPPLIER" ? item.targetId : null,
-            sourceFacilityId:
-              item.nodeType === "SOURCE_FACILITY" ? item.targetId : null,
-            note: item.note ?? null,
-            markedByUserId,
-            markedAt: at,
-          })),
-        });
-      }
-      return tx.foodSafetyIncidentCulprit.findMany({
-        where: { incidentId },
-        select: culpritSelect,
-        orderBy: [{ markedAt: "asc" }, { id: "asc" }],
-      });
+      return new Set(rows.map((row) => row.ingredientLotId));
     },
     findDeliveryDates(
       db: Pick<Tx, "delivery">,

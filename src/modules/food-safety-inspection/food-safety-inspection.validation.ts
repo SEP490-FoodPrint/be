@@ -4,20 +4,10 @@ import {
   requestUuidSchema,
 } from "../../utils/request-validation";
 import { requiredEvidenceFilesSchema } from "../../utils/evidence-files";
-
-/**
- * multipart chỉ gửi chuỗi: `atFaultSupplierIds` là chuỗi JSON mảng; chuỗi rỗng = không có;
- * JSON sai để Zod báo lỗi danh sách.
- */
-const jsonStringAsValue = (value: unknown) => {
-  if (typeof value !== "string") return value;
-  if (!value.trim()) return undefined;
-  try {
-    return JSON.parse(value) as unknown;
-  } catch {
-    return value;
-  }
-};
+import {
+  multipartMealAssessmentsField,
+  multipartSampleAssessmentsField,
+} from "../incident-sample-assessment/incident-sample-assessment.validation";
 
 export const INSPECTION_CONCLUSIONS = [
   "SUPPLIER_AT_FAULT",
@@ -31,12 +21,6 @@ export const SUPPLIER_FINDINGS = [
   "CLEARED",
   "INCONCLUSIVE",
 ] as const;
-export const INSPECTION_CULPRIT_NODE_TYPES = [
-  "INGREDIENT_LOT",
-  "SUPPLIER",
-  "SOURCE_FACILITY",
-] as const;
-
 const optionalText = (maximum: number) =>
   z
     .string({ error: "Trường phải là văn bản" })
@@ -85,8 +69,10 @@ export const planFoodSafetyInspectionSchema = z.strictObject({
 
 /**
  * US2: ATTP ghi kết quả một lần (Q26) — specs/simplified-inspection-result: file kết quả
- * bắt buộc, tóm tắt kết luận và NCC vi phạm (nếu có). `INSPECTION_CONCLUSIONS` /
- * `SUPPLIER_FINDINGS` chỉ còn mô tả dữ liệu kết quả cũ trong response.
+ * bắt buộc và tóm tắt kết luận. specs/incident-sample-assessment: thay `atFaultSupplierIds`/
+ * `culprits` bằng xác nhận mẫu lưu (`sampleAssessments`) và lỗi tại bếp theo bữa
+ * (`mealAssessments`), cả hai là chuỗi JSON mảng (rỗng/không gửi = `[]`); NCC vi phạm được suy ra.
+ * `INSPECTION_CONCLUSIONS` / `SUPPLIER_FINDINGS` chỉ còn mô tả dữ liệu kết quả cũ trong response.
  */
 export const recordFoodSafetyInspectionResultSchema = z.strictObject({
   resultSummary: z
@@ -94,40 +80,8 @@ export const recordFoodSafetyInspectionResultSchema = z.strictObject({
     .trim()
     .min(10, { error: "Tóm tắt kết luận cần ít nhất 10 ký tự" })
     .max(4000, { error: "Tóm tắt kết luận chỉ nhận tối đa 4000 ký tự" }),
-  atFaultSupplierIds: z.preprocess(
-    jsonStringAsValue,
-    z
-      .array(requestUuidSchema, {
-        error: "Danh sách NCC vi phạm không hợp lệ",
-      })
-      .max(50, { error: "Tối đa 50 NCC vi phạm mỗi đợt" })
-      .refine((ids) => new Set(ids).size === ids.length, {
-        error: "Mỗi NCC chỉ được chọn một lần",
-      })
-      .default([]),
-  ),
-  culprits: z.preprocess(
-    jsonStringAsValue,
-    z
-      .array(
-        z.strictObject({
-          nodeType: z.enum(INSPECTION_CULPRIT_NODE_TYPES, {
-            error: "Loại đối tượng nguyên nhân không hợp lệ",
-          }),
-          targetId: requestUuidSchema,
-          note: optionalText(1000),
-        }),
-        { error: "Danh sách nguyên nhân không hợp lệ" },
-      )
-      .max(100, { error: "Tối đa 100 nguyên nhân mỗi lần ghi nhận" })
-      .refine(
-        (items) =>
-          new Set(items.map((item) => `${item.nodeType}:${item.targetId}`))
-            .size === items.length,
-        { error: "Mỗi nguyên nhân chỉ được chọn một lần" },
-      )
-      .optional(),
-  ),
+  sampleAssessments: multipartSampleAssessmentsField,
+  mealAssessments: multipartMealAssessmentsField,
   files: requiredEvidenceFilesSchema(
     "Cần đính kèm ít nhất 1 tệp kết quả kiểm tra",
   ),

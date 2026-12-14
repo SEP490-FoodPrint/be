@@ -37,7 +37,6 @@ import { RequestValidationError } from "../../utils/request-validation";
 import { listScopes } from "../../utils/resource-access";
 import {
   createFoodSafetyIncidentRepository,
-  type CulpritWriteInput,
   type FoodSafetyIncidentDetailRow,
   type FoodSafetyIncidentListRow,
   type FoodSafetyIncidentRepository,
@@ -61,7 +60,6 @@ import type {
   ForwardFoodSafetyIncidentRequestDTO,
   ReportFoodSafetyIncidentRequestDTO,
   SendFoodSafetyIncidentSchoolAlertsRequestDTO,
-  UpdateFoodSafetyIncidentCulpritsRequestDTO,
 } from "./food-safety-incident.request.dto";
 import type {
   CreatedIncidentSchoolAlertDTO,
@@ -69,7 +67,6 @@ import type {
   FoodSafetyIncidentAttachmentDTO,
   FoodSafetyIncidentClassDTO,
   FoodSafetyIncidentCulpritDTO,
-  FoodSafetyIncidentCulpritsResponseDTO,
   FoodSafetyIncidentDetailResponseDTO,
   FoodSafetyIncidentFullDetailDTO,
   FoodSafetyIncidentListItemDTO,
@@ -99,7 +96,6 @@ const ONLY_REPORTER =
   "Chỉ phụ huynh (Ban đại diện) hoặc GVCN được báo cáo sự cố";
 const ONLY_OFFICER = "Chỉ cán bộ ATTP được thực hiện thao tác này";
 const NOT_PENDING = "Hồ sơ không còn ở bước Ban Giám hiệu xác minh";
-const FINISHED_STATUSES = new Set(["CLOSED", "CANCELLED_BY_SCHOOL"]);
 const ALERTABLE_STATUSES = new Set([
   "AUTHORITY_ACKNOWLEDGED",
   "UNDER_INSPECTION",
@@ -537,18 +533,47 @@ export interface TraceTreeCulpritInput {
   sourceFacilityId: string | null;
 }
 
+/** specs/incident-sample-assessment: xác nhận mẫu lưu (theo mẻ nấu, món) và lỗi bếp (theo bữa). */
+export interface TraceTreeAssessmentInput {
+  samples: readonly {
+    cookingBatchId: string;
+    dishId: string;
+    status: "NO_ISSUE" | "HAS_ISSUE";
+    description: string | null;
+    ingredientLotIds: readonly string[];
+  }[];
+  meals: readonly {
+    /** YYYY-MM-DD */
+    mealDate: string;
+    /** Mã bữa của trường (`allocations[].mealType` trong snapshot). */
+    mealCode: string;
+    kitchenFault: boolean;
+    description: string | null;
+  }[];
+}
+
 export interface BuildTraceTreeOptions {
   culprits?: readonly TraceTreeCulpritInput[];
+  /** D10/D11 + E14: người xem được thấy nguyên nhân và trạng thái xác nhận. */
   culpritsVisible?: boolean;
+  assessments?: TraceTreeAssessmentInput;
   suspendedSupplierIds?: ReadonlySet<string>;
   suspendedSourceFacilityIds?: ReadonlySet<string>;
   mealNames?: ReadonlyMap<string, string>;
 }
 
+const RETAINED_SAMPLE_LABELS: Record<"STORED" | "DISPOSED", string> = {
+  STORED: "Mẫu lưu — Đã lưu",
+  DISPOSED: "Mẫu lưu — Đã hủy",
+};
+
 /**
- * GĐ2 (FR-201, FR-202, FR-206, FR-306): Hàm thuần dựng cây truy xuất 7 tầng bất biến
+ * GĐ2 (FR-201, FR-202, FR-206, FR-306): Hàm thuần dựng cây truy xuất bất biến
  * từ payload của `FoodSafetyIncidentTraceSnapshot` mới nhất.
- * Thứ tự tầng: CLASS → MEAL → DISH → COOKING_BATCH → INGREDIENT_LOT → SUPPLIER → SOURCE_FACILITY.
+ * Thứ tự tầng: CLASS → MEAL → DISH → COOKING_BATCH → RETAINED_SAMPLE → INGREDIENT_LOT → SUPPLIER → SOURCE_FACILITY.
+ * specs/incident-sample-assessment (E11, E12): phiếu có dòng xác nhận → tô đỏ theo đường đi
+ * (lô đỏ khi được chọn ở mẫu "Có vấn đề" của chính nhánh đó; bữa đỏ thêm khi có lỗi bếp);
+ * phiếu chưa có dòng xác nhận giữ cách tô theo đối tượng từ `culprits`.
  */
 export function buildTraceTreeFromSnapshot(
   payload: TracePayloadV1DTO | TracePayloadV2DTO | null,
@@ -558,7 +583,29 @@ export function buildTraceTreeFromSnapshot(
     return { nodes: [], exposedPortionCount: 0 };
   }
   const culpritsVisible = options.culpritsVisible ?? false;
-  const culprits = culpritsVisible ? (options.culprits ?? []) : [];
+  const assessments = options.assessments;
+  const pathMode = Boolean(
+    assessments && (assessments.samples.length || assessments.meals.length),
+  );
+  const sampleAssessments = new Map(
+    (assessments?.samples ?? []).map((item) => [
+      `${item.cookingBatchId}:${item.dishId}`,
+      item,
+    ]),
+  );
+  const mealAssessments = new Map(
+    (assessments?.meals ?? []).map((item) => [
+      `${item.mealDate}:${item.mealCode}`,
+      item,
+    ]),
+  );
+  const retainedSamples = new Map(
+    payload.retainedSamples.map((sample) => [
+      `${sample.cookingBatchId}:${sample.dishId}`,
+      sample,
+    ]),
+  );
+  const culprits = culpritsVisible && !pathMode ? (options.culprits ?? []) : [];
   const flaggedLots = new Set<string>();
   const flaggedSuppliers = new Set<string>();
   const flaggedSources = new Set<string>();
@@ -696,9 +743,15 @@ export function buildTraceTreeFromSnapshot(
           ...batchPortions.entries(),
         ].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))) {
           const batchInfo = batchesById.get(cookingBatchId);
-          const usages =
-            usagesByBatchDish.get(`${cookingBatchId}:${dishGroup.dishId}`) ??
-            [];
+          const batchDishKey = `${cookingBatchId}:${dishGroup.dishId}`;
+          const usages = usagesByBatchDish.get(batchDishKey) ?? [];
+          const sampleAssessment = culpritsVisible
+            ? (sampleAssessments.get(batchDishKey) ?? null)
+            : null;
+          const sampleHasIssue = sampleAssessment?.status === "HAS_ISSUE";
+          const selectedLots = new Set(
+            sampleHasIssue ? sampleAssessment.ingredientLotIds : [],
+          );
 
           const lotNodes: TraceTreeNodeDTO[] = [];
           for (const usage of usages) {
@@ -709,6 +762,8 @@ export function buildTraceTreeFromSnapshot(
             const sourceFacility = lot.sourceFacilityId
               ? (sourcesById.get(lot.sourceFacilityId) ?? null)
               : null;
+            // E11: chỉ nhánh lô được chọn ở mẫu "Có vấn đề" này (và NCC, nguồn cung dưới nó) đỏ.
+            const pathFlagged = pathMode && selectedLots.has(lot.id);
 
             const sourceNodes: TraceTreeNodeDTO[] = [];
             if (sourceFacility) {
@@ -724,7 +779,7 @@ export function buildTraceTreeFromSnapshot(
                   facilityCode: sourceFacility.facilityCode,
                   supplierId: sourceFacility.supplierId,
                 },
-                flagged: directCulprit,
+                flagged: directCulprit || pathFlagged,
                 directCulprit,
                 suspended: suspendedSources.has(sourceFacility.id),
                 children: [],
@@ -736,7 +791,9 @@ export function buildTraceTreeFromSnapshot(
               const directCulprit =
                 culpritsVisible && flaggedSuppliers.has(supplier.id);
               const flagged =
-                directCulprit || sourceNodes.some((child) => child.flagged);
+                directCulprit ||
+                pathFlagged ||
+                sourceNodes.some((child) => child.flagged);
               supplierNodes.push({
                 type: "SUPPLIER",
                 id: supplier.id,
@@ -748,7 +805,8 @@ export function buildTraceTreeFromSnapshot(
               });
             }
 
-            const lotDirectCulprit = culpritsVisible && flaggedLots.has(lot.id);
+            const lotDirectCulprit =
+              pathFlagged || (culpritsVisible && flaggedLots.has(lot.id));
             const lotFlagged =
               lotDirectCulprit || supplierNodes.some((child) => child.flagged);
             lotNodes.push({
@@ -772,6 +830,38 @@ export function buildTraceTreeFromSnapshot(
             });
           }
 
+          // FR-009: đúng một nút mẫu lưu cho mỗi (mẻ nấu, món), kể cả khi không có mẫu.
+          const sample = retainedSamples.get(batchDishKey) ?? null;
+          const sampleStatus =
+            sample?.status === "DISPOSED"
+              ? "DISPOSED"
+              : sample
+                ? "STORED"
+                : null;
+          const sampleFlagged = pathMode
+            ? sampleHasIssue
+            : lotNodes.some((child) => child.flagged);
+          const sampleNode: TraceTreeNodeDTO = {
+            type: "RETAINED_SAMPLE",
+            id: sample?.id ?? batchDishKey,
+            label: sampleStatus
+              ? RETAINED_SAMPLE_LABELS[sampleStatus]
+              : "Không có mẫu lưu",
+            meta: {
+              cookingBatchId,
+              dishId: dishGroup.dishId,
+              retainedFoodSampleId: sample?.id ?? null,
+              sampledAt: sample?.sampledAt ?? null,
+            },
+            flagged: sampleFlagged,
+            directCulprit: pathMode && sampleHasIssue,
+            hasRetainedSample: sample !== null,
+            retainedSampleStatus: sampleStatus,
+            assessmentStatus: sampleAssessment?.status ?? null,
+            assessmentDescription: sampleAssessment?.description ?? null,
+            children: lotNodes,
+          };
+
           batchNodes.push({
             type: "COOKING_BATCH",
             id: cookingBatchId,
@@ -782,9 +872,9 @@ export function buildTraceTreeFromSnapshot(
               completedAt: batchInfo?.completedAt ?? null,
             },
             portionCount,
-            flagged: lotNodes.some((child) => child.flagged),
+            flagged: sampleNode.flagged,
             directCulprit: false,
-            children: lotNodes,
+            children: [sampleNode],
           });
         }
 
@@ -802,6 +892,13 @@ export function buildTraceTreeFromSnapshot(
         mealNames.get(
           mealNameKey(payload.incident.schoolId, allocation.mealType),
         ) ?? null;
+      // E12: lỗi bếp chỉ tô bữa (và lớp), không tô món/mẻ nấu/lô.
+      const mealAssessment = culpritsVisible
+        ? (mealAssessments.get(
+            `${allocation.mealDate}:${allocation.mealType}`,
+          ) ?? null)
+        : null;
+      const kitchenFault = mealAssessment?.kitchenFault ?? null;
       mealNodes.push({
         type: "MEAL",
         id: allocation.id,
@@ -815,8 +912,13 @@ export function buildTraceTreeFromSnapshot(
           distributedAt: allocation.distributedAt,
           totalPortions: allocation.totalPortions,
         },
-        flagged: dishNodes.some((child) => child.flagged),
-        directCulprit: false,
+        flagged:
+          kitchenFault === true || dishNodes.some((child) => child.flagged),
+        directCulprit: kitchenFault === true,
+        kitchenFault,
+        kitchenFaultDescription: kitchenFault
+          ? (mealAssessment?.description ?? null)
+          : null,
         children: dishNodes,
       });
     }
@@ -837,77 +939,14 @@ export function buildTraceTreeFromSnapshot(
   return { nodes: classNodes, exposedPortionCount: totalExposedPortions };
 }
 
-/**
- * Xác thực mọi đối tượng thủ phạm `(nodeType, targetId)` đều tồn tại trong payload snapshot mới nhất.
- */
-export function validateCulpritsAgainstSnapshot(
-  culprits: readonly CulpritWriteInput[],
-  snapshotPayload: unknown,
-): void {
-  if (!culprits.length) return;
-  const payload =
-    snapshotPayload && typeof snapshotPayload === "object"
-      ? (snapshotPayload as Partial<TracePayloadV1DTO>)
-      : null;
-  const lotIds = new Set(
-    Array.isArray(payload?.ingredientLots)
-      ? payload.ingredientLots
-          .map((item) => item?.id)
-          .filter((id): id is string => typeof id === "string")
-      : [],
-  );
-  const supplierIds = new Set(
-    Array.isArray(payload?.suppliers)
-      ? payload.suppliers
-          .map((item) => item?.id)
-          .filter((id): id is string => typeof id === "string")
-      : [],
-  );
-  const sourceFacilityIds = new Set(
-    Array.isArray(payload?.sourceFacilities)
-      ? payload.sourceFacilities
-          .map((item) => item?.id)
-          .filter((id): id is string => typeof id === "string")
-      : [],
-  );
-
-  const issues: { field: string; message: string }[] = [];
-  for (const [index, culprit] of culprits.entries()) {
-    if (
-      culprit.nodeType === "INGREDIENT_LOT" &&
-      !lotIds.has(culprit.targetId)
-    ) {
-      issues.push({
-        field: `culprits.${index}.targetId`,
-        message: "Lô nguyên liệu không thuộc snapshot truy xuất của hồ sơ",
-      });
-    } else if (
-      culprit.nodeType === "SUPPLIER" &&
-      !supplierIds.has(culprit.targetId)
-    ) {
-      issues.push({
-        field: `culprits.${index}.targetId`,
-        message: "Nhà cung cấp không thuộc snapshot truy xuất của hồ sơ",
-      });
-    } else if (
-      culprit.nodeType === "SOURCE_FACILITY" &&
-      !sourceFacilityIds.has(culprit.targetId)
-    ) {
-      issues.push({
-        field: `culprits.${index}.targetId`,
-        message: "Cơ sở nguồn cung không thuộc snapshot truy xuất của hồ sơ",
-      });
-    }
-  }
-  if (issues.length) throw new RequestValidationError(issues);
-}
-
 export interface SnapshotIncidentLotSeed {
   lotCode: string;
   ingredientId: string;
   supplierId: string;
   sourceFacilityId: string | null;
   deliveryDate: string | null;
+  /** E15: lô được chọn ở xác nhận "Có vấn đề". */
+  selected?: boolean;
 }
 
 /**
@@ -916,23 +955,35 @@ export interface SnapshotIncidentLotSeed {
  * 2. `SAME_SOURCE_SAME_DAY`: cùng `sourceFacilityId` trong cùng ngày giao (Asia/Ho_Chi_Minh).
  * 3. `SAME_SUPPLIER_SAME_DAY`: cùng `supplierId` trong cùng ngày giao (Asia/Ho_Chi_Minh).
  * Mỗi trường xuất hiện tối đa 1 lần với mức hẹp nhất (`matchLevel`).
+ * specs/incident-sample-assessment (E15): khi phiếu đã có kết quả, `linkedToIssue` đánh dấu trường
+ * khớp qua lô bị chọn (cùng lô, hoặc cùng nguồn cung/NCC trong ngày giao của lô bị chọn) và xếp lên đầu.
  */
 export function classifyRelatedSchools(
   incidentSchoolId: string,
   incidentLots: readonly SnapshotIncidentLotSeed[],
   candidates: readonly RelatedSchoolDeliveryItemRow[],
   alertStats: readonly SchoolAlertStatRow[] = [],
+  options: { hasResult?: boolean } = {},
 ): RelatedSchoolItemDTO[] {
   if (!incidentLots.length || !candidates.length) return [];
+  const hasResult = options.hasResult ?? false;
 
   const sourceDayKeys = new Set<string>();
   const supplierDayKeys = new Set<string>();
+  const selectedSourceDayKeys = new Set<string>();
+  const selectedSupplierDayKeys = new Set<string>();
   for (const lot of incidentLots) {
     if (lot.deliveryDate) {
       if (lot.sourceFacilityId) {
         sourceDayKeys.add(`${lot.sourceFacilityId}|${lot.deliveryDate}`);
+        if (lot.selected)
+          selectedSourceDayKeys.add(
+            `${lot.sourceFacilityId}|${lot.deliveryDate}`,
+          );
       }
       supplierDayKeys.add(`${lot.supplierId}|${lot.deliveryDate}`);
+      if (lot.selected)
+        selectedSupplierDayKeys.add(`${lot.supplierId}|${lot.deliveryDate}`);
     }
   }
 
@@ -950,6 +1001,7 @@ export function classifyRelatedSchools(
     lots: Set<string>;
     suppliers: Set<string>;
     sourceFacilities: Set<string>;
+    linkedToIssue: boolean;
   };
 
   const buckets = new Map<string, Bucket>();
@@ -983,6 +1035,7 @@ export function classifyRelatedSchools(
       lots: new Set(),
       suppliers: new Set(),
       sourceFacilities: new Set(),
+      linkedToIssue: false,
     };
     buckets.set(school.id, bucket);
     return bucket;
@@ -1001,7 +1054,7 @@ export function classifyRelatedSchools(
     let matchedAnyLot = false;
     for (const lot of item.ingredientLots) {
       const effectiveSourceId = lot.sourceFacilityId ?? item.sourceFacilityId;
-      const isSameLot = incidentLots.some(
+      const matchedSeeds = incidentLots.filter(
         (seed) =>
           seed.supplierId === delivery.supplierId &&
           seed.ingredientId === item.ingredientId &&
@@ -1009,9 +1062,11 @@ export function classifyRelatedSchools(
           (seed.sourceFacilityId === null ||
             seed.sourceFacilityId === effectiveSourceId),
       );
-      if (isSameLot) {
+      if (matchedSeeds.length) {
         matchedAnyLot = true;
         const bucket = ensureBucket(item, "SAME_LOT");
+        if (matchedSeeds.some((seed) => seed.selected))
+          bucket.linkedToIssue = true;
         bucket.ingredients.add(ingredientName);
         bucket.lots.add(lot.lotCode);
         bucket.suppliers.add(supplierName);
@@ -1048,6 +1103,8 @@ export function classifyRelatedSchools(
       if (sourceDayKeys.has(`${sfId}|${deliveryDay}`)) {
         matchedSameSource = true;
         const bucket = ensureBucket(item, "SAME_SOURCE_SAME_DAY");
+        if (selectedSourceDayKeys.has(`${sfId}|${deliveryDay}`))
+          bucket.linkedToIssue = true;
         bucket.ingredients.add(ingredientName);
         bucket.suppliers.add(supplierName);
         if (sfName) bucket.sourceFacilities.add(sfName);
@@ -1066,6 +1123,8 @@ export function classifyRelatedSchools(
       supplierDayKeys.has(`${delivery.supplierId}|${deliveryDay}`)
     ) {
       const bucket = ensureBucket(item, "SAME_SUPPLIER_SAME_DAY");
+      if (selectedSupplierDayKeys.has(`${delivery.supplierId}|${deliveryDay}`))
+        bucket.linkedToIssue = true;
       bucket.ingredients.add(ingredientName);
       bucket.suppliers.add(supplierName);
       const sfName =
@@ -1079,6 +1138,8 @@ export function classifyRelatedSchools(
 
   return [...buckets.values()]
     .sort((left, right) => {
+      if (hasResult && left.linkedToIssue !== right.linkedToIssue)
+        return left.linkedToIssue ? -1 : 1;
       const diff =
         MATCH_LEVEL_PRIORITY[left.matchLevel] -
         MATCH_LEVEL_PRIORITY[right.matchLevel];
@@ -1102,6 +1163,7 @@ export function classifyRelatedSchools(
         matchedSourceFacilities: [...bucket.sourceFacilities].sort(),
         alertCount: stat?.alertCount ?? 0,
         lastAlertedAt: stat?.lastAlertedAt?.toISOString() ?? null,
+        linkedToIssue: hasResult && bucket.linkedToIssue,
       };
     });
 }
@@ -1725,6 +1787,10 @@ export function createFoodSafetyIncidentService(
     db: Tx,
     incidentId: string,
     incidentSchoolId: string,
+    issue: { hasResult: boolean; selectedLotIds: ReadonlySet<string> } = {
+      hasResult: false,
+      selectedLotIds: new Set(),
+    },
   ): Promise<RelatedSchoolItemDTO[]> {
     const snapshot = await repository.findLatestSnapshot(db, incidentId);
     if (!snapshot) return [];
@@ -1755,6 +1821,7 @@ export function createFoodSafetyIncidentService(
         supplierId: lot.supplierId,
         sourceFacilityId: lot.sourceFacilityId,
         deliveryDate: dateByDelivery.get(lot.deliveryId)?.day ?? null,
+        selected: issue.selectedLotIds.has(lot.id),
       }),
     );
 
@@ -1796,6 +1863,7 @@ export function createFoodSafetyIncidentService(
       incidentLots,
       candidates,
       stats,
+      { hasResult: issue.hasResult },
     );
   }
 
@@ -1932,6 +2000,21 @@ export function createFoodSafetyIncidentService(
         {
           culprits: incident.culprits,
           culpritsVisible,
+          assessments: {
+            samples: incident.sampleAssessments.map((row) => ({
+              cookingBatchId: row.cookingBatchId,
+              dishId: row.dishId,
+              status: row.status,
+              description: row.description,
+              ingredientLotIds: row.lots.map((lot) => lot.ingredientLotId),
+            })),
+            meals: incident.mealAssessments.map((row) => ({
+              mealDate: isoDate(row.mealDate),
+              mealCode: row.schoolMeal.code,
+              kitchenFault: row.kitchenFault,
+              description: row.kitchenFaultDescription,
+            })),
+          },
           suspendedSupplierIds,
           suspendedSourceFacilityIds,
           mealNames,
@@ -1953,59 +2036,6 @@ export function createFoodSafetyIncidentService(
       };
     },
 
-    /** GĐ2 (FR-205): Cán bộ ATTP cập nhật danh sách nút thủ phạm khi phiếu chưa CLOSED/CANCELLED. */
-    async updateCulprits(
-      id: string,
-      body: UpdateFoodSafetyIncidentCulpritsRequestDTO,
-      principal: AuthPrincipal,
-    ): Promise<FoodSafetyIncidentCulpritsResponseDTO> {
-      if (!isAuthorityOfficer(principal)) {
-        throw new HttpError(403, ONLY_OFFICER);
-      }
-      assertPermission(principal, "food_safety_inspection.manage");
-      return authorizationTransaction(await database(), async (tx) => {
-        const actor = await loadPrincipal(principal.id, tx);
-        if (!isAuthorityOfficer(actor)) {
-          throw new HttpError(403, ONLY_OFFICER);
-        }
-        assertPermission(actor, "food_safety_inspection.manage");
-        if (
-          actor.communeFoodSafetyUnitId !== principal.communeFoodSafetyUnitId
-        ) {
-          throw new HttpError(403, "Phạm vi tài khoản đã thay đổi");
-        }
-        await repository.lockIncident(tx, id);
-        const target = await repository.findOfficerTarget(
-          tx,
-          id,
-          actor.communeFoodSafetyUnitId,
-        );
-        if (!target) throw new HttpError(404, NOT_FOUND);
-        if (FINISHED_STATUSES.has(target.status)) {
-          throw new HttpError(
-            409,
-            "Hồ sơ đã đóng hoặc đã hủy, không thể cập nhật nguyên nhân",
-          );
-        }
-        const latestSnapshot = await repository.findLatestSnapshot(tx, id);
-        validateCulpritsAgainstSnapshot(
-          body.culprits,
-          latestSnapshot?.payload ?? null,
-        );
-        const saved = await repository.replaceCulprits(
-          tx,
-          id,
-          body.culprits,
-          actor.id,
-          now(),
-        );
-        return {
-          incidentId: id,
-          culprits: saved.map(mapCulprit),
-        };
-      });
-    },
-
     /** GĐ2 (FR-208): Cán bộ ATTP xem danh sách trường liên đới 3 mức trên toàn hệ thống. */
     async getRelatedSchools(
       id: string,
@@ -2022,7 +2052,21 @@ export function createFoodSafetyIncidentService(
         principal.communeFoodSafetyUnitId,
       );
       if (!target) throw new HttpError(404, NOT_FOUND);
-      const items = await computeRelatedSchools(db, target.id, target.schoolId);
+      // E15: sau khi có kết quả, đánh dấu và xếp trước trường liên quan tới lô bị chọn.
+      const hasResult =
+        target.status === "INSPECTION_COMPLETED" || target.status === "CLOSED";
+      const selectedLotIds = hasResult
+        ? await repository.findSelectedIssueLotIds(db, target.id)
+        : new Set<string>();
+      const items = await computeRelatedSchools(
+        db,
+        target.id,
+        target.schoolId,
+        {
+          hasResult,
+          selectedLotIds,
+        },
+      );
       return { incidentId: target.id, items };
     },
 
