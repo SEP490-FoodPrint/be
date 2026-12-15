@@ -14,6 +14,8 @@ export { solveInWorker };
 
 type MealType = "LUNCH" | "AFTERNOON";
 const dateText = (date: Date) => date.toISOString().slice(0, 10);
+// Đọc + ghi phương án nháp thường mất hơn 5s (mặc định của Prisma) trên DB cloud.
+const DRAFT_TX_LIMITS = { maxWait: 10_000, timeout: 60_000 };
 const parameters = (mealType: MealType) => ({ mealType, priorityClassIds: [] });
 const saved = (day: Awaited<ReturnType<typeof readAllocationDay>>) =>
   day.demands.some((demand) => demand.MealAllocation !== null);
@@ -74,7 +76,7 @@ export async function processNextAllocationDraft(
     const date = dateText(mealDate);
     const data = await db.$transaction(
       (tx) => deps.read(tx, schoolId, mealDate, mealType),
-      { isolationLevel: "RepeatableRead" },
+      { isolationLevel: "RepeatableRead", ...DRAFT_TX_LIMITS },
     );
     if (
       saved(data.day) ||
@@ -117,7 +119,7 @@ export async function processNextAllocationDraft(
           error: null,
         },
       });
-    });
+    }, DRAFT_TX_LIMITS);
   } catch (error) {
     if (!(error instanceof HttpError))
       console.error("Allocation draft worker failed", error);
