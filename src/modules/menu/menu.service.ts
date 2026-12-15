@@ -1696,6 +1696,7 @@ function createMenuOperations(
 
       await assertUnused(tx, old.id);
 
+      await repository.deleteDayPortionGroups(tx, old.id);
       await repository.deleteDay(tx, old.id);
     }
 
@@ -2988,6 +2989,7 @@ function createMenuOperations(
 
           for (const day of menu.menuDays) await assertUnused(tx, day.id);
 
+          await repository.deleteMenuPortionGroups(tx, id);
           await repository.deleteWeeklyMenu(tx, id);
 
           return { id, deleted: true };
