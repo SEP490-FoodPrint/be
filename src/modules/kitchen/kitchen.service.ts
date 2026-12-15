@@ -759,11 +759,17 @@ export async function assertMealPortions(
   )
     throw new HttpError(409, "Số suất đã thay đổi. Kiểm tra lại mẻ.");
   for (const dishId of scopeDishIds) {
-    const planned = scoped
-      .filter((batch) => batch.dishId === dishId)
-      .reduce((sum, batch) => addPortion(sum, batch.plannedPortions), 0);
+    const rows = scoped.filter((batch) => batch.dishId === dishId);
+    const planned = rows.reduce(
+      (sum, batch) => addPortion(sum, batch.plannedPortions),
+      0,
+    );
     const finalized = demand.dishPortions.get(dishId) ?? 0;
-    if (allowSurplus ? planned < finalized : planned !== finalized) {
+    // Lô nấu chung chia suất cho các thực đơn (làm tròn 2 chữ số mỗi lô): chấp nhận lệch 0,01/lô.
+    const tolerance = allowSurplus ? 0.01 * rows.length + 1e-9 : 0;
+    if (
+      allowSurplus ? planned + tolerance < finalized : planned !== finalized
+    ) {
       const dish = await tx.dish.findUnique({
         where: { id: dishId },
         select: { name: true },
@@ -1048,13 +1054,15 @@ export async function consumeMealSeasonings(
         0,
       );
       const finalized = demand.dishPortions.get(dish.dishId) ?? 0;
+      // Lô nấu chung chia suất cho các thực đơn (làm tròn 2 chữ số mỗi lô): chấp nhận lệch 0,01/lô.
+      const tolerance = allowSurplus ? 0.01 * rows.length + 1e-9 : 0;
       return (
         ((demand.dishPortions.get(dish.dishId) ?? 0) > 0 && !rows.length) ||
         rows.some(
           (batch) =>
             batch.CookingBatch.status !== "COMPLETED" || !batch.plannedPortions,
         ) ||
-        (allowSurplus ? planned < finalized : planned !== finalized)
+        (allowSurplus ? planned + tolerance < finalized : planned !== finalized)
       );
     })
   )
@@ -1911,7 +1919,7 @@ export function createKitchenLifecycle(
       });
       if (!batch) throw new HttpError(404, "Không tìm thấy mẻ chế biến");
       const shared = await db.menuMealSeasoningLot.findMany({
-        where: { menuDayId: batch.menuDayId, mealType: batch.mealType },
+        where: { OR: await repository.findBatchMeals(db, batch) },
         select: {
           id: true,
           ingredientEntryId: true,
@@ -2016,13 +2024,15 @@ export function createKitchenLifecycle(
               "Mẻ chưa chính thức, chưa thể ghi nhận nấu xong.",
             );
           await checkMealWindow(tx, batch, schoolId);
-          await assertMealPortions(
-            tx,
-            batch,
-            schoolId,
-            batch.id,
-            Boolean(batch.BatchGroup.supplyRoundId),
-          );
+          // Lô nấu chung: kiểm tra suất của mọi thực đơn lô phục vụ.
+          for (const meal of await repository.findBatchMeals(tx, batch))
+            await assertMealPortions(
+              tx,
+              meal,
+              schoolId,
+              batch.id,
+              Boolean(batch.BatchGroup.supplyRoundId),
+            );
           const stock = await checkReservedStock(tx, batch, schoolId);
           if (
             await tx.inventoryTransaction.count({
@@ -2094,13 +2104,15 @@ export function createKitchenLifecycle(
             },
             select: detailSelect,
           });
-          await consumeMealSeasonings(
-            tx,
-            batch,
-            schoolId,
-            actor.id,
-            Boolean(batch.BatchGroup.supplyRoundId),
-          );
+          // Lô nấu chung: xét trừ gia vị dùng chung cho mọi thực đơn lô phục vụ.
+          for (const meal of await repository.findBatchMeals(tx, batch))
+            await consumeMealSeasonings(
+              tx,
+              meal,
+              schoolId,
+              actor.id,
+              Boolean(batch.BatchGroup.supplyRoundId),
+            );
           proof = await proofs.prepareCookingCompleted(tx, id, actor.id);
           return completionResult(tx, completed);
         },
@@ -2285,7 +2297,7 @@ async function completionResult(tx: Tx, batch: Detail) {
     },
   });
   const shared = await tx.menuMealSeasoningLot.findMany({
-    where: { menuDayId: batch.menuDayId, mealType: batch.mealType },
+    where: { OR: await repository.findBatchMeals(tx, batch) },
     select: { usedAt: true },
   });
   return {

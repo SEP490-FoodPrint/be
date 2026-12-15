@@ -268,66 +268,134 @@ export function buildMaterialPlan(
       .filter((a) => a.status !== "ALLOCATED")
       .map((a) => a.dailyMealPortionId),
   );
-  const sources: MaterialSource[] = batches.flatMap((batch) =>
-    batch.cookingBatchLots
-      .filter((lot) => new Prisma.Decimal(lot.quantityUsed).gt(0))
-      .map((lot) => {
-        const ingredientId =
-          lot.IngredientLot.DeliveryItem.IngredientEntry?.ingredientId ??
-          lot.IngredientLot.DeliveryItem.SupplyRequestItem?.IngredientEntry
-            ?.ingredientId;
-        if (!ingredientId)
-          throw new HttpError(
-            409,
-            "Nguồn nguyên liệu chưa xác định được danh mục",
+  // Thực đơn của lớp (đúng một thực đơn theo khối); dùng để giới hạn phần lô nấu chung theo khối.
+  const menuOfDemand = (demand: (typeof day.demands)[number]) =>
+    day.menus.find(
+      (menu) =>
+        menu.menuDayDishes.some((d) => d.mealType === demand.mealType) &&
+        (menu.WeeklyMenu?.isSchoolWide !== false ||
+          menu.WeeklyMenu.grades.some(
+            (g) => g.gradeId === demand.Class.gradeId,
+          )),
+    )?.id ?? null;
+  const lockedMenu = new Map(
+    locked.map((a) => {
+      const demand = day.demands.find((d) => d.id === a.dailyMealPortionId);
+      return [a.id, demand ? menuOfDemand(demand) : null] as const;
+    }),
+  );
+  const sources: (MaterialSource & { menuDayId: string })[] = batches.flatMap(
+    (batch) =>
+      batch.cookingBatchLots
+        .filter((lot) => new Prisma.Decimal(lot.quantityUsed).gt(0))
+        .flatMap((lot) => {
+          const ingredientId =
+            lot.IngredientLot.DeliveryItem.IngredientEntry?.ingredientId ??
+            lot.IngredientLot.DeliveryItem.SupplyRequestItem?.IngredientEntry
+              ?.ingredientId;
+          if (!ingredientId)
+            throw new HttpError(
+              409,
+              "Nguồn nguyên liệu chưa xác định được danh mục",
+            );
+          // Lô trừ kho theo lượng sống; phân bổ cho lớp theo thành phẩm = sống × (1 − tỷ lệ hao hụt hiện tại).
+          const deliveryItem = lot.IngredientLot.DeliveryItem;
+          const wasteRate = directUseWasteRate(
+            deliveryItem.IngredientEntry ??
+              deliveryItem.SupplyRequestItem?.IngredientEntry,
           );
-        // Lô trừ kho theo lượng sống; phân bổ cho lớp theo thành phẩm = sống × (1 − tỷ lệ hao hụt hiện tại).
-        const deliveryItem = lot.IngredientLot.DeliveryItem;
-        const wasteRate = directUseWasteRate(
-          deliveryItem.IngredientEntry ??
-            deliveryItem.SupplyRequestItem?.IngredientEntry,
-        );
-        const normalized = canonicalAmount(
-          netFromGross(lot.quantityUsed, wasteRate).toString(),
-          lot.unit,
-        );
-        const used = locked
-          .flatMap((a) => a.mealAllocationBatches)
-          .flatMap((row) => row.materials)
-          .filter(
-            (m) =>
-              m.cookingBatchId === batch.id &&
-              m.dishId === lot.dishId &&
-              m.ingredientLotId === lot.ingredientLotId,
+          const normalized = canonicalAmount(
+            netFromGross(lot.quantityUsed, wasteRate).toString(),
+            lot.unit,
+          );
+          const used = locked
+            .flatMap((a) => a.mealAllocationBatches)
+            .flatMap((row) => row.materials)
+            .filter(
+              (m) =>
+                m.cookingBatchId === batch.id &&
+                m.dishId === lot.dishId &&
+                m.ingredientLotId === lot.ingredientLotId,
+            )
+            .reduce(
+              (sum, m) =>
+                sum.add(
+                  canonicalAmount(m.quantity.toString(), m.unit).quantity,
+                ),
+              new Prisma.Decimal(0),
+            );
+          // Lượng đã cấp không thể vượt lượng sống của lô. Nếu trường tăng tỷ lệ hao hụt sau khi đã
+          // khóa phân bổ, thành phẩm còn lại chỉ về 0 chứ không coi là lỗi lịch sử.
+          if (
+            canonicalAmount(lot.quantityUsed.toString(), lot.unit).quantity.lt(
+              used,
+            )
           )
-          .reduce(
-            (sum, m) =>
-              sum.add(canonicalAmount(m.quantity.toString(), m.unit).quantity),
+            throw new HttpError(
+              409,
+              "Lượng đã cấp nhiều hơn nguyên liệu. Kiểm tra lại.",
+            );
+          const source = {
+            batchId: batch.id,
+            ingredientName: lot.IngredientLot.DeliveryItem.Ingredient?.name,
+            dishId: lot.dishId,
+            ingredientLotId: lot.ingredientLotId,
+            ingredientId,
+            unit: normalized.unit,
+          };
+          const links =
+            batch.dishes.find((dish) => dish.dishId === lot.dishId)
+              ?.menuDishes ?? [];
+          const linkTotal = links.reduce(
+            (sum, link) => sum.add(link.plannedPortions),
             new Prisma.Decimal(0),
           );
-        // Lượng đã cấp không thể vượt lượng sống của lô. Nếu trường tăng tỷ lệ hao hụt sau khi đã
-        // khóa phân bổ, thành phẩm còn lại chỉ về 0 chứ không coi là lỗi lịch sử.
-        if (
-          canonicalAmount(lot.quantityUsed.toString(), lot.unit).quantity.lt(
-            used,
-          )
-        )
-          throw new HttpError(
-            409,
-            "Lượng đã cấp nhiều hơn nguyên liệu. Kiểm tra lại.",
-          );
-        const remaining = Prisma.Decimal.max(0, normalized.quantity.sub(used));
-        return {
-          batchId: batch.id,
-          ingredientName: lot.IngredientLot.DeliveryItem.Ingredient?.name,
-          dishId: lot.dishId,
-          ingredientLotId: lot.ingredientLotId,
-          ingredientId,
-          quantity: remaining.toString(),
-          unit: normalized.unit,
-        };
-      }),
+          if (links.length <= 1 || !linkTotal.gt(0)) {
+            const remaining = Prisma.Decimal.max(
+              0,
+              normalized.quantity.sub(used),
+            );
+            return [
+              {
+                ...source,
+                menuDayId: links[0]?.menuDayId ?? batch.menuDayId,
+                quantity: remaining.toString(),
+              },
+            ];
+          }
+          // Lô nấu chung nhiều thực đơn: mỗi thực đơn chỉ dùng phần theo suất dòng nối, trừ phần lớp của
+          // thực đơn đó đã khóa (cooking-batch-shared-planning, giới hạn theo khối).
+          return links.map((link) => {
+            const usedByMenu = locked
+              .filter((a) => lockedMenu.get(a.id) === link.menuDayId)
+              .flatMap((a) => a.mealAllocationBatches)
+              .flatMap((row) => row.materials)
+              .filter(
+                (m) =>
+                  m.cookingBatchId === batch.id &&
+                  m.dishId === lot.dishId &&
+                  m.ingredientLotId === lot.ingredientLotId,
+              )
+              .reduce(
+                (sum, m) =>
+                  sum.add(
+                    canonicalAmount(m.quantity.toString(), m.unit).quantity,
+                  ),
+                new Prisma.Decimal(0),
+              );
+            const share = normalized.quantity
+              .mul(link.plannedPortions)
+              .div(linkTotal)
+              .toDecimalPlaces(9, Prisma.Decimal.ROUND_DOWN);
+            return {
+              ...source,
+              menuDayId: link.menuDayId,
+              quantity: Prisma.Decimal.max(0, share.sub(usedByMenu)).toString(),
+            };
+          });
+        }),
   );
+  const demandMenus = new Map<string, string>();
   const demands: MaterialDemand[] = [];
   const ordered = [...day.demands].sort((a, b) => {
     const ai = input.priorityClassIds.indexOf(a.Class.id),
@@ -376,14 +444,20 @@ export function buildMaterialPlan(
           const batchDish = batch.dishes.find((d) => d.dishId === dish.dishId);
           if (!batchDish) return [];
           const parsed = snapshot.safeParse(batchDish.allocationRecipeSnapshot);
+          // Định mức dự phòng lấy theo thực đơn của lớp (lô nấu chung), thiếu thì theo thực đơn chính.
           const fallback =
-            batch.MenuDay?.menuDayDishes
-              .find((menuDish) => menuDish.dishId === dish.dishId)
-              ?.ingredients.map((ingredient) => ({
-                ingredientId: ingredient.ingredientId,
-                quantityPerPortion: ingredient.quantityPerPortion.toString(),
-                unit: ingredient.unit,
-              })) ?? [];
+            (
+              batchDish.menuDishes?.find(
+                (link) => link.menuDayId === menus[0].id,
+              )?.MenuDayDish?.ingredients ??
+              batch.MenuDay?.menuDayDishes.find(
+                (menuDish) => menuDish.dishId === dish.dishId,
+              )?.ingredients
+            )?.map((ingredient) => ({
+              ingredientId: ingredient.ingredientId,
+              quantityPerPortion: ingredient.quantityPerPortion.toString(),
+              unit: ingredient.unit,
+            })) ?? [];
           const gradeLines =
             menus[0].WeeklyMenu?.isSchoolWide !== false &&
             batchDish.Dish &&
@@ -445,6 +519,7 @@ export function buildMaterialPlan(
           409,
           "Định lượng giữa các lô khác nhau. Kiểm tra lại.",
         );
+      demandMenus.set(demand.id, menus[0].id);
       demands.push({
         id: demand.id,
         className: demand.Class.name,
@@ -467,21 +542,37 @@ export function buildMaterialPlan(
   )
     throw new HttpError(409, "Món hoặc lớp không có nhu cầu phân bổ");
   const deadline = Date.now() + 10000;
-  const results = [...new Set(demands.map((d) => d.dishId))].map((dishId) => {
+  // Mỗi món tính riêng theo từng thực đơn: lớp chỉ dùng phần lô của thực đơn mình (giới hạn theo khối).
+  const partitions = [
+    ...new Set(demands.map((d) => d.dishId + "|" + demandMenus.get(d.id))),
+  ].map((key) => {
+    const [dishId, menuDayId] = key.split("|");
+    return {
+      dishId,
+      demands: demands.filter(
+        (d) => d.dishId === dishId && demandMenus.get(d.id) === menuDayId,
+      ),
+      sources: sources
+        .filter((s) => s.dishId === dishId && s.menuDayId === menuDayId)
+        .map(({ menuDayId: _menu, ...source }) => source),
+    };
+  });
+  const results = partitions.map(({ dishId, demands: part, sources: own }) => {
     if (edit)
       return allocateEditedRows(
-        demands.filter((d) => d.dishId === dishId),
-        sources.filter((s) => s.dishId === dishId),
-        edit,
+        part,
+        own,
+        {
+          ...edit,
+          rows: edit.rows.filter((row) =>
+            part.some((d) => d.id === row.demandId),
+          ),
+        },
         dishId,
       );
     if (Date.now() >= deadline)
       throw new HttpError(409, "Tính quá lâu. Vui lòng thử lại.");
-    return planMaterialAllocation(
-      demands.filter((d) => d.dishId === dishId),
-      sources.filter((s) => s.dishId === dishId),
-      deadline,
-    );
+    return planMaterialAllocation(part, own, deadline);
   });
   const entries = results.flatMap((result) => result.entries);
   const rows = entries.map((entry) => {
