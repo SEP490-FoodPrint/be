@@ -114,7 +114,11 @@ void test("supplier list maps safe DTO, retains nulls and derives total without 
       callback: (tx: Prisma.TransactionClient) => Promise<T>,
       options: unknown,
     ) => {
-      assert.deepEqual(options, { isolationLevel: "RepeatableRead" });
+      assert.deepEqual(options, {
+        isolationLevel: "RepeatableRead",
+        maxWait: 10_000,
+        timeout: 30_000,
+      });
       return callback(tx);
     },
   } as unknown as PrismaClient;
