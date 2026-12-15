@@ -970,6 +970,17 @@ export const menuRepository = {
   dayReviewCount(client: Tx, id: string) {
     return client.menuReviewRecord.count({ where: { menuDayId: id } });
   },
+  // Phải xoá nhóm suất trước ngày/thực đơn: fk_portion_group_dish_menu là
+  // ON DELETE RESTRICT nên cascade xoá món bị chặn khi nhóm còn gắn món.
+  // Danh sách món và nguyên liệu tránh của nhóm tự cascade theo nhóm.
+  deleteDayPortionGroups(client: Tx, menuDayId: string) {
+    return client.menuMealPortionGroup.deleteMany({ where: { menuDayId } });
+  },
+  deleteMenuPortionGroups(client: Tx, weeklyMenuId: string) {
+    return client.menuMealPortionGroup.deleteMany({
+      where: { menuDay: { weeklyMenuId } },
+    });
+  },
   deleteDay(client: Tx, id: string) {
     return client.menuDay.delete({ where: { id: id } });
   },

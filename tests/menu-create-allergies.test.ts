@@ -484,6 +484,7 @@ function fixture(
   stub("daySeasoningLotCount", 0);
   stub("menuDayHeaders", []);
   stub("createDay", { id: id(5) });
+  stub("deleteDayPortionGroups", { count: 0 });
   stub("deleteDayIngredients", {});
   stub("deleteDaySeasonings", {});
   stub("activeSchoolDish", { id: id(6), status: "ACTIVE" });
@@ -3203,4 +3204,66 @@ void test("week scope conflicts use exact messages for single and batch writes",
       "Khối 1, 2 đã có thực đơn tuần này, không tạo được thực đơn Toàn trường.",
   };
   await assert.rejects(f.service.create(f.input, f.principal), gradeConflict);
+});
+
+void test("deleting a draft menu removes portion groups before the menu", async (t) => {
+  const f = fixture(t, true);
+  const calls: string[] = [];
+  let batches = 1;
+  f.menu.status = "DRAFT";
+  t.mock.method(repository, "weeklyReviewCount", () => Promise.resolve(0));
+  t.mock.method(repository, "dayBatchCount", () => Promise.resolve(batches));
+  t.mock.method(repository, "deleteMenuPortionGroups", () => {
+    calls.push("groups");
+    return Promise.resolve({ count: 1 });
+  });
+  t.mock.method(repository, "deleteWeeklyMenu", () => {
+    calls.push("menu");
+    return Promise.resolve(f.menu);
+  });
+
+  await assert.rejects(f.service.remove(f.menu.id, f.principal), HttpError);
+  assert.deepEqual(calls, []);
+
+  batches = 0;
+  assert.deepEqual(await f.service.remove(f.menu.id, f.principal), {
+    id: f.menu.id,
+    deleted: true,
+  });
+  assert.deepEqual(calls, ["groups", "menu"]);
+});
+
+void test("removing a draft day deletes its portion groups before the day", async (t) => {
+  const f = fixture(t, true);
+  const monday = f.menu.menuDays[0];
+  const removed = {
+    ...structuredClone(monday),
+    id: id(51),
+    menuDate: new Date("2026-11-12"),
+  };
+  const calls: [string, string][] = [];
+  t.mock.method(repository, "menuDayHeaders", () =>
+    Promise.resolve([monday, removed]),
+  );
+  t.mock.method(repository, "dayReviewCount", () => Promise.resolve(0));
+  t.mock.method(repository, "updateDayNote", () => Promise.resolve(monday));
+  t.mock.method(
+    repository,
+    "deleteDayPortionGroups",
+    (_tx: unknown, dayId: string) => {
+      calls.push(["groups", dayId]);
+      return Promise.resolve({ count: 1 });
+    },
+  );
+  t.mock.method(repository, "deleteDay", (_tx: unknown, dayId: string) => {
+    calls.push(["day", dayId]);
+    return Promise.resolve(removed);
+  });
+
+  await f.service.update(f.menu.id, f.input, f.principal);
+
+  assert.deepEqual(calls, [
+    ["groups", removed.id],
+    ["day", removed.id],
+  ]);
 });
