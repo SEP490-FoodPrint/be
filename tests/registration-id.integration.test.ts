@@ -278,17 +278,23 @@ void test("registration numbers are unique across concurrent real submissions an
           "SELECT last_value FROM foodprint.registration_requests_registration_number_seq",
         )
       ).rows[0].last_value;
-      const edited = await service.submit(
-        applicant,
-        submission(
-          {
-            name: "Edited",
-            expectedUpdatedAt: submitted.updatedAt,
-          },
-          "SUPPLIER",
+      // Hồ sơ đang chờ duyệt không sửa được; chỉ sửa sau khi bị từ chối.
+      await assert.rejects(
+        service.submit(
+          applicant,
+          submission(
+            {
+              name: "Edited",
+              expectedUpdatedAt: submitted.updatedAt,
+            },
+            "SUPPLIER",
+          ),
         ),
+        (error: unknown) =>
+          error instanceof Error &&
+          "statusCode" in error &&
+          error.statusCode === 409,
       );
-      assert.equal(edited.registrationID, submitted.registrationID);
       const rejected = await service.reject(actor, {
         id: submitted.id,
         expectedReviewVersion: (await detail()).reviewVersion,

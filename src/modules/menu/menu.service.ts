@@ -1160,11 +1160,24 @@ function schoolToday() {
 
 export { expandMenuHolidays } from "../../utils/menu-week";
 
+/** Chỉ sửa được thực đơn chưa gửi (DRAFT) hoặc bị BGH trả về (REVISION_REQUIRED); chờ duyệt và đã duyệt chỉ xem. */
+const EDITABLE_MENU_STATUSES = ["DRAFT", "REVISION_REQUIRED"];
+
 export function canEditMenuDay(dayStatus: string, weekStatus: string) {
   return (
-    weekStatus !== "APPROVED" &&
-    ["DRAFT", "PENDING_APPROVAL", "REVISION_REQUIRED"].includes(dayStatus)
+    EDITABLE_MENU_STATUSES.includes(weekStatus) &&
+    EDITABLE_MENU_STATUSES.includes(dayStatus)
   );
+}
+
+export function assertMenuWeekEditable(
+  status: string,
+  approvedMessage: string,
+) {
+  if (status === "PENDING_APPROVAL")
+    throw new HttpError(409, "Thực đơn đang chờ duyệt, không sửa được.");
+  if (!EDITABLE_MENU_STATUSES.includes(status))
+    throw new HttpError(409, approvedMessage);
 }
 
 function menuCategoryDto(menu: MenuDetailRow) {
@@ -1907,13 +1920,10 @@ function createMenuOperations(
         JSON.stringify((menu.grades ?? []).map((row) => row.gradeId).sort())
     )
       throw new HttpError(409, "Không đổi phạm vi khối của thực đơn đã tạo");
-    if (
-      !["DRAFT", "REVISION_REQUIRED", "PENDING_APPROVAL"].includes(menu.status)
-    )
-      throw new HttpError(
-        409,
-        "Thực đơn đã duyệt chỉ được xem, không được chỉnh sửa",
-      );
+    assertMenuWeekEditable(
+      menu.status,
+      "Thực đơn đã duyệt chỉ được xem, không được chỉnh sửa",
+    );
     if (+input.weekStartDate !== +menu.weekStartDate)
       throw new HttpError(409, "Không đổi tuần của thực đơn đã tạo");
     if (input.title !== null && input.title !== menu.title)
@@ -2072,17 +2082,10 @@ function createMenuOperations(
           409,
           "Không đổi tên tuần có ngày thực đơn đã duyệt",
         );
-      if (
-        !["DRAFT", "REVISION_REQUIRED", "PENDING_APPROVAL"].includes(
-          existingWeekly.status,
-        )
-      ) {
-        throw new HttpError(
-          409,
-
-          "Thực đơn tuần này đã duyệt, không thể thêm ngày.",
-        );
-      }
+      assertMenuWeekEditable(
+        existingWeekly.status,
+        "Thực đơn tuần này đã duyệt, không thể thêm ngày.",
+      );
 
       const incomingDates = new Set(input.days.map((d) => +d.menuDate));
 
