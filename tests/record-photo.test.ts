@@ -10,6 +10,7 @@ import { receivePhoto } from "../src/utils/record-photo";
 import { createDeliveryInspectionController } from "../src/modules/delivery/delivery.controller";
 import { createRetainedSampleController } from "../src/modules/retained-sample/retained-sample.controller";
 import { globalErrorHandler } from "../src/middlewares/error.middleware";
+import { HttpError } from "../src/utils/http-error";
 import { testStaff } from "./helpers/authorization";
 import { startHttp } from "./helpers/http";
 
@@ -83,8 +84,11 @@ void test("multipart photos are attached to decisions and samples, and failed wr
       _id: string,
       _input: unknown,
       _actor: unknown,
-      photo: { photoHash: string },
+      photo: { photoHash: string } | null,
     ) => {
+      // Như service: thiếu ảnh ở quyết định bắt buộc ảnh thì 400.
+      if (!photo)
+        throw new HttpError(400, "Người duyệt chính phải kèm ảnh nguyên liệu.");
       attached = photo.photoHash;
       if (fail) throw new Error("database failure");
       return { created: true };

@@ -166,10 +166,12 @@ async function editable(tx: AuthorizationClient, userId: string) {
   const user = await lockApplicant(tx, userId);
   const requestType = applicant(user);
   const current = await onboardingRepository.findOwn(tx, userId);
+  // Chỉ nộp lần đầu hoặc sửa hồ sơ bị từ chối; đang chờ duyệt thì chỉ xem để không tranh với admin.
+  if (current?.status === "PENDING")
+    throw new HttpError(409, "Hồ sơ đang chờ duyệt, không sửa được.");
   if (
     current &&
-    (current.requestType !== requestType ||
-      !["PENDING", "REJECTED"].includes(current.status))
+    (current.requestType !== requestType || current.status !== "REJECTED")
   )
     throw new HttpError(409, "Hồ sơ đã được duyệt và không còn được chỉnh sửa");
   return { requestType, current, user };
@@ -251,10 +253,7 @@ export function createOnboardingService(
       const db = await connect();
       const snapshot = await authorizationTransaction(db, async (tx) => {
         const { current } = await editable(tx, user.id);
-        if (
-          (current?.status === "PENDING" && !expected) ||
-          (expected && current?.updatedAt.getTime() !== expected.getTime())
-        )
+        if (expected && current?.updatedAt.getTime() !== expected.getTime())
           throw new HttpError(
             409,
             "Hồ sơ đã thay đổi; tải lại trước khi chỉnh sửa",
