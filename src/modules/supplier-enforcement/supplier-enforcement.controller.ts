@@ -11,6 +11,7 @@ import {
   validateEnforcementActionParams,
   validateEnforcementIncidentParams,
   validateEnforcementListQuery,
+  validateOwnEnforcementListQuery,
   validateRejectEnforcement,
   validateRequestEnforcement,
 } from "./supplier-enforcement.validation";
@@ -50,6 +51,16 @@ export function createSupplierEnforcementController(
           requirePrincipal(req),
         ),
         "Lấy danh sách yêu cầu chế tài thành công",
+      );
+    }),
+    mine: asyncHandler(async (req, res) => {
+      privateResult(
+        res,
+        await service.listMine(
+          validateOwnEnforcementListQuery(req.query),
+          requirePrincipal(req),
+        ),
+        "Lấy danh sách quyết định chế tài thành công",
       );
     }),
     getOne: asyncHandler(async (req, res) => {

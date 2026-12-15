@@ -865,6 +865,14 @@ export const INITIAL_PERMISSIONS = [
       "Cán bộ ATTP ra quyết định đình chỉ hoặc gỡ đình chỉ cơ sở nguồn cung có hiệu lực ngay toàn hệ thống.",
   },
   {
+    code: "supplier_enforcement.view_own",
+    name: "Xem quyết định chế tài của nhà cung cấp",
+    module: "supplier_enforcement",
+    action: "view_own",
+    description:
+      "Tài khoản nhà cung cấp xem chỉ đọc các quyết định chế tài đã áp dụng và hạn chế đang hoặc đã hiệu lực của chính nhà cung cấp, không kèm thông tin phiếu sự cố.",
+  },
+  {
     code: "contract_source.request",
     name: "Gửi yêu cầu bổ sung nguồn cung hợp đồng",
     module: "contract_source",
@@ -1030,6 +1038,7 @@ export const INITIAL_ROLE_PERMISSIONS = [
   ["INGREDIENT_SUPPLIER_ADMIN", "supplier_delivery_correction.request"],
   ["INGREDIENT_SUPPLIER_ADMIN", "supplier_delivery_correction.approve"],
   ["INGREDIENT_SUPPLIER_ADMIN", "contract_source.request"],
+  ["INGREDIENT_SUPPLIER_ADMIN", "supplier_enforcement.view_own"],
   ["INGREDIENT_SUPPLIER_STAFF", "dashboard.view"],
   ["INGREDIENT_SUPPLIER_STAFF", "delivery.manage"],
   ["INGREDIENT_SUPPLIER_STAFF", "supplier_delivery_correction.request"],
@@ -1038,6 +1047,7 @@ export const INITIAL_ROLE_PERMISSIONS = [
   ["INGREDIENT_SUPPLIER_STAFF", "supply_request.accept"],
   ["INGREDIENT_SUPPLIER_STAFF", "ingredient_quality_feedback.view_details"],
   ["INGREDIENT_SUPPLIER_STAFF", "ingredient_quality_feedback.respond"],
+  ["INGREDIENT_SUPPLIER_STAFF", "supplier_enforcement.view_own"],
   ["COMMUNE_FOOD_SAFETY_OFFICER", "food_safety_report.view"],
   ["COMMUNE_FOOD_SAFETY_OFFICER", "food_safety_report.receive"],
   ["COMMUNE_FOOD_SAFETY_OFFICER", "food_safety_incident.view"],

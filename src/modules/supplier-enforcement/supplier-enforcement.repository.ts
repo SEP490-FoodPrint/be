@@ -52,6 +52,24 @@ const actionSelect = {
 export type SupplierEnforcementActionRow =
   Prisma.SupplierEnforcementActionGetPayload<{ select: typeof actionSelect }>;
 
+/** E23: hạn chế do một quyết định chế tài tạo ra, chỉ các cột NCC được xem. */
+const ownRestrictionSelect = {
+  id: true,
+  restrictionType: true,
+  isActive: true,
+  activatedAt: true,
+  liftedAt: true,
+  Supplier: { select: { id: true, name: true } },
+  SourceFacility: { select: { id: true, name: true, facilityCode: true } },
+  SourceAction: { select: { id: true, requestReason: true } },
+} as const satisfies Prisma.SupplierRestrictionSelect;
+
+export type OwnRestrictionRow = Prisma.SupplierRestrictionGetPayload<{
+  select: typeof ownRestrictionSelect;
+}>;
+
+export type OwnRestrictionStatus = "ACTIVE" | "LIFTED";
+
 export type EnforcementIncidentTarget = {
   id: string;
   schoolId: string;
@@ -262,16 +280,23 @@ export function createSupplierEnforcementRepository(connect = getPrisma) {
         schoolName: row.DeliveryItem.Delivery.School.name,
       }));
     },
+    /**
+     * Quản trị NCC đang `ACTIVE` có email. `alsoUserIds`: thêm các tài khoản này dù không còn `ACTIVE`
+     * (E21: quản trị đã bị khóa bởi chính yêu cầu `LOCK_ACCOUNT` khi chạy lại thu hồi phiên).
+     */
     async findSupplierAdminRecipients(
       db: Db,
       supplierId: string,
+      alsoUserIds: readonly string[] = [],
     ): Promise<{ id: string; fullName: string; email: string }[]> {
       const rows = await db.user.findMany({
         where: {
           supplierId,
           roleCode: "INGREDIENT_SUPPLIER_ADMIN",
-          status: "ACTIVE",
           email: { not: null },
+          ...(alsoUserIds.length
+            ? { OR: [{ status: "ACTIVE" }, { id: { in: [...alsoUserIds] } }] }
+            : { status: "ACTIVE" }),
         },
         select: { id: true, fullName: true, email: true },
         orderBy: { id: "asc" },
@@ -485,6 +510,27 @@ export function createSupplierEnforcementRepository(connect = getPrisma) {
         take: page.take,
       });
     },
+    /** E23: hạn chế (kèm quyết định tạo ra nó) trong phạm vi NCC của phiên; mới nhất trước. */
+    listOwnRestrictions(
+      db: Db,
+      scope: Prisma.SupplierRestrictionWhereInput,
+      status: OwnRestrictionStatus | undefined,
+      page: { skip: number; take: number },
+    ): Promise<OwnRestrictionRow[]> {
+      return db.supplierRestriction.findMany({
+        where: {
+          AND: [
+            scope,
+            { SourceAction: { isNot: null } },
+            ...(status ? [{ isActive: status === "ACTIVE" }] : []),
+          ],
+        },
+        select: ownRestrictionSelect,
+        orderBy: [{ activatedAt: "desc" }, { id: "desc" }],
+        skip: page.skip,
+        take: page.take,
+      });
+    },
     findAction(
       db: Db,
       scope: Prisma.SupplierEnforcementActionWhereInput,
@@ -683,6 +729,18 @@ export function createSupplierEnforcementRepository(connect = getPrisma) {
         where: { restrictionId: { in: [...restrictionIds] }, unlockedAt: null },
         data: { unlockedAt: at },
       });
+    },
+    /** Hạn chế do yêu cầu này tạo còn hiệu lực (E21: chưa bị `RESTORE` gỡ). */
+    async hasActiveRestrictionOfAction(
+      tx: Tx,
+      actionId: string,
+    ): Promise<boolean> {
+      return Boolean(
+        await tx.supplierRestriction.findFirst({
+          where: { sourceActionId: actionId, isActive: true },
+          select: { id: true },
+        }),
+      );
     },
     /** Tài khoản còn LOCKED bởi hạn chế do yêu cầu này tạo (để thu hồi phiên lại). */
     async lockedUserIdsOfAction(tx: Tx, actionId: string): Promise<string[]> {

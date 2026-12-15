@@ -2,6 +2,7 @@ import type {
   ENFORCEMENT_ACTION_TYPES,
   ENFORCEMENT_DECISION_STATUSES,
   ENFORCEMENT_EXECUTION_STATUSES,
+  OWN_ENFORCEMENT_STATUSES,
   RESTRICTION_TYPES,
 } from "./supplier-enforcement.validation";
 
@@ -80,4 +81,30 @@ export interface SupplierEnforcementDecisionResponseDTO {
   lockedAccountCount: number;
   unlockedAccountCount: number;
   supplierIntakeState: string;
+}
+
+/**
+ * E23: một quyết định chế tài đã áp dụng (có tạo hạn chế) trên trang chỉ đọc của NCC.
+ * Allowlist cố định: không có `incidentId`, mã phiếu, `evidenceInspectionId`, người đề nghị hay người duyệt.
+ */
+export interface SupplierOwnEnforcementTargetDTO {
+  type: "SUPPLIER" | "SOURCE_FACILITY";
+  id: string;
+  name: string;
+  facilityCode: string | null;
+}
+
+export interface SupplierOwnEnforcementItemDTO {
+  id: string;
+  actionType: "SUSPEND_SOURCE" | "PAUSE_INTAKE" | "LOCK_ACCOUNT";
+  target: SupplierOwnEnforcementTargetDTO;
+  reason: string;
+  effectiveAt: string;
+  liftedAt: string | null;
+  status: (typeof OWN_ENFORCEMENT_STATUSES)[number];
+}
+
+export interface SupplierOwnEnforcementListResponseDTO {
+  items: SupplierOwnEnforcementItemDTO[];
+  pagination: { page: number; limit: number; hasNext: boolean };
 }

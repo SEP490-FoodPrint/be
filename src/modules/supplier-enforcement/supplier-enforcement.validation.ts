@@ -26,6 +26,8 @@ export const RESTRICTION_TYPES = [
   "PAUSE_INTAKE",
   "ACCOUNT_LOCKED",
 ] as const;
+/** E23: trạng thái quyết định chế tài trên trang của nhà cung cấp. */
+export const OWN_ENFORCEMENT_STATUSES = ["ACTIVE", "LIFTED"] as const;
 
 const text = (minimum: number, maximum: number, label: string) =>
   z
@@ -97,18 +99,22 @@ export const rejectEnforcementSchema = z.strictObject({
   note: text(1, 2000, "Ghi chú từ chối"),
 });
 
+const pageSchema = z.coerce
+  .number({ error: "Trang phải là số" })
+  .int({ error: "Trang phải là số nguyên" })
+  .positive({ error: "Trang phải lớn hơn 0" })
+  .default(1);
+
+const limitSchema = z.coerce
+  .number({ error: "Số dòng phải là số" })
+  .int({ error: "Số dòng phải là số nguyên" })
+  .min(1, { error: "Số dòng tối thiểu 1" })
+  .max(100, { error: "Số dòng tối đa 100" })
+  .default(20);
+
 export const enforcementListQuerySchema = z.strictObject({
-  page: z.coerce
-    .number({ error: "Trang phải là số" })
-    .int({ error: "Trang phải là số nguyên" })
-    .positive({ error: "Trang phải lớn hơn 0" })
-    .default(1),
-  limit: z.coerce
-    .number({ error: "Số dòng phải là số" })
-    .int({ error: "Số dòng phải là số nguyên" })
-    .min(1, { error: "Số dòng tối thiểu 1" })
-    .max(100, { error: "Số dòng tối đa 100" })
-    .default(20),
+  page: pageSchema,
+  limit: limitSchema,
   incidentId: requestUuidSchema.optional(),
   supplierId: requestUuidSchema.optional(),
   actionType: z
@@ -126,6 +132,17 @@ export const enforcementListQuerySchema = z.strictObject({
     .optional(),
 });
 
+/** E23: NCC xem quyết định chế tài của chính mình; không nhận `supplierId` (phạm vi lấy từ phiên). */
+export const ownEnforcementListQuerySchema = z.strictObject({
+  page: pageSchema,
+  limit: limitSchema,
+  status: z
+    .enum(OWN_ENFORCEMENT_STATUSES, {
+      error: "Trạng thái chỉ nhận ACTIVE hoặc LIFTED",
+    })
+    .optional(),
+});
+
 export const validateEnforcementIncidentParams = (value: unknown) =>
   parseRequest(enforcementIncidentParamsSchema, value);
 export const validateEnforcementActionParams = (value: unknown) =>
@@ -138,3 +155,5 @@ export const validateRejectEnforcement = (value: unknown) =>
   parseRequest(rejectEnforcementSchema, value);
 export const validateEnforcementListQuery = (value: unknown) =>
   parseRequest(enforcementListQuerySchema, value ?? {});
+export const validateOwnEnforcementListQuery = (value: unknown) =>
+  parseRequest(ownEnforcementListQuerySchema, value ?? {});
