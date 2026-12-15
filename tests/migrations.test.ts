@@ -6256,6 +6256,10 @@ void test("versioned migrations on a fresh disposable local PostgreSQL database"
       const one = async (sql: string, values: unknown[] = []) =>
         (await client.query<{ id: string }>(sql, values)).rows[0].id;
       try {
+        // Một số migration cũ không ghi schema, cần search_path như các test khác.
+        await client.query(
+          "CREATE SCHEMA IF NOT EXISTS foodprint; SET search_path = foodprint, public;",
+        );
         for (const version of migrationNames.filter(
           (value) => value < migration,
         ))
