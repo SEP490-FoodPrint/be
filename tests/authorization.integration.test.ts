@@ -94,7 +94,12 @@ import {
   validateMenuPortionGroups,
 } from "../src/modules/menu/menu.validation";
 import { createKitchenService } from "../src/modules/kitchen/kitchen.service";
-import { createDeliveryInspectionService } from "../src/modules/delivery/delivery.service";
+import { createDeliveryInspectionService as createInspectionServiceBase } from "../src/modules/delivery/delivery.service";
+import { withInspectionPhoto } from "./helpers/inspection-photo";
+
+const createDeliveryInspectionService = (
+  ...args: Parameters<typeof createInspectionServiceBase>
+) => withInspectionPhoto(createInspectionServiceBase(...args));
 import { validateDeliveryInspectionDecision } from "../src/modules/delivery/delivery.validation";
 import { validateKitchenFilters } from "../src/modules/kitchen/kitchen.validation";
 import { createRetainedSampleService } from "../src/modules/retained-sample/retained-sample.service";
@@ -1084,6 +1089,36 @@ void test("authorization with real PostgreSQL, scoped HTTP APIs and concurrent a
             })),
           })),
         });
+      for (const write of [
+        () => menus.update(menu.id, revisionPayload(), health),
+        () => menus.reviseAndSubmit(menu.id, revisionPayload(), health),
+      ])
+        await assert.rejects(write, {
+          statusCode: 409,
+          message: "Thực đơn đang chờ duyệt, không sửa được.",
+        });
+      await menus.review(
+        menu.id,
+        validateMenuReview({
+          decision: "REVISION_REQUESTED",
+          feedback: "Bổ sung ghi chú",
+        }),
+        reviewer,
+      );
+      const returnedWeek = await menus.getOne(menu.id, health);
+      assert.equal(returnedWeek.status, "REVISION_REQUIRED");
+      const invalidRevision = revisionPayload();
+      invalidRevision.days[0].meals = [];
+      await assert.rejects(
+        () => menus.reviseAndSubmit(menu.id, invalidRevision, health),
+        { statusCode: 422 },
+      );
+      const afterRejectedRevision = await menus.getOne(menu.id, health);
+      assert.equal(afterRejectedRevision.status, "REVISION_REQUIRED");
+      assert.equal(
+        afterRejectedRevision.menuDays[0].menuDayDishes.length,
+        returnedWeek.menuDays[0].menuDayDishes.length,
+      );
       const revisedWeek = await menus.reviseAndSubmit(
         menu.id,
         revisionPayload(),
@@ -1093,26 +1128,6 @@ void test("authorization with real PostgreSQL, scoped HTTP APIs and concurrent a
       assert.equal(revisedWeek.status, "PENDING_APPROVAL");
       assert.ok(revisedWeek.submittedAt! > submittedWeek.submittedAt!);
       assert.equal(revisedWeek.menuDays[0].note, "Updated before approval");
-      const invalidRevision = revisionPayload();
-      invalidRevision.days[0].meals = [];
-      await assert.rejects(
-        () => menus.reviseAndSubmit(menu.id, invalidRevision, health),
-        { statusCode: 422 },
-      );
-      const afterRejectedRevision = await menus.getOne(menu.id, health);
-      assert.equal(afterRejectedRevision.status, "PENDING_APPROVAL");
-      assert.equal(
-        afterRejectedRevision.submittedAt?.toISOString(),
-        revisedWeek.submittedAt?.toISOString(),
-      );
-      assert.equal(
-        afterRejectedRevision.menuDays[0].note,
-        "Updated before approval",
-      );
-      assert.equal(
-        afterRejectedRevision.menuDays[0].menuDayDishes.length,
-        revisedWeek.menuDays[0].menuDayDishes.length,
-      );
       await menus.review(
         menu.id,
         validateMenuReview({ decision: "APPROVED" }),
@@ -7447,8 +7462,7 @@ void test("authorization with real PostgreSQL, scoped HTTP APIs and concurrent a
           headers: { ...ownHeaders, "Content-Type": "application/json" },
           body: JSON.stringify(editBody),
         });
-        assert.equal(pendingEdit.status, 201);
-        assert.equal(record(record(pendingEdit.body).data).id, id);
+        assert.equal(pendingEdit.status, 409);
         const staleEdit = await http.request("/api/auth/onboarding", {
           method: "POST",
           headers: { ...ownHeaders, "Content-Type": "application/json" },

@@ -34,7 +34,10 @@ export function createDeliveryInspectionController(
       const id = validateDeliveryId(req.params).id;
       const input = validateDeliveryInspectionDecision(req.body);
       const principal = requirePrincipal(req);
-      const upload = await uploadRecordPhoto(principal.id, req.file);
+      // Ảnh tùy chọn ở bước này; service bắt buộc ảnh cho người duyệt chính và quyết định Không đạt.
+      const upload = req.file
+        ? await uploadRecordPhoto(principal.id, req.file)
+        : null;
       let result;
       try {
         result = await service.decide(id, input, principal, upload?.photo);

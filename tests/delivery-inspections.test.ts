@@ -1,9 +1,14 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
-  createDeliveryInspectionService,
+  createDeliveryInspectionService as createInspectionServiceBase,
   deliveryInspectionRoles,
 } from "../src/modules/delivery/delivery.service";
+import { withInspectionPhoto } from "./helpers/inspection-photo";
+
+const createDeliveryInspectionService = (
+  ...args: Parameters<typeof createInspectionServiceBase>
+) => withInspectionPhoto(createInspectionServiceBase(...args));
 import {
   validateDeliveryArrivalBody,
   validateDeliveryArrivalQuery,
