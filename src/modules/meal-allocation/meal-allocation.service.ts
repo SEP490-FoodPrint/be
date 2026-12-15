@@ -1,5 +1,6 @@
 import { verifyStoredMaterialAllocations } from "./material-allocation";
 import { allergyDishDemand } from "./allergy-dish-demand";
+import { menuDishPortions, servedMenuDayIds, servesMenu } from "./batch-menus";
 import {
   materialDishDemand,
   projectMaterialHistory,
@@ -74,14 +75,11 @@ function batchAcceptsDemand(
   demandId: string,
 ) {
   const batch = data.batches.find((row) => row.id === batchId);
-  const menu = data.menus.find((row) => row.id === batch?.menuDayId);
   const demand = data.demands.find((row) => row.id === demandId);
-  return !!(
-    menu &&
-    batch &&
-    demand &&
-    batch.mealType === demand.mealType &&
-    menuAcceptsDemand(menu, demand)
+  if (!batch || !demand || batch.mealType !== demand.mealType) return false;
+  // Lô nhận lớp khi một trong các thực đơn lô phục vụ nhận lớp đó.
+  return data.menus.some(
+    (menu) => servesMenu(batch, menu.id) && menuAcceptsDemand(menu, demand),
   );
 }
 
@@ -397,8 +395,11 @@ function projectAllocationView(
         .map((demand) => demand.id),
       scopeLabel:
         data.menus
-          .find((menu) => menu.id === batch.menuDayId)
-          ?.WeeklyMenu?.grades.map((grade) => grade.grade.name)
+          .filter((menu) => servesMenu(batch, menu.id))
+          .flatMap(
+            (menu) =>
+              menu.WeeklyMenu?.grades.map((grade) => grade.grade.name) ?? [],
+          )
           .join(", ") || "Toàn trường",
       mealType: batch.mealType,
       plannedPortions: batch.plannedPortions,
@@ -422,7 +423,10 @@ function projectAllocationView(
   }
   if (
     data.batches.some(
-      (batch) => !data.menus.some((menu) => menu.id === batch.menuDayId),
+      (batch) =>
+        !servedMenuDayIds(batch).every((id) =>
+          data.menus.some((menu) => menu.id === id),
+        ),
     )
   )
     issue ??= "Lô chế biến không thuộc thực đơn đã duyệt trong ngày.";
@@ -436,7 +440,7 @@ function projectAllocationView(
     )
     .flatMap(({ mealType, menu }) => {
       const rawBatches = data.batches.filter(
-        (batch) => batch.mealType === mealType && batch.menuDayId === menu.id,
+        (batch) => batch.mealType === mealType && servesMenu(batch, menu.id),
       );
       const mealBatches = batches.filter((batch) =>
         rawBatches.some((raw) => raw.id === batch.id),
@@ -526,8 +530,11 @@ function projectAllocationView(
         for (const dish of rawBatch.dishes) {
           const acc = portionsByDish.get(dish.dishId);
           if (!acc) continue;
-          const portions =
-            dish.plannedPortions ?? rawBatch.plannedPortions ?? 0;
+          const portions = menuDishPortions(
+            dish,
+            menu.id,
+            rawBatch.plannedPortions,
+          );
           acc.planned += portions;
           if (rawBatch.status === "COMPLETED") acc.cooked += portions;
           if (rawBatch.status === "COMPLETED" && batch.hasSample)

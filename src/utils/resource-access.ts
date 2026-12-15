@@ -210,8 +210,7 @@ export const listScopes = {
   kitchen: (p: AuthPrincipal): Prisma.CookingBatchWhereInput => {
     assertPermission(p, ...RESOURCE_PERMISSIONS["kitchen"]);
     if (p.orgType === "SYSTEM") return {};
-    if (p.orgType === "SCHOOL")
-      return { MenuDay: { WeeklyMenu: { schoolId: school(p) } } };
+    if (p.orgType === "SCHOOL") return { schoolId: school(p) };
     throw new HttpError(403, "Bạn không có quyền xem nội dung này.");
   },
   "meal-attendance": (p: AuthPrincipal): Prisma.DailyMealPortionWhereInput => {
@@ -425,7 +424,7 @@ export const listScopes = {
     if (p.orgType === "SYSTEM") return {};
     if (p.orgType === "SCHOOL")
       return {
-        CookingBatch: { MenuDay: { WeeklyMenu: { schoolId: school(p) } } },
+        CookingBatch: { schoolId: school(p) },
       };
     throw new HttpError(403, "Bạn không có quyền xem nội dung này.");
   },

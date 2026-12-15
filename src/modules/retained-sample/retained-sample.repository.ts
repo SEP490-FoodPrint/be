@@ -113,7 +113,7 @@ export function createRetainedSampleRepository(read?: ListReader) {
     },
     findBatch(tx: Tx, cookingBatchId: string, schoolId: string) {
       return tx.cookingBatch.findFirst({
-        where: { id: cookingBatchId, MenuDay: { WeeklyMenu: { schoolId } } },
+        where: { id: cookingBatchId, schoolId },
         select: {
           id: true,
           status: true,
@@ -198,7 +198,7 @@ export function createRetainedSampleRepository(read?: ListReader) {
     },
     findInSchool(tx: Tx, id: string, schoolId: string) {
       return tx.retainedFoodSample.findFirst({
-        where: { id, CookingBatch: { MenuDay: { WeeklyMenu: { schoolId } } } },
+        where: { id, CookingBatch: { schoolId } },
         select: retainedSampleSelect,
       });
     },

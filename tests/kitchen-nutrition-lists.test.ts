@@ -558,13 +558,12 @@ void test("kitchen date ranges are inclusive, override single date, and remain i
   ]);
   const list = calls.find((call) => call.operation === "list")!.args;
   const where = list.where as {
-    AND: [unknown, { MenuDay: unknown; OR: unknown[] }];
+    AND: [unknown, { serviceDate: unknown; OR: unknown[] }];
   };
-  assert.deepEqual(where.AND[0], {
-    MenuDay: { WeeklyMenu: { schoolId: principal.schoolId } },
-  });
-  assert.deepEqual(where.AND[1].MenuDay, {
-    menuDate: { gte: query.startDate, lte: query.endDate },
+  assert.deepEqual(where.AND[0], { schoolId: principal.schoolId });
+  assert.deepEqual(where.AND[1].serviceDate, {
+    gte: query.startDate,
+    lte: query.endDate,
   });
   assert.equal(
     where.AND[1].OR.length,
@@ -660,7 +659,7 @@ void test("retained samples count the same scoped filters, search storage/batch/
     AND: [unknown, { status: string; OR: unknown[] }];
   };
   assert.deepEqual(where.AND[0], {
-    CookingBatch: { MenuDay: { WeeklyMenu: { schoolId: principal.schoolId } } },
+    CookingBatch: { schoolId: principal.schoolId },
   });
   assert.equal(where.AND[1].status, "STORED");
   assert.deepEqual(where.AND[1].OR, [

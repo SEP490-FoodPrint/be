@@ -194,8 +194,14 @@ function kitchenFilterWhere(
       {
         status: query.status,
         mealType: query.mealType,
-        menuDayId: query.menuDayId,
-
+        // Lô phục vụ thực đơn (bảng nối lô ↔ thực đơn).
+        ...(query.menuDayId
+          ? {
+              dishes: {
+                some: { menuDishes: { some: { menuDayId: query.menuDayId } } },
+              },
+            }
+          : {}),
         cookingModeApplied: query.cookingModeApplied,
         ...(query.hasSample === undefined
           ? {}
@@ -203,20 +209,13 @@ function kitchenFilterWhere(
             ? { dishes: { every: { retainedFoodSamples: { some: {} } } } }
             : { dishes: { some: { retainedFoodSamples: { none: {} } } } }),
         ...(query.startDate && query.endDate
-          ? {
-              MenuDay: {
-                menuDate: {
-                  gte: query.startDate,
-                  lte: query.endDate,
-                },
-              },
-            }
+          ? { serviceDate: { gte: query.startDate, lte: query.endDate } }
           : query.startDate
-            ? { MenuDay: { menuDate: { gte: query.startDate } } }
+            ? { serviceDate: { gte: query.startDate } }
             : query.endDate
-              ? { MenuDay: { menuDate: { lte: query.endDate } } }
+              ? { serviceDate: { lte: query.endDate } }
               : query.date
-                ? { MenuDay: { menuDate: query.date } }
+                ? { serviceDate: query.date }
                 : {}),
         ...(search
           ? {
@@ -500,6 +499,8 @@ export const kitchenRepository = {
     input: {
       menuDayId: string;
       mealType: "LUNCH" | "AFTERNOON";
+      schoolId: string;
+      serviceDate: Date;
       createdByUserId: string;
       batchCode: string;
       supplyRoundId?: string;
@@ -523,7 +524,23 @@ export const kitchenRepository = {
   ) {
     const child = await client.cookingBatch.create({
       data: input,
-      select: { id: true },
+      select: {
+        id: true,
+        menuDayId: true,
+        mealType: true,
+        plannedPortions: true,
+        dishes: { select: { dishId: true, plannedPortions: true } },
+      },
+    });
+    // Bảng nối lô ↔ thực đơn (cooking-batch-menu-dishes): lô lập theo một thực đơn phục vụ đúng thực đơn đó.
+    await client.cookingBatchMenuDish.createMany({
+      data: child.dishes.map((dish) => ({
+        cookingBatchId: child.id,
+        dishId: dish.dishId,
+        menuDayId: child.menuDayId,
+        mealType: child.mealType,
+        plannedPortions: dish.plannedPortions ?? child.plannedPortions ?? 0,
+      })),
     });
     // Dish rows must exist before the new composite lot FK can be satisfied.
     await client.cookingBatchLot.createMany({
@@ -536,7 +553,7 @@ export const kitchenRepository = {
   },
   findGroup(client: Tx, id: string, schoolId: string) {
     return client.cookingBatchGroup.findFirst({
-      where: { id, MenuDay: { WeeklyMenu: { schoolId } } },
+      where: { id, schoolId },
       select: {
         id: true,
         batchCode: true,
@@ -576,10 +593,15 @@ export const kitchenRepository = {
             mealType: true,
             dishId: true,
             Dish: { select: { name: true } },
-            cookingBatchDishes: {
+            // Lô phục vụ món của thực đơn này (bảng nối), kể cả lô nấu chung với khối khác.
+            cookingBatchMenuDishes: {
               select: {
-                CookingBatch: { select: { status: true } },
-                retainedFoodSamples: { select: { id: true } },
+                CookingBatchDish: {
+                  select: {
+                    CookingBatch: { select: { status: true } },
+                    retainedFoodSamples: { select: { id: true } },
+                  },
+                },
               },
             },
           },

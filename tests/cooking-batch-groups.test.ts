@@ -219,6 +219,7 @@ function fixture(
     }[];
   };
   const children: Child[] = [];
+  const menuDishRows: unknown[] = [];
   const groups: { id: string; batchCode: string }[] = [];
   const usage: {
     ingredientLotId: string;
@@ -311,6 +312,13 @@ function fixture(
           return g;
         }),
     },
+    cookingBatchMenuDish: {
+      createMany: ({ data }: { data: unknown[] }) =>
+        Promise.resolve().then(() => {
+          menuDishRows.push(...data);
+          return { count: data.length };
+        }),
+    },
     cookingBatch: {
       findMany: () => Promise.resolve().then(() => children.slice()),
       create: ({
@@ -338,7 +346,7 @@ function fixture(
             cookingBatchLots: [],
           };
           children.push(child);
-          return { id: child.id };
+          return child;
         }),
       findUniqueOrThrow: ({ where }: { where: { id: string } }) =>
         Promise.resolve().then(() => children.find((c) => c.id === where.id)!),
@@ -453,6 +461,7 @@ function fixture(
     db,
     tx,
     children,
+    menuDishRows,
     groups,
     lots,
     usage,
@@ -531,6 +540,19 @@ void test("meal API creates one child per dish and lot, and retry never reserves
   assert.equal(
     result.batches.every((b) => b.batchGroupId === result.groups[0].id),
     true,
+  );
+  // Bảng nối lô ↔ thực đơn: mỗi món của lô phục vụ đúng thực đơn của lô, cùng suất.
+  assert.deepEqual(
+    f.menuDishRows,
+    f.children.flatMap((child) =>
+      child.dishes.map((dish) => ({
+        cookingBatchId: child.id,
+        dishId: dish.dishId,
+        menuDayId: meal.menuDayId,
+        mealType: meal.mealType,
+        plannedPortions: dish.plannedPortions,
+      })),
+    ),
   );
   const retried = await f.service.plan(validateKitchenPlan(meal), principal);
   assert.equal(retried.created, false);
