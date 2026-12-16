@@ -64,12 +64,13 @@ export const mealPauseRepository = {
     });
   },
 
-  /** Đợt tạm dừng còn hiệu lực (chưa qua ngày cuối) của trường. */
-  activeOfSchool(db: Db, schoolId: string, today: Date) {
+  /** Đợt tạm dừng còn hiệu lực (chưa qua ngày cuối) của trường. Phụ huynh chỉ thấy sau khi BGH gửi thông báo. */
+  activeOfSchool(db: Db, schoolId: string, today: Date, onlyNoticed = false) {
     return db.schoolMealPause.findMany({
       where: {
         schoolId,
         status: "ACTIVE",
+        ...(onlyNoticed ? { noticeSentAt: { not: null } } : {}),
         OR: [{ toDate: null }, { toDate: { gte: today } }],
       },
       include: pauseInclude,

@@ -214,6 +214,14 @@ export const dishRecipeRepository = {
       select: { id: true, name: true },
     });
   },
+  schoolGrades(tx: Tx, schoolId: string) {
+    if (typeof tx.schoolGrade?.findMany !== "function") return null;
+    return tx.schoolGrade.findMany({
+      where: { schoolId },
+      select: { id: true, name: true },
+      orderBy: [{ name: "asc" }, { id: "asc" }],
+    });
+  },
   async saveGradeRecipes(
     tx: Tx,
     schoolId: string,

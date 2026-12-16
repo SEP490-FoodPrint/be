@@ -38,6 +38,8 @@ export const AUDIT_ENTITY_TYPES = [
   "WEEKLY_MENU",
   "SCHOOL_CONFIGURATION",
   "BLOCKCHAIN_POLICY",
+  "CONTRACT_TERMINATION",
+  "SCHOOL_MEAL_PAUSE",
 ] as const;
 export type AuditEntityType = (typeof AUDIT_ENTITY_TYPES)[number];
 
@@ -48,6 +50,8 @@ export const AUDIT_ENTITY_LABELS: Record<AuditEntityType, string> = {
   WEEKLY_MENU: "Thực đơn tuần",
   SCHOOL_CONFIGURATION: "Cấu hình trường",
   BLOCKCHAIN_POLICY: "Chính sách blockchain",
+  CONTRACT_TERMINATION: "Chấm dứt hợp đồng NCC",
+  SCHOOL_MEAL_PAUSE: "Tạm dừng bán trú",
 };
 
 export const ROLE_LABELS: Record<string, string> = {
@@ -58,6 +62,7 @@ export const ROLE_LABELS: Record<string, string> = {
   HOMEROOM_TEACHER: "Giáo viên chủ nhiệm",
   PARENTS_COMMITTEE: "Ban đại diện phụ huynh",
   INGREDIENT_MANAGEMENT_DEPARTMENT: "Bộ phận quản lý nguyên liệu",
+  INGREDIENT_SUPPLIER_ADMIN: "Quản trị nhà cung cấp",
   SYSTEM_ADMIN: "Quản trị hệ thống",
 };
 

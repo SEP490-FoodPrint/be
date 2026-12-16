@@ -10,6 +10,7 @@ import { testStaff } from "./helpers/authorization";
 
 const ingredient = "00000000-0000-4000-8000-000000000011";
 const grade = "00000000-0000-4000-8000-000000000012";
+const secondGrade = "00000000-0000-4000-8000-000000000013";
 const line = {
   ingredientEntryId: ingredient,
   ingredientRole: "MAIN",
@@ -28,7 +29,8 @@ const cases = [
   ["N", "100 g standard, 60 g ingredient, 80 g grade portion", {}, 201],
   ["B", "Standard equals same-unit total", { standardQuantity: "60" }, 201],
   ["B", "Standard below same-unit total", { standardQuantity: "59.999" }, 400],
-  ["N", "No gradeRecipes field", { gradeRecipes: undefined }, 201],
+  ["A", "No gradeRecipes field", { gradeRecipes: undefined }, 422],
+  ["A", "Missing one school grade recipe", {}, 422],
   ["A", "Grade outside school", {}, 422],
   ["A", "Active duplicate name", {}, 409],
   ["N", "Inactive duplicate name is allowed", {}, 201],
@@ -146,7 +148,14 @@ for (const [index, [kind, label, change, status]] of cases.entries()) {
         dishGradeRecipe: { upsert: (args: unknown) => gradeWrites.push(args) },
         schoolGrade: {
           findMany: () =>
-            label === "Grade outside school" ? [] : [{ id: grade }],
+            label === "Grade outside school"
+              ? []
+              : label === "Missing one school grade recipe"
+                ? [
+                    { id: grade, name: "Khối 1-3" },
+                    { id: secondGrade, name: "Khối 4-5" },
+                  ]
+                : [{ id: grade, name: "Khối 1-3" }],
         },
         ingredientEntry: {
           findMany: () => (label === "Unknown ingredient" ? [] : [entry]),
@@ -211,11 +220,15 @@ for (const [index, [kind, label, change, status]] of cases.entries()) {
               ? "Khối không thuộc trường đang đăng nhập"
               : label === "Unknown ingredient"
                 ? "Nguyên liệu phải thuộc kho trường và đang hoạt động"
-                : label === "Unknown standard unit"
-                  ? "Đơn vị “unknown” chưa có trong danh mục"
-                  : label === "Inactive standard unit"
-                    ? "Đơn vị “hộp” đã ngừng sử dụng"
-                    : "Khẩu phần quá nhỏ. Kiểm tra lại.",
+                : label === "No gradeRecipes field"
+                  ? "Vui lòng nhập khẩu phần cho đầy đủ các khối của trường (thiếu: Khối 1-3)"
+                  : label === "Missing one school grade recipe"
+                    ? "Vui lòng nhập khẩu phần cho đầy đủ các khối của trường (thiếu: Khối 4-5)"
+                    : label === "Unknown standard unit"
+                      ? "Đơn vị “unknown” chưa có trong danh mục"
+                      : label === "Inactive standard unit"
+                        ? "Đơn vị “hộp” đã ngừng sử dụng"
+                        : "Khẩu phần quá nhỏ. Kiểm tra lại.",
         }),
         ...(label === "Count standard compares canonical line units" && {
           message:

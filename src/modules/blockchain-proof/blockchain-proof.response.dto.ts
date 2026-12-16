@@ -278,6 +278,7 @@ export interface TraceResultTreeDTO {
         disposedAt: string | null;
       }[];
       classes: {
+        mealAllocationId?: string;
         classId: string;
         className: string;
         dishName: string;

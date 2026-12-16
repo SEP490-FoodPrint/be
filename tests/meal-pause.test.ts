@@ -1,7 +1,11 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { requestPayload } from "../src/modules/contract-termination/contract-termination.validation";
-import { mergeEffects } from "../src/modules/meal-pause/meal-pause.service";
+import {
+  createMealPauseService,
+  mergeEffects,
+} from "../src/modules/meal-pause/meal-pause.service";
+import type { MealPauseRepository } from "../src/modules/meal-pause/meal-pause.repository";
 import {
   describePause,
   parentNotice,
@@ -143,4 +147,81 @@ void test("mergeEffects: cộng dồn kết quả hủy các lần chạy, khôn
   assert.equal(merged.cancelledBatches, 3);
   assert.equal(merged.closedRounds, 1);
   assert.equal(merged.cancelledAllocations, 2);
+});
+
+void test("mealPauseService.list: phụ huynh chỉ thấy đợt đã gửi thông báo; NCC thấy banner không giao hàng", async () => {
+  const onlyNoticedCalls: boolean[] = [];
+  const sampleRow = (noticeSentAt: Date | null) => ({
+    id: "p1",
+    terminationId: "t1",
+    schoolId: "s1",
+    status: "ACTIVE",
+    fromDate: day("2026-12-11"),
+    toDate: null,
+    resumeOn: null,
+    noticeSentAt,
+    resumeNoticeSentAt: null,
+    school: { id: "s1", name: "Trường Tiểu học A" },
+    termination: {
+      id: "t1",
+      supplierId: "sup1",
+      status: "PENDING",
+      effectiveOn: day("2026-12-10"),
+    },
+  });
+  const service = createMealPauseService({
+    connect: () => Promise.resolve({} as never),
+    now: () => day("2026-12-10"),
+    repository: {
+      activeOfSchool: (
+        _db: unknown,
+        _schoolId: string,
+        _today: Date,
+        onlyNoticed = false,
+      ) => {
+        onlyNoticedCalls.push(onlyNoticed);
+        const rows = [sampleRow(null)];
+        return Promise.resolve(
+          (onlyNoticed
+            ? rows.filter((r) => r.noticeSentAt !== null)
+            : rows) as never,
+        );
+      },
+      noticedForSupplier: () =>
+        Promise.resolve([sampleRow(day("2026-12-10"))] as never),
+    } as unknown as MealPauseRepository,
+  });
+
+  const parentBeforeSend = await service.list({
+    id: "u1",
+    orgType: "SCHOOL",
+    role: "PARENTS_COMMITTEE",
+    schoolId: "s1",
+    supplierId: null,
+    permissions: [],
+  } as never);
+  assert.equal(parentBeforeSend.length, 0);
+
+  const staffBeforeSend = await service.list({
+    id: "u2",
+    orgType: "SCHOOL",
+    role: "SCHOOL_MANAGEMENT_BOARD",
+    schoolId: "s1",
+    supplierId: null,
+    permissions: [],
+  } as never);
+  assert.equal(staffBeforeSend.length, 1);
+  assert.deepEqual(onlyNoticedCalls, [true, false]);
+
+  const supplierList = await service.list({
+    id: "u3",
+    orgType: "SUPPLIER",
+    role: "INGREDIENT_SUPPLIER_ADMIN",
+    schoolId: null,
+    supplierId: "sup1",
+    permissions: [],
+  } as never);
+  assert.equal(supplierList.length, 1);
+  assert.match(supplierList[0].message, /không giao hàng/);
+  assert.doesNotMatch(supplierList[0].message, /ăn tại nhà/);
 });

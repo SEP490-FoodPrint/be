@@ -609,4 +609,76 @@ void it("mẻ nấu nói ra các lô đã dùng, kèm phiếu giao và nhà cung
     "lotCode",
     "supplierName",
   ]);
+  assert.deepEqual(result.dishes[0].process.deliver.classes, []);
+});
+
+void it("process.deliver.classes lists classes without exposing portion counts", async (context) => {
+  const date = "2026-11-18";
+  const gradeId = "123e4567-e89b-12d3-a456-426614174000";
+  const dishObj = {
+    id: "dish-1",
+    name: "Thịt kho",
+    schoolCategory: null,
+  };
+  context.mock.method(
+    mealTraceabilityRepository,
+    "findGradeAllocationRecords",
+    () =>
+      Promise.resolve([
+        {
+          id: "alloc-1",
+          status: "DISTRIBUTED",
+          allocatedAt: new Date("2026-11-18T03:00:00.000Z"),
+          distributedAt: new Date("2026-11-18T04:15:00.000Z"),
+          totalPortions: 35,
+          DailyMealPortion: {
+            mealDate: new Date(date),
+            mealType: "LUNCH",
+            schoolMeal: { code: "LUNCH", name: "Bữa trưa" },
+            Class: {
+              id: "cls-2a",
+              name: "2A",
+              School: { id: "s1", name: "School 1", code: "S1", address: null },
+              grade: { name: "Khối 2" },
+            },
+          },
+          mealAllocationBatches: [
+            {
+              dishId: "dish-1",
+              CookingBatch: {
+                id: "cb-1",
+                batchCode: "CB-01",
+                status: "COMPLETED",
+                confirmedAt: null,
+                completedAt: null,
+                dishes: [
+                  {
+                    dishId: "dish-1",
+                    Dish: dishObj,
+                    retainedFoodSamples: [],
+                  },
+                ],
+                cookingBatchLots: [],
+              },
+            },
+          ],
+        },
+      ]),
+  );
+  context.mock.method(blockchainProofService, "publicGradeMealChain", () =>
+    Promise.resolve(null),
+  );
+  const res = await mealTraceabilityService.getGradeMealTraceability({
+    gradeId,
+    date,
+    mealType: "LUNCH",
+  });
+  assert.deepEqual(res?.dishes[0].process.deliver.classes, [
+    {
+      classId: "cls-2a",
+      className: "2A",
+      status: "DISTRIBUTED",
+      distributedAt: "2026-11-18T04:15:00.000Z",
+    },
+  ]);
 });

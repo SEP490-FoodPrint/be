@@ -15,6 +15,7 @@ import {
   type ProofRef,
 } from "../blockchain-proof/blockchain-proof.service";
 import { HttpError } from "../../utils/http-error";
+import { formatStorageUnitLabel } from "../../utils/storage-unit-label";
 import { isSampleSealed, sealedError } from "../blockchain-proof/sealed-record";
 import { listScopes } from "../../utils/resource-access";
 import { DEFAULT_SAMPLE_POLICY } from "../kitchen/sample-planner";
@@ -212,8 +213,8 @@ export function createRetainedSampleService(
             throw new HttpError(
               409,
               unit.status === "MAINTENANCE"
-                ? `Tủ ${unit.name} đang bảo trì, hãy chọn tủ khác`
-                : `Tủ ${unit.name} đã ngưng sử dụng, hãy chọn tủ khác`,
+                ? `${formatStorageUnitLabel(unit.name)} đang bảo trì, hãy chọn tủ khác`
+                : `${formatStorageUnitLabel(unit.name)} đã ngưng sử dụng, hãy chọn tủ khác`,
             );
           const compartmentNumber = Number(input.storageLocation.slice(5));
           if (
@@ -224,7 +225,7 @@ export function createRetainedSampleService(
           )
             throw new HttpError(
               422,
-              `Tủ ${unit.name} không có ${input.storageLocation}`,
+              `${formatStorageUnitLabel(unit.name)} không có ${input.storageLocation}`,
             );
           // Cùng công thức với màn tủ lưu mẫu: max(số đã khai báo, số mẫu đang lưu).
           const stored = Math.max(
@@ -234,7 +235,7 @@ export function createRetainedSampleService(
           if (stored >= unit.capacity)
             throw new HttpError(
               409,
-              `Tủ ${unit.name} đã đầy (${stored}/${unit.capacity} mẫu), hãy chọn tủ khác`,
+              `${formatStorageUnitLabel(unit.name)} đã đầy (${stored}/${unit.capacity} mẫu), hãy chọn tủ khác`,
             );
           if (
             await repository.findStoredInCompartment(
@@ -245,7 +246,7 @@ export function createRetainedSampleService(
           )
             throw new HttpError(
               409,
-              `${input.storageLocation} của tủ ${unit.name} đã có mẫu lưu, hãy chọn ngăn khác`,
+              `${input.storageLocation} của ${formatStorageUnitLabel(unit.name, true)} đã có mẫu lưu, hãy chọn ngăn khác`,
             );
           const sample = await repository.create(tx, cookingBatchId, actor.id, {
             dishId,

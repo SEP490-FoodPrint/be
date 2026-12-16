@@ -23,6 +23,10 @@ import { appAction, renderLetterEmail } from "../../utils/branded-email";
 import { getPrisma } from "../../utils/database";
 import { HttpError } from "../../utils/http-error";
 import {
+  auditLogWriter,
+  type AuditLogWriter,
+} from "../audit-log/audit-log.service";
+import {
   mealPauseRepository,
   type PauseRow,
 } from "../meal-pause/meal-pause.repository";
@@ -158,7 +162,24 @@ export function noticeParty(principal: AuthPrincipal) {
       403,
       "Chỉ Ban Giám hiệu, nhân viên dinh dưỡng và Ban quản lý nguyên liệu xem cảnh báo này.",
     );
-  return schoolScope(principal, "menu.view", "menu.update");
+  return schoolScope(
+    principal,
+    "supplier_relationship.view",
+    "supplier_relationship.manage",
+    "menu.view",
+    "menu.update",
+  );
+}
+
+/** Người xem/tắt cảnh báo chấm dứt: phía trường (BGH, dinh dưỡng, BQL) và quản trị NCC. */
+export function noticeTarget(principal: AuthPrincipal): Party {
+  if (principal.orgType === "SUPPLIER")
+    return supplierParty(
+      principal,
+      "supplier_relationship.view",
+      "supplier_contract.terminate",
+    );
+  return { side: "SCHOOL", schoolId: noticeParty(principal) };
 }
 
 const owns = (
@@ -218,10 +239,14 @@ const sameHandling = (a: EntryRow, b: EntryRow) =>
 
 /**
  * Gợi ý nguyên liệu đích (người dùng xác nhận): trùng tên, rồi tên này là phần đầu của tên kia ("Tôm" – "Tôm xú"),
- * rồi cùng danh mục; cùng cách xử lý.
+ * rồi cùng danh mục; cùng cách xử lý và quy đổi được đơn vị tính (tránh lỗi 422 khi lưu).
  */
 export function suggestTarget(from: EntryRow, candidates: EntryRow[]) {
-  const usable = candidates.filter((row) => sameHandling(row, from));
+  const usable = candidates.filter(
+    (row) =>
+      sameHandling(row, from) &&
+      convertible(from.Ingredient.defaultUnit, row.Ingredient.defaultUnit),
+  );
   const name = normalizeIngredientName(from.Ingredient.name);
   const category = from.Ingredient.ingredientCategory?.categoryName ?? null;
   return (
@@ -241,13 +266,14 @@ export function suggestTarget(from: EntryRow, candidates: EntryRow[]) {
   );
 }
 
-/** Tự ghép khi hoàn tất: chỉ nguyên liệu trùng tên (sau chuẩn hóa), cùng cách xử lý. */
+/** Tự ghép khi hoàn tất: chỉ nguyên liệu trùng tên (sau chuẩn hóa), cùng cách xử lý và quy đổi được đơn vị. */
 export function autoTarget(from: EntryRow, candidates: EntryRow[]) {
   const name = normalizeIngredientName(from.Ingredient.name);
   return (
     candidates.find(
       (row) =>
         sameHandling(row, from) &&
+        convertible(from.Ingredient.defaultUnit, row.Ingredient.defaultUnit) &&
         normalizeIngredientName(row.Ingredient.name) === name,
     ) ?? null
   );
@@ -284,6 +310,7 @@ export interface ContractTerminationDependencies {
   now: () => Date;
   repository: ContractTerminationRepository;
   logError: (message: string) => void;
+  audit: AuditLogWriter;
 }
 
 export function createContractTerminationService(
@@ -294,6 +321,7 @@ export function createContractTerminationService(
     now: () => new Date(),
     repository: contractTerminationRepository,
     logError: (message) => console.error(message),
+    audit: auditLogWriter,
     ...overrides,
   };
   const repo = deps.repository;
@@ -554,6 +582,14 @@ export function createContractTerminationService(
         (item) => item.fromEntryId === entry.id,
       );
       const target = replacement ? byEntry.get(replacement.toEntryId) : null;
+      const compatible = candidates.filter(
+        (candidate) =>
+          sameHandling(candidate, entry) &&
+          convertible(
+            entry.Ingredient.defaultUnit,
+            candidate.Ingredient.defaultUnit,
+          ),
+      );
       return {
         ...entryView(entry),
         dishCount: usage.dishes.get(entry.id) ?? 0,
@@ -567,8 +603,9 @@ export function createContractTerminationService(
               appliedAt: replacement.appliedAt?.toISOString() ?? null,
             }
           : null,
-        suggestedToEntryId: suggestTarget(entry, candidates)?.id ?? null,
-        autoToEntryId: autoTarget(entry, candidates)?.id ?? null,
+        suggestedToEntryId: suggestTarget(entry, compatible)?.id ?? null,
+        autoToEntryId: autoTarget(entry, compatible)?.id ?? null,
+        compatibleCandidateIds: compatible.map((candidate) => candidate.id),
       };
     });
     return {
@@ -718,6 +755,28 @@ export function createContractTerminationService(
         action: "CONTRACT_TERMINATION_REQUESTED",
         reason: `${SIDE_LABEL[party.side]} ${urgent ? "chấm dứt khẩn" : "đề nghị hủy liên kết"}, hợp đồng dùng đến hết ngày ${formatDay(effectiveOn)}. Lý do: ${input.reason}`,
       });
+      await deps.audit.record(tx, actor, current.schoolId, {
+        action: "SUBMIT",
+        entityType: "CONTRACT_TERMINATION",
+        entityId: created.id,
+        entityCode: current.number,
+        summary: `${SIDE_LABEL[party.side]} ${urgent ? "chấm dứt khẩn" : "đề nghị hủy liên kết"} hợp đồng với ${current.supplier.name}`,
+        reason: input.reason,
+        changes: [
+          {
+            field: "effectiveOn",
+            label: "Ngày cuối của hợp đồng",
+            before: formatIso(current.endsOn),
+            after: formatIso(effectiveOn),
+          },
+          {
+            field: "urgent",
+            label: "Chấm dứt khẩn",
+            before: null,
+            after: urgent ? "Có" : "Không",
+          },
+        ],
+      });
       return created.id;
     });
     await notify(() => notifyRequested(db, id));
@@ -782,6 +841,27 @@ export function createContractTerminationService(
           action: "CONTRACT_TERMINATION_WITHDRAWN",
           reason: `${SIDE_LABEL[party.side]} rút yêu cầu chấm dứt; hợp đồng dùng lại đến hết ngày ${formatDay(current.previousEndsOn)}.`,
         });
+      await deps.audit.record(tx, actor, current.schoolId, {
+        action: "WITHDRAW",
+        entityType: "CONTRACT_TERMINATION",
+        entityId: id,
+        entityCode: current.contract.number,
+        summary: `${SIDE_LABEL[party.side]} rút yêu cầu chấm dứt hợp đồng với ${current.contract.supplier.name}`,
+        changes: [
+          {
+            field: "status",
+            label: "Trạng thái",
+            before: "PENDING",
+            after: "WITHDRAWN",
+          },
+          {
+            field: "effectiveOn",
+            label: "Ngày cuối của hợp đồng",
+            before: formatIso(current.effectiveOn),
+            after: formatIso(current.previousEndsOn),
+          },
+        ],
+      });
     });
     await notify(async () => {
       const current = await repo.find(db, id);
@@ -820,9 +900,25 @@ export function createContractTerminationService(
       if (current.urgent)
         throw new HttpError(409, "Chấm dứt khẩn không cần xác nhận.");
       if (current.acknowledgedAt) return;
+      const ackNow = deps.now();
       await repo.update(tx, id, {
-        acknowledgedAt: deps.now(),
+        acknowledgedAt: ackNow,
         acknowledgedByUserId: actor.id,
+      });
+      await deps.audit.record(tx, actor, current.schoolId, {
+        action: "APPROVE",
+        entityType: "CONTRACT_TERMINATION",
+        entityId: id,
+        entityCode: current.contract.number,
+        summary: `${SIDE_LABEL[party.side]} xác nhận đã nhận thông báo chấm dứt hợp đồng với ${current.contract.supplier.name}`,
+        changes: [
+          {
+            field: "acknowledgedAt",
+            label: "Xác nhận nhận thông báo",
+            before: null,
+            after: ackNow.toISOString(),
+          },
+        ],
       });
       changed = true;
     });
@@ -889,6 +985,15 @@ export function createContractTerminationService(
             .filter((item) => item.appliedAt)
             .map((item) => item.fromEntryId),
         );
+        const targetById = new Map(
+          candidates.map((entry) => [entry.id, entry]),
+        );
+        const auditChanges: {
+          field: string;
+          label: string;
+          before: string | null;
+          after: string | null;
+        }[] = [];
         for (const item of items) {
           const from = affected.find((entry) => entry.id === item.fromEntryId);
           if (!from)
@@ -903,7 +1008,7 @@ export function createContractTerminationService(
               `“${from.Ingredient.name}” đã được đổi sang nguyên liệu thay thế, không chọn lại được.`,
             );
           if (item.toEntryId === null) {
-            if (existing)
+            if (existing) {
               await tx.supplierIngredientReplacement.delete({
                 where: {
                   terminationId_fromEntryId: {
@@ -912,6 +1017,16 @@ export function createContractTerminationService(
                   },
                 },
               });
+              const prevTarget = targetById.get(existing.toEntryId);
+              auditChanges.push({
+                field: "replacement",
+                label: from.Ingredient.name,
+                before: prevTarget
+                  ? `${prevTarget.Ingredient.name} (${prevTarget.Ingredient.Supplier.name})`
+                  : existing.toEntryId,
+                after: null,
+              });
+            }
             continue;
           }
           const to = candidates.find((entry) => entry.id === item.toEntryId);
@@ -928,6 +1043,17 @@ export function createContractTerminationService(
           const plan = planOf(current.schoolId, current.effectiveOn, from, to);
           const issues = await replacementIssues(tx, plan);
           if (issues.length) throw new HttpError(422, issues.join(" "));
+          const prevTarget = existing
+            ? targetById.get(existing.toEntryId)
+            : null;
+          auditChanges.push({
+            field: "replacement",
+            label: from.Ingredient.name,
+            before: prevTarget
+              ? `${prevTarget.Ingredient.name} (${prevTarget.Ingredient.Supplier.name})`
+              : null,
+            after: `${to.Ingredient.name} (${to.Ingredient.Supplier.name})`,
+          });
           await tx.supplierIngredientReplacement.upsert({
             where: {
               terminationId_fromEntryId: {
@@ -986,6 +1112,15 @@ export function createContractTerminationService(
             outcome: JSON.parse(
               JSON.stringify(outcome),
             ) as Prisma.InputJsonValue,
+          });
+        if (auditChanges.length)
+          await deps.audit.record(tx, actor, current.schoolId, {
+            action: "UPDATE",
+            entityType: "CONTRACT_TERMINATION",
+            entityId: id,
+            entityCode: current.contract.number,
+            summary: `Cập nhật ${auditChanges.length} nguyên liệu thay thế cho hợp đồng với ${current.contract.supplier.name}`,
+            changes: auditChanges,
           });
       },
       mappingParty,
@@ -1225,6 +1360,21 @@ export function createContractTerminationService(
           }
         }
       }
+      await deps.audit.record(tx, null, current.schoolId, {
+        action: "STATUS_CHANGE",
+        entityType: "CONTRACT_TERMINATION",
+        entityId: id,
+        entityCode: current.contract.number,
+        summary: `Hoàn tất chấm dứt hợp đồng với ${current.contract.supplier.name} (tự đổi ${outcome.replaced.length} nguyên liệu, ngừng ${outcome.removedDishes.length} món, hủy ${outcome.cancelledOrders.length} đơn)`,
+        changes: [
+          {
+            field: "status",
+            label: "Trạng thái",
+            before: "PENDING",
+            after: "COMPLETED",
+          },
+        ],
+      });
       return outcome;
     });
   }
@@ -1425,19 +1575,78 @@ export function createContractTerminationService(
   }
 
   /**
-   * Cảnh báo cho BGH/nhân viên dinh dưỡng (FR-019): yêu cầu đang chờ (còn bao nhiêu nguyên liệu chưa có nguyên liệu
-   * thay thế) và kết quả sau khi chấm dứt (30 ngày). Tắt (X) theo từng người; tắt lúc đang chờ thì khi chấm dứt
-   * xong vẫn hiện cảnh báo kết quả.
+   * Cảnh báo cho BGH, nhân viên dinh dưỡng, Ban quản lý nguyên liệu (phía trường) và quản trị nhà cung cấp:
+   * yêu cầu đang chờ và kết quả sau khi chấm dứt (30 ngày). Tắt (X) theo từng người.
    */
   async function notices(principal: AuthPrincipal) {
-    const schoolId = noticeParty(principal);
+    const target = noticeTarget(principal);
     const db = await databaseOperation(deps.connect);
-    const rows = await repo.notices(
-      db,
-      schoolId,
-      principal.id,
-      addDays(vietnamDate(deps.now()), -NOTICE_DAYS),
-    );
+    const since = addDays(vietnamDate(deps.now()), -NOTICE_DAYS);
+    if (target.side === "SUPPLIER") {
+      const rows = repo.noticesForSupplier
+        ? await repo.noticesForSupplier(
+            db,
+            target.supplierId,
+            principal.id,
+            since,
+          )
+        : [];
+      const result = [];
+      for (const row of rows) {
+        const dismissedAt = row.noticeDismissals[0]?.dismissedAt ?? null;
+        const schoolName = row.contract.school?.name || "Nhà trường";
+        const lastDay = formatDay(row.effectiveOn);
+        const common = {
+          id: row.id,
+          urgent: row.urgent,
+          supplierName: schoolName,
+          contractNumber: row.contract.number,
+          effectiveOn: formatIso(row.effectiveOn),
+        };
+        if (row.status === "PENDING") {
+          if (dismissedAt) continue;
+          const initiatedBySchool = row.initiatedBy === "SCHOOL";
+          result.push({
+            ...common,
+            stage: "PENDING" as const,
+            title: row.urgent
+              ? `${schoolName} chấm dứt khẩn hợp đồng`
+              : initiatedBySchool
+                ? `${schoolName} đề nghị hủy liên kết`
+                : `Đang hủy liên kết với ${schoolName}`,
+            message: row.urgent
+              ? `Hợp đồng kết thúc ngay hôm nay (${lastDay}), sau khi bếp phân bổ suất ăn xong bữa cuối cùng trong ngày.`
+              : initiatedBySchool && !row.acknowledgedAt
+                ? `${schoolName} đã gửi đề nghị hủy liên kết (kết thúc sau ngày ${lastDay}). Vui lòng mở chi tiết và bấm "Đã nhận thông báo".`
+                : `Hợp đồng kết thúc sau ngày ${lastDay}; các đơn đặt hàng mới sau ngày này không tiếp nhận thêm.`,
+            items: [],
+          });
+          continue;
+        }
+        if (dismissedAt && row.completedAt && dismissedAt >= row.completedAt)
+          continue;
+        const outcome = row.outcome as unknown as TerminationOutcome | null;
+        const items = [
+          ...(outcome?.cancelledOrders ?? []).map(
+            (no) => `Đơn ${no} đã được hủy.`,
+          ),
+          ...(outcome?.keptOrders ?? []).map(
+            (no) => `Đơn ${no} đang giao/giữ lại cần xử lý tiếp.`,
+          ),
+        ];
+        result.push({
+          ...common,
+          stage: "COMPLETED" as const,
+          title: `Hợp đồng với ${schoolName} đã kết thúc`,
+          message: `Hợp đồng kết thúc sau ngày ${lastDay}.`,
+          items,
+        });
+      }
+      return result;
+    }
+
+    const schoolId = target.schoolId;
+    const rows = await repo.notices(db, schoolId, principal.id, since);
     const result = [];
     const today = vietnamDate(deps.now());
     for (const pause of await mealPauseRepository.activeOfSchool(
@@ -1511,10 +1720,10 @@ export function createContractTerminationService(
 
   /** Tắt cảnh báo (nút X) cho người dùng hiện tại. */
   async function dismissNotice(principal: AuthPrincipal, id: string) {
-    const schoolId = noticeParty(principal);
+    const target = noticeTarget(principal);
     const db = await databaseOperation(deps.connect);
     const row = await repo.find(db, id);
-    if (!row || row.schoolId !== schoolId) throw notFound();
+    if (!row || !owns(target, row)) throw notFound();
     await repo.dismissNotice(db, id, principal.id, deps.now());
     return { id, dismissed: true };
   }

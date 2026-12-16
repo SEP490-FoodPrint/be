@@ -429,6 +429,11 @@ export interface OrganizationRepository {
   findPublicSchoolSuppliers?(
     schoolId: string,
   ): Promise<PublicSchoolSupplierDbRow[]>;
+  findActiveMealPausesInRange?(
+    schoolId: string,
+    from: Date,
+    to: Date,
+  ): Promise<{ fromDate: Date; toDate: Date | null }[]>;
 }
 
 export function createOrganizationRepository(
@@ -886,6 +891,20 @@ export function createOrganizationRepository(
         },
         include: publicSchoolSupplierInclude,
         orderBy: { linkedAt: "desc" },
+      });
+    },
+
+    async findActiveMealPausesInRange(schoolId: string, from: Date, to: Date) {
+      const prisma = await getClient();
+      return prisma.schoolMealPause.findMany({
+        where: {
+          schoolId,
+          status: "ACTIVE",
+          fromDate: { lte: to },
+          OR: [{ toDate: null }, { toDate: { gte: from } }],
+        },
+        select: { fromDate: true, toDate: true },
+        orderBy: { fromDate: "asc" },
       });
     },
   };
