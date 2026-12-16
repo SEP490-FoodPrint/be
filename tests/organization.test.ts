@@ -547,6 +547,28 @@ void test("public daily menu resolves per-grade portions, ingredients and allerg
     assert.equal(meals?.[0].servingEnd, "08:30");
     assert.equal(meals?.[0].dishes[0].name, "Bánh mì");
   }
+
+  // Ngày có đợt tạm dừng bán trú -> public daily & weekly menu đánh dấu Nghỉ và không trả món ăn.
+  const pausedRepo = {
+    ...repo,
+    findActiveMealPausesInRange: () =>
+      Promise.resolve([
+        { fromDate: new Date("2026-11-16T00:00:00.000Z"), toDate: null },
+      ]),
+  } as unknown as OrganizationRepository;
+  const pausedService = createOrganizationService(pausedRepo);
+  const pausedDaily = await pausedService.getPublicDailyMenu("SCH", dailyQuery);
+  const pausedWeekly = await pausedService.getPublicWeeklyMenu(
+    "SCH",
+    weekQuery,
+  );
+  assert.equal(pausedDaily?.isPaused, true);
+  assert.equal(pausedDaily?.meals.length, 0);
+  assert.equal(pausedDaily?.lunch.dishes.length, 0);
+  assert.equal(pausedWeekly?.pauses?.length, 1);
+  assert.equal(pausedWeekly?.days[0].statusLabel, "Nghỉ");
+  assert.equal(pausedWeekly?.days[0].isPaused, true);
+  assert.equal(pausedWeekly?.days[0].lunchDishes.length, 0);
 });
 
 void test("public school suppliers returns suppliers and their contracted and available ingredients", async () => {

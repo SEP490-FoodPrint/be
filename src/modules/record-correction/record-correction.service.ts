@@ -7,6 +7,7 @@ import {
   withSchoolTransaction,
 } from "../../utils/authorization";
 import { HttpError } from "../../utils/http-error";
+import { formatStorageUnitLabel } from "../../utils/storage-unit-label";
 import {
   auditLogService,
   type AuditEntry,
@@ -723,7 +724,10 @@ export function createRecordCorrectionService(
     const unit = await repository.readStorageUnit(tx, targetUnitId, schoolId);
     if (!unit) throw new HttpError(404, "Không tìm thấy tủ lưu mẫu.");
     if (unit.status !== "ACTIVE")
-      throw new HttpError(409, `Tủ ${unit.name} không còn hoạt động.`);
+      throw new HttpError(
+        409,
+        `${formatStorageUnitLabel(unit.name)} không còn hoạt động.`,
+      );
 
     const curCompartment = sample.storageLocation?.includes(" – ")
       ? sample.storageLocation.split(" – ").pop()!
@@ -738,7 +742,7 @@ export function createRecordCorrectionService(
     ) {
       throw new HttpError(
         422,
-        `Tủ ${unit.name} không có ${nextCompartment || "ngăn này"}.`,
+        `${formatStorageUnitLabel(unit.name)} không có ${nextCompartment || "ngăn này"}.`,
       );
     }
 
@@ -752,7 +756,7 @@ export function createRecordCorrectionService(
       if (stored >= unit.capacity)
         throw new HttpError(
           409,
-          `Tủ ${unit.name} đã đầy (${stored}/${unit.capacity} mẫu).`,
+          `${formatStorageUnitLabel(unit.name)} đã đầy (${stored}/${unit.capacity} mẫu).`,
         );
     }
     if (unitChanged || compartmentChanged) {
@@ -1639,7 +1643,10 @@ export function createRecordCorrectionService(
                   await repository.countStoredInUnit(tx, unit.id),
                 );
                 if (stored >= unit.capacity)
-                  throw new HttpError(409, `Tủ ${unit.name} đã đầy.`);
+                  throw new HttpError(
+                    409,
+                    `${formatStorageUnitLabel(unit.name)} đã đầy.`,
+                  );
               }
               const fullLoc = locChange?.to ?? sample.storageLocation ?? "";
               const comp = fullLoc.includes(" – ")

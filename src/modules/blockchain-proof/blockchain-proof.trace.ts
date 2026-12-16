@@ -207,6 +207,7 @@ export function assembleTraceTree(rows: TraceRows): TraceResultTreeDTO {
           classes: (allocationsByBatch.get(batch.id) ?? [])
             .sort((a, b) => a.className.localeCompare(b.className, "vi"))
             .map((allocation) => ({
+              mealAllocationId: allocation.mealAllocationId,
               classId: allocation.classId,
               className: allocation.className,
               dishName: allocation.dishName,

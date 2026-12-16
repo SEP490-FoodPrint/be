@@ -165,6 +165,17 @@ export interface PublicMenuMealDTO {
   dishes: DishItemDTO[];
 }
 
+export interface PublicMealPauseDTO {
+  fromDate: string;
+  toDate: string | null;
+  reason: string;
+}
+
+export interface PublicMenuHolidayDTO {
+  date: string;
+  reason: string | null;
+}
+
 export interface WeeklyMenuDayDTO {
   id: string;
   dayOfWeek: string;
@@ -173,6 +184,9 @@ export interface WeeklyMenuDayDTO {
   status: "SERVED" | "TODAY" | "UPCOMING";
   statusLabel: string;
   isToday: boolean;
+  isPaused?: boolean;
+  isHoliday?: boolean;
+  pauseReason?: string | null;
   lunchDishes: string[];
   snackSummary: string;
   dishes: DishItemDTO[];
@@ -184,6 +198,8 @@ export interface PublicDailyMenuDTO {
   dateLabel: string;
   menuTitle?: string | null;
   updatedAt: string;
+  isPaused?: boolean;
+  pauseReason?: string | null;
   meals: (PublicMenuMealDTO &
     Partial<PublicDailyMenuDTO["lunch"] & PublicDailyMenuDTO["snack"]>)[];
   lunch: {
@@ -233,6 +249,8 @@ export interface PublicWeeklyMenuDTO {
   status: string | null;
   days: WeeklyMenuDayDTO[];
   availableWeeks: AvailableWeekSummaryDTO[];
+  pauses?: PublicMealPauseDTO[];
+  holidays?: PublicMenuHolidayDTO[];
 }
 
 export interface OrganizationSummaryResponseDTO {

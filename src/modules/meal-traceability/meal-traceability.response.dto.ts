@@ -222,6 +222,14 @@ export interface GradeBatchDto {
   lots: GradeBatchLotDto[];
 }
 
+/** Lớp trong khối đã được phân bổ suất ăn của món (không kèm số suất riêng tư). */
+export interface GradeAllocationClassDto {
+  classId: string;
+  className: string;
+  status: string;
+  distributedAt: string | null;
+}
+
 /** Các mốc thời gian của quy trình phục vụ món cho khối. */
 export interface GradeProcessDto {
   /** Từng đơn giao: xe đến lúc nào, trường kiểm nhận lúc nào. */
@@ -247,6 +255,7 @@ export interface GradeProcessDto {
     firstDistributedAt: string | null;
     lastDistributedAt: string | null;
     distributed: boolean;
+    classes?: GradeAllocationClassDto[];
   };
 }
 

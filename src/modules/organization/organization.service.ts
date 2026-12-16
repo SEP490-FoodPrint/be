@@ -22,6 +22,8 @@ import { getPrisma } from "../../utils/database";
 import { toWardLocation } from "../../utils/ward-location";
 import { HttpError } from "../../utils/http-error";
 import { assertSchoolMealSettingsUnlocked } from "../supply-round/pipeline-lock";
+import { expandMenuHolidays } from "../../utils/menu-week";
+import { MENU_PAUSE_REASON } from "../meal-pause/meal-pause.rules";
 import {
   formatMealTime,
   isLegacyMealCode,
@@ -60,6 +62,8 @@ import type {
   PublicSchoolListResult,
   PublicLocationDTO,
   PublicDailyMenuDTO,
+  PublicMealPauseDTO,
+  PublicMenuHolidayDTO,
   PublicMenuMealDTO,
   PublicWeeklyMenuDTO,
   AvailableWeekSummaryDTO,
@@ -85,6 +89,27 @@ import {
   type SchoolDirectoryRow,
 } from "./organization.repository";
 import { gradeDishLines } from "../../utils/dish-portion";
+
+function formatPauseRanges(
+  rows: { fromDate: Date; toDate: Date | null }[],
+): PublicMealPauseDTO[] {
+  return rows.map((row) => ({
+    fromDate: row.fromDate.toISOString().slice(0, 10),
+    toDate: row.toDate ? row.toDate.toISOString().slice(0, 10) : null,
+    reason: MENU_PAUSE_REASON,
+  }));
+}
+
+function matchPauseOnIso(
+  pauses: PublicMealPauseDTO[],
+  iso: string,
+): PublicMealPauseDTO | null {
+  return (
+    pauses.find(
+      (item) => item.fromDate <= iso && (!item.toDate || iso <= item.toDate),
+    ) || null
+  );
+}
 
 function mapDirectory(
   row: SchoolDirectoryRow,
@@ -618,6 +643,65 @@ export function createOrganizationService(
       const gradeId =
         query.grade && query.grade !== "all" ? query.grade : undefined;
 
+      const targetIso = targetDate.toISOString().slice(0, 10);
+      const dayPauseRows = data.findActiveMealPausesInRange
+        ? await data.findActiveMealPausesInRange(
+            school.id,
+            targetDate,
+            targetDate,
+          )
+        : [];
+      const dayPause = matchPauseOnIso(
+        formatPauseRanges(dayPauseRows),
+        targetIso,
+      );
+      const dayAcademicYear = dayPause
+        ? null
+        : await data.findCurrentAcademicYear(school.id, targetDate);
+      const dayHoliday = dayAcademicYear
+        ? expandMenuHolidays(
+            dayAcademicYear.holidays,
+            targetIso,
+            targetIso,
+          )[0] || null
+        : null;
+
+      if (dayPause || dayHoliday) {
+        const dmy = formatDateDMY(targetDate);
+        const dayName = getDayOfWeekName(targetDate);
+        const defaultLunchImage =
+          school.coverImageUrl ||
+          "https://images.unsplash.com/photo-1546069901-ba9599a7e63c?w=800&auto=format&fit=crop&q=80";
+        const defaultSnackImage =
+          "https://images.unsplash.com/photo-1550547660-d9450f859349?w=800&auto=format&fit=crop&q=80";
+        return {
+          date: targetIso,
+          dateLabel: `${dayName}, ${dmy}`,
+          menuTitle: null,
+          updatedAt: formatDateDMY(new Date()),
+          isPaused: true,
+          pauseReason:
+            dayPause?.reason ?? dayHoliday?.reason ?? MENU_PAUSE_REASON,
+          lunch: {
+            title: "Bữa trưa chính",
+            servingWindow: "",
+            trayImageUrl: defaultLunchImage,
+            trayType: "Khay chia 5 ngăn inox chuẩn y tế",
+            standardsNote: "",
+            allergyWarning: "",
+            dishes: [],
+          },
+          snack: {
+            title: "Bữa phụ chiều",
+            servingWindow: "",
+            imageUrl: defaultSnackImage,
+            items: [],
+            dishes: [],
+          },
+          meals: [],
+        };
+      }
+
       let menuDay = await data.findMenuDayForDailyMenu(
         school.id,
         targetDate,
@@ -830,6 +914,20 @@ export function createOrganizationService(
         weekSchedule.weekStartDate ===
         getSchoolMonday(now).toISOString().slice(0, 10);
 
+      const weekStart = new Date(`${weekSchedule.weekStartDate}T00:00:00.000Z`);
+      const weekEnd = new Date(`${weekSchedule.weekEndDate}T00:00:00.000Z`);
+      const pauseRows = data.findActiveMealPausesInRange
+        ? await data.findActiveMealPausesInRange(school.id, weekStart, weekEnd)
+        : [];
+      const pauses = formatPauseRanges(pauseRows);
+      const holidays: PublicMenuHolidayDTO[] = academicYear
+        ? expandMenuHolidays(
+            academicYear.holidays,
+            weekSchedule.weekStartDate,
+            weekSchedule.weekEndDate,
+          )
+        : [];
+
       // Nếu tuần này chưa có thực đơn hoặc chưa có ngày ăn nào
       if (!weeklyMenu || weeklyMenu.menuDays.length === 0) {
         return {
@@ -843,6 +941,8 @@ export function createOrganizationService(
           status: null,
           days: [],
           availableWeeks,
+          pauses,
+          holidays,
         };
       }
 
@@ -850,6 +950,9 @@ export function createOrganizationService(
         const dateIso = day.menuDate.toISOString().slice(0, 10);
         const dayOfWeek = getDayOfWeekName(day.menuDate);
         const dateFormatted = formatDateDMY(day.menuDate);
+        const dayPause = matchPauseOnIso(pauses, dateIso);
+        const dayHoliday = holidays.find((h) => h.date === dateIso) || null;
+        const offReason = dayPause?.reason ?? dayHoliday?.reason ?? null;
 
         const isToday = dateIso === todayIso;
         const isPast = dateIso < todayIso;
@@ -858,11 +961,32 @@ export function createOrganizationService(
           : isToday
             ? "TODAY"
             : "UPCOMING";
-        const statusLabel = isPast
-          ? "Đã phục vụ"
-          : isToday
-            ? "Đang phục vụ"
-            : "Sắp phục vụ";
+        const statusLabel = offReason
+          ? "Nghỉ"
+          : isPast
+            ? "Đã phục vụ"
+            : isToday
+              ? "Đang phục vụ"
+              : "Sắp phục vụ";
+
+        if (offReason) {
+          return {
+            id: day.id,
+            dayOfWeek,
+            date: dateFormatted,
+            dateIso,
+            status,
+            statusLabel,
+            isToday,
+            isPaused: true,
+            isHoliday: Boolean(dayHoliday),
+            pauseReason: offReason,
+            lunchDishes: [],
+            snackSummary: "Nghỉ",
+            dishes: [],
+            meals: [],
+          };
+        }
 
         const lunchDishes: string[] = [];
         const snackDishes: string[] = [];
@@ -956,6 +1080,8 @@ export function createOrganizationService(
         status: weeklyMenu.status,
         days,
         availableWeeks,
+        pauses,
+        holidays,
       };
     },
 

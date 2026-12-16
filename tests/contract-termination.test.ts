@@ -24,6 +24,7 @@ import {
   hiddenAllergyMessage,
   mappingParty,
   noticeParty,
+  noticeTarget,
   readParty,
   suggestTarget,
   writeParty,
@@ -843,4 +844,65 @@ void test("Liên kết NCC mới: chỉ gợi ý nguyên liệu từ hợp đồ
   assert.equal(result.terminations[0].items[0].autoToEntryId, "new-fish");
   assert.equal(result.terminations[0].items[0].dishCount, 2);
   assert.equal(result.terminations[0].items[0].allergyCount, 1);
+});
+
+void test("L13 fixes: suggestTarget lọc khác đơn vị tính; BQL và NCC xem được notices hủy liên kết", async () => {
+  const fromKg = entry("from-egg", "Trứng gà", { unit: "kg" });
+  const badUnit = entry("to-egg-qua", "Trứng gà", {
+    supplierId: "sup-2",
+    unit: "quả",
+  });
+  const goodUnit = entry("to-egg-g", "Trứng gà ta", {
+    supplierId: "sup-2",
+    unit: "g",
+  });
+  assert.equal(suggestTarget(fromKg, [badUnit]), null);
+  assert.equal(autoTarget(fromKg, [badUnit]), null);
+  assert.equal(suggestTarget(fromKg, [badUnit, goodUnit])?.id, "to-egg-g");
+
+  const supplierPrincipal = {
+    id: "u-sup",
+    orgType: "SUPPLIER" as const,
+    role: "INGREDIENT_SUPPLIER_ADMIN",
+    schoolId: null,
+    supplierId: "sup-1",
+    permissions: ["supplier_relationship.view"],
+  } as never;
+  assert.deepEqual(noticeTarget(supplierPrincipal), {
+    side: "SUPPLIER",
+    supplierId: "sup-1",
+  });
+
+  const service = createContractTerminationService({
+    connect: () => Promise.resolve({} as never),
+    now: () => day("2026-12-10"),
+    repository: {
+      noticesForSupplier: () =>
+        Promise.resolve([
+          {
+            id: "t1",
+            contractId: "c1",
+            schoolId: "s1",
+            supplierId: "sup-1",
+            status: "PENDING",
+            initiatedBy: "SCHOOL",
+            urgent: false,
+            effectiveOn: day("2026-12-11"),
+            acknowledgedAt: null,
+            completedAt: null,
+            outcome: null,
+            contract: {
+              number: "HD-01",
+              school: { name: "Trường TH A" },
+              supplier: { name: "NCC A" },
+            },
+            noticeDismissals: [],
+          },
+        ] as never),
+    } as unknown as ContractTerminationRepository,
+  });
+  const supNotices = await service.notices(supplierPrincipal);
+  assert.equal(supNotices.length, 1);
+  assert.equal(supNotices[0].stage, "PENDING");
+  assert.match(supNotices[0].title, /Trường TH A đề nghị hủy liên kết/);
 });

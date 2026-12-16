@@ -9,6 +9,7 @@ import type {
   GradeDeliveryLotDto,
   GradeBatchDto,
   GradeBatchLotDto,
+  GradeAllocationClassDto,
   RetainedSampleDto,
   DeliveryApprovalDto,
 } from "./meal-traceability.response.dto";
@@ -264,6 +265,32 @@ function buildDishTraceDto(input: DishBuildInput): GradeDishTraceDto {
     .map((b) => b.retainedSample)
     .filter((s): s is RetainedSampleDto => Boolean(s));
 
+  const classMap = new Map<string, GradeAllocationClassDto>();
+  for (const alloc of allocations) {
+    const cls = alloc.DailyMealPortion?.Class as
+      { id?: string | null; name?: string | null } | undefined;
+    if (!cls?.name) continue;
+    const key = cls.id || cls.name;
+    const nextDist = iso(alloc.distributedAt);
+    const existing = classMap.get(key);
+    if (!existing) {
+      classMap.set(key, {
+        classId: cls.id || key,
+        className: cls.name,
+        status: (alloc as { status?: string }).status || "ALLOCATED",
+        distributedAt: nextDist,
+      });
+    } else if (
+      nextDist &&
+      (!existing.distributedAt || nextDist > existing.distributedAt)
+    ) {
+      existing.distributedAt = nextDist;
+    }
+  }
+  const classes = Array.from(classMap.values()).sort((a, b) =>
+    a.className.localeCompare(b.className, "vi"),
+  );
+
   return {
     dishId,
     dishName,
@@ -303,6 +330,7 @@ function buildDishTraceDto(input: DishBuildInput): GradeDishTraceDto {
         distributed:
           allocations.length > 0 &&
           allocations.every((a) => Boolean(a.distributedAt)),
+        classes,
       },
     },
     suppliers: supplierList,

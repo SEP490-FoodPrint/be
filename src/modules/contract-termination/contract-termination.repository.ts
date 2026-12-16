@@ -532,12 +532,57 @@ export const contractTerminationRepository = {
         schoolId: true,
         supplierId: true,
         status: true,
+        initiatedBy: true,
         urgent: true,
         effectiveOn: true,
+        acknowledgedAt: true,
         completedAt: true,
         outcome: true,
         contract: {
-          select: { number: true, supplier: { select: { name: true } } },
+          select: {
+            number: true,
+            school: { select: { name: true } },
+            supplier: { select: { name: true } },
+          },
+        },
+        noticeDismissals: {
+          where: { userId },
+          select: { dismissedAt: true },
+        },
+      },
+      orderBy: [{ status: "desc" }, { requestedAt: "desc" }],
+      take: 20,
+    });
+  },
+
+  /** Yêu cầu đang chờ và kết quả chấm dứt gần đây của nhà cung cấp, kèm lần tắt cảnh báo của người dùng. */
+  noticesForSupplier(db: Db, supplierId: string, userId: string, since: Date) {
+    return db.supplierContractTermination.findMany({
+      where: {
+        supplierId,
+        OR: [
+          { status: "PENDING" },
+          { status: "COMPLETED", completedAt: { gte: since } },
+        ],
+      },
+      select: {
+        id: true,
+        contractId: true,
+        schoolId: true,
+        supplierId: true,
+        status: true,
+        initiatedBy: true,
+        urgent: true,
+        effectiveOn: true,
+        acknowledgedAt: true,
+        completedAt: true,
+        outcome: true,
+        contract: {
+          select: {
+            number: true,
+            school: { select: { name: true } },
+            supplier: { select: { name: true } },
+          },
         },
         noticeDismissals: {
           where: { userId },

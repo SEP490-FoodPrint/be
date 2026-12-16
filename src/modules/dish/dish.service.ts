@@ -570,7 +570,37 @@ export function createDishRecipeService(
             if (scaled.some((line) => !line.requiredQuantity.gt(0)))
               throw new HttpError(422, "Khẩu phần quá nhỏ. Kiểm tra lại.");
           }
-          if (input.gradeRecipes?.length) {
+          const schoolGrades = await recipes.schoolGrades(tx, schoolId);
+          if (schoolGrades !== null) {
+            const schoolGradeIds = new Set(schoolGrades.map((g) => g.id));
+            if (
+              input.gradeRecipes?.some((p) => !schoolGradeIds.has(p.gradeId))
+            ) {
+              throw new HttpError(
+                422,
+                "Khối không thuộc trường đang đăng nhập",
+              );
+            }
+            const effectiveProfiles =
+              input.gradeRecipes ?? (id ? (previous?.gradeRecipes ?? []) : []);
+            const coveredGradeIds = new Set(
+              effectiveProfiles.map((p) => p.gradeId),
+            );
+            const missingGrades = schoolGrades.filter(
+              (g) => !coveredGradeIds.has(g.id),
+            );
+            if (missingGrades.length > 0) {
+              const missingNames = missingGrades
+                .map((g) => g.name)
+                .filter(Boolean);
+              throw new HttpError(
+                422,
+                missingNames.length
+                  ? `Vui lòng nhập khẩu phần cho đầy đủ các khối của trường (thiếu: ${missingNames.join(", ")})`
+                  : "Vui lòng nhập khẩu phần cho đầy đủ các khối của trường",
+              );
+            }
+          } else if (input.gradeRecipes?.length) {
             const grades = await recipes.grades(
               tx,
               schoolId,

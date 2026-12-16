@@ -864,13 +864,13 @@ void test("single-dish samples are idempotent and historical multi-dish samples 
   storageUnit.status = "MAINTENANCE";
   await assert.rejects(service.create(child.id, input, principal), {
     statusCode: 409,
-    message: "Tủ Tủ 1 đang bảo trì, hãy chọn tủ khác",
+    message: "Tủ 1 đang bảo trì, hãy chọn tủ khác",
   });
   storageUnit.status = "ACTIVE";
   storageUnit.capacity = 0;
   await assert.rejects(service.create(child.id, input, principal), {
     statusCode: 409,
-    message: "Tủ Tủ 1 đã đầy (0/0 mẫu), hãy chọn tủ khác",
+    message: "Tủ 1 đã đầy (0/0 mẫu), hãy chọn tủ khác",
   });
   storageUnit.capacity = 40;
   assert.equal(saved.length, 0);
@@ -898,7 +898,7 @@ void test("single-dish samples are idempotent and historical multi-dish samples 
       { ...input, dishId: child.dishes[1].dishId, storageLocation: "Ngăn 4" },
       principal,
     ),
-    { statusCode: 422, message: "Tủ Tủ đổi tên không có Ngăn 4" },
+    { statusCode: 422, message: "Tủ đổi tên không có Ngăn 4" },
   );
   await assert.rejects(
     service.create(
@@ -908,7 +908,7 @@ void test("single-dish samples are idempotent and historical multi-dish samples 
     ),
     {
       statusCode: 409,
-      message: "Ngăn 2 của tủ Tủ đổi tên đã có mẫu lưu, hãy chọn ngăn khác",
+      message: "Ngăn 2 của tủ đổi tên đã có mẫu lưu, hãy chọn ngăn khác",
     },
   );
   saved[0].status = "DISPOSED";

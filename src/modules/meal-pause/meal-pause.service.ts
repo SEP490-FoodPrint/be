@@ -16,6 +16,10 @@ import {
 import { appAction, renderLetterEmail } from "../../utils/branded-email";
 import { getPrisma } from "../../utils/database";
 import { HttpError } from "../../utils/http-error";
+import {
+  auditLogWriter,
+  type AuditLogWriter,
+} from "../audit-log/audit-log.service";
 import { vietnamDate } from "../school-time-window/batch1-meal";
 import {
   MENU_PAUSE_REASON,
@@ -45,6 +49,7 @@ export interface MealPauseDependencies {
   connect: () => Promise<PrismaClient>;
   now: () => Date;
   repository: MealPauseRepository;
+  audit: AuditLogWriter;
 }
 
 /** Cộng dồn kết quả hủy của nhiều lần chạy. */
@@ -72,6 +77,7 @@ export function createMealPauseService(
     connect: getPrisma,
     now: () => new Date(),
     repository: mealPauseRepository,
+    audit: auditLogWriter,
     ...overrides,
   };
   const repo = deps.repository;
@@ -235,6 +241,20 @@ export function createMealPauseService(
           { label: "Tạm dừng bán trú", value: describePause(row.fromDate) },
         ],
       );
+      await deps.audit.record(tx, principal, schoolId, {
+        action: "SUBMIT",
+        entityType: "SCHOOL_MEAL_PAUSE",
+        entityId: pauseId,
+        summary: `Gửi thông báo tạm dừng bán trú ${describePause(row.fromDate)} tới nhà cung cấp và phụ huynh`,
+        changes: [
+          {
+            field: "noticeSentAt",
+            label: "Thông báo tạm dừng",
+            before: null,
+            after: deps.now().toISOString(),
+          },
+        ],
+      });
       return true;
     });
     if (!sent)
@@ -308,6 +328,20 @@ export function createMealPauseService(
           { label: "Ăn bán trú trở lại từ", value: input.resume },
         ],
       );
+      await deps.audit.record(tx, principal, schoolId, {
+        action: "UPDATE",
+        entityType: "SCHOOL_MEAL_PAUSE",
+        entityId: pauseId,
+        summary: `Gửi thông báo ăn bán trú trở lại từ ${input.resume}`,
+        changes: [
+          {
+            field: "resumeOn",
+            label: "Ngày ăn bán trú trở lại",
+            before: null,
+            after: iso(resumeOn),
+          },
+        ],
+      });
       return true;
     });
     if (!sent)
@@ -323,9 +357,14 @@ export function createMealPauseService(
     const db = await databaseOperation(deps.connect);
     const today = vietnamDate(deps.now());
     if (principal.orgType === "SCHOOL" && principal.schoolId) {
-      const rows = await repo.activeOfSchool(db, principal.schoolId, today);
-      const audience: Audience =
-        principal.role === ROLES.PARENTS_COMMITTEE ? "PARENT" : "SCHOOL";
+      const isParent = principal.role === ROLES.PARENTS_COMMITTEE;
+      const rows = await repo.activeOfSchool(
+        db,
+        principal.schoolId,
+        today,
+        isParent,
+      );
+      const audience: Audience = isParent ? "PARENT" : "SCHOOL";
       return rows.map((row) => view(row, audience));
     }
     if (principal.orgType === "SUPPLIER" && principal.supplierId) {
