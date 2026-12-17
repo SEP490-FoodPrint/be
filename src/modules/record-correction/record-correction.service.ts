@@ -289,7 +289,7 @@ function auditOf(
       : null);
   return {
     action,
-    entityType: "SCHOOL_CONFIGURATION",
+    entityType: "RECORD_CORRECTION",
     entityId: row.id,
     entityCode,
     summary: `${verb} điều chỉnh ${KIND_LABELS[row.kind as RecordCorrectionKind] ?? row.kind}: ${label}`,
@@ -300,6 +300,8 @@ function auditOf(
       after: change.toDisplay ?? change.to,
     })),
     reason,
+    // Gửi, duyệt, từ chối, rút của cùng một yêu cầu nối với nhau ("Cùng hồ sơ").
+    correlationId: row.id,
   };
 }
 
