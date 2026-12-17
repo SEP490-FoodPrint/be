@@ -6,7 +6,11 @@ import {
   readEmailLogoUrl,
   renderLetterEmail,
 } from "../../utils/branded-email";
-import type { RecordCorrectionResponseDTO } from "./record-correction.response.dto";
+import { formatVietnamDateTime } from "../../utils/complaint-email";
+import type {
+  RecordCorrectionKind,
+  RecordCorrectionResponseDTO,
+} from "./record-correction.response.dto";
 
 type Tx = Prisma.TransactionClient;
 
@@ -186,6 +190,116 @@ export async function queueRecordCorrectionNotification(
 
   const created = await tx.emailOutbox.createMany({
     data: rows,
+    skipDuplicates: true,
+  });
+  return created.count;
+}
+
+/** Màn hình người gửi làm việc với bản ghi; quy trình NCC có trang danh sách điều chỉnh riêng. */
+const REQUESTER_PATHS: Record<RecordCorrectionKind, string> = {
+  DELIVERY_DECLARATION: "/supplier/record-corrections",
+  DELIVERY_INSPECTION: "/school/ingredient-inspection",
+  RETAINED_SAMPLE: "/school/samples",
+  MEAL_DISTRIBUTION: "/school/meal-allocation",
+  COOKING_BATCH: "/school",
+};
+
+/**
+ * Xếp email báo kết quả cho người gửi yêu cầu trong cùng transaction khi người duyệt
+ * (BGH hoặc Quản trị NCC) duyệt hay từ chối. Từ chối thì kèm lý do của người duyệt.
+ * Bỏ qua khi người gửi tự quyết định, đã ngừng hoạt động hoặc không có email hợp lệ.
+ */
+export type CorrectionDecisionContext = {
+  /** Hạn cuối gửi lại yêu cầu (lúc niêm phong + thời hạn); `null` khi không xác định được. */
+  resubmitUntil?: Date | null;
+  now?: Date;
+};
+
+function resubmitLine(context: CorrectionDecisionContext): string {
+  const until = context.resubmitUntil;
+  if (!until)
+    return "Dữ liệu giữ nguyên như lúc niêm phong. Nếu vẫn cần điều chỉnh, bạn có thể gửi yêu cầu mới trong thời hạn cho phép.";
+  if (until.getTime() <= (context.now ?? new Date()).getTime())
+    return "Dữ liệu giữ nguyên như lúc niêm phong. Đã hết thời hạn gửi yêu cầu điều chỉnh cho bản ghi này, vui lòng liên hệ Ban giám hiệu nếu vẫn cần thay đổi.";
+  return `Dữ liệu giữ nguyên như lúc niêm phong. Nếu vẫn cần điều chỉnh, bạn có thể sửa và gửi yêu cầu mới trước ${formatVietnamDateTime(until)}.`;
+}
+
+export async function queueRecordCorrectionDecisionNotification(
+  tx: Tx,
+  correction: RecordCorrectionResponseDTO,
+  context: CorrectionDecisionContext = {},
+): Promise<number> {
+  if (correction.status !== "APPROVED" && correction.status !== "REJECTED")
+    return 0;
+  if (
+    !correction.decidedBy ||
+    correction.decidedBy.id === correction.requestedBy.id
+  )
+    return 0;
+
+  const requester = await tx.user.findFirst({
+    where: { id: correction.requestedBy.id, status: "ACTIVE" },
+    select: { email: true, fullName: true },
+  });
+  const [recipient] = normalizeRecipients(requester ? [requester] : []);
+  if (!recipient) return 0;
+
+  const approved = correction.status === "APPROVED";
+  const decider = correction.decidedBy.fullName;
+  const subject = (
+    approved
+      ? `[FoodPrint] Yêu cầu điều chỉnh ${correction.kindLabel} đã được duyệt`
+      : `[FoodPrint] Yêu cầu điều chỉnh ${correction.kindLabel} bị từ chối`
+  ).slice(0, 255);
+  const fields = [
+    { label: "Quy trình", value: correction.kindLabel },
+    { label: "Bản ghi", value: correction.recordLabel },
+    { label: "Lý do điều chỉnh", value: correction.reason },
+    { label: approved ? "Người duyệt" : "Người từ chối", value: decider },
+  ];
+  if (!approved)
+    fields.push({
+      label: "Lý do từ chối",
+      value: correction.decisionNote?.trim() || "Không ghi lý do",
+    });
+  const bullets = correction.changes.slice(0, 5).map(summarizeChangeLine);
+  if (correction.changes.length > 5)
+    bullets.push(`… và ${correction.changes.length - 5} thay đổi khác.`);
+
+  const { html, text } = renderLetterEmail(
+    {
+      title: subject,
+      preheader: approved
+        ? `${decider} đã duyệt điều chỉnh ${correction.kindLabel}: ${correction.recordLabel}`
+        : `${decider} đã từ chối điều chỉnh ${correction.kindLabel}: ${correction.recordLabel}`,
+      greeting: `Kính gửi ${recipient.fullName},`,
+      intro: [
+        approved
+          ? `${decider} đã duyệt yêu cầu điều chỉnh dữ liệu đã niêm phong mà bạn gửi.`
+          : `${decider} đã từ chối yêu cầu điều chỉnh dữ liệu đã niêm phong mà bạn gửi.`,
+      ],
+      fields,
+      bullets,
+      action: appAction("Mở FoodPrint", REQUESTER_PATHS[correction.kind]),
+      outro: [
+        approved
+          ? "Dữ liệu đã được cập nhật và bằng chứng blockchain phiên bản mới đang được ghi; bản trước vẫn được giữ trên blockchain."
+          : resubmitLine(context),
+      ],
+    },
+    { logoUrl: readEmailLogoUrl() },
+  );
+
+  const created = await tx.emailOutbox.createMany({
+    data: [
+      {
+        menuEventKey: `record-correction/${correction.id}/decision/${hash(recipient.email)}`,
+        recipientEmail: recipient.email,
+        subject,
+        html,
+        text,
+      },
+    ],
     skipDuplicates: true,
   });
   return created.count;
