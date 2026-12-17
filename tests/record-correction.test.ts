@@ -837,6 +837,16 @@ void test("quy trình 3 (lưu mẫu): sửa tủ/ngăn/số lượng mẫu STORE
   assert.equal(state.sampleLocation, "Tủ 2 – Ngăn 5");
   assert.equal(state.sampleQuantity.toString(), "150");
   assert.deepEqual(state.prepared, [`retained-samples:${sampleId}`]);
+  // Nhật ký gửi và duyệt cùng loại "Điều chỉnh hồ sơ" và nối với nhau qua id yêu cầu.
+  const logged = state.audit.filter((entry) => entry.entityId === req.id);
+  assert.deepEqual(
+    logged.map((entry) => entry.action),
+    ["SUBMIT", "APPROVE"],
+  );
+  for (const entry of logged) {
+    assert.equal(entry.entityType, "RECORD_CORRECTION");
+    assert.equal(entry.correlationId, req.id);
+  }
   assert.deepEqual(
     state.decisions.map((d) => d.status),
     ["APPROVED"],
