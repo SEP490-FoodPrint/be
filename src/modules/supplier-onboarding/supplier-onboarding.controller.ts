@@ -11,6 +11,7 @@ import {
   listQuery,
   orderPayload,
   validateAddContractItemSourceBody,
+  validateCertificationDocumentParams,
   validateContractItemSourceParams,
   validateOrderSendParams,
   validateOrderSendBody,
@@ -50,6 +51,17 @@ export const onboardingController = {
         uuid(req.params.supplierId),
       ),
     );
+  }),
+  certificationDocument: asyncHandler(async (req, res) => {
+    const params = validateCertificationDocumentParams(req.params);
+    const result = await service.supplierCertificationDocument(
+      requirePrincipal(req),
+      params.supplierId,
+      params.certificationId,
+      params.documentId,
+    );
+    res.setHeader("Cache-Control", "no-store");
+    sendSuccess(res, result);
   }),
   partners: asyncHandler(async (req, res) => {
     sendSuccess(
