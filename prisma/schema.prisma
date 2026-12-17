@@ -3387,6 +3387,7 @@ model MeasurementUnit {
   updatedAt   DateTime               @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
   aliases     MeasurementUnitAlias[]
   ingredients Ingredient[]
+  samplePolicies SchoolSampleCountUnitPolicy[]
 
   @@map("measurement_units")
   @@schema("foodprint")
@@ -3439,15 +3440,30 @@ model SchoolSamplePolicy {
   sampleGrams       Decimal  @map("sample_grams") @db.Decimal(14, 3)
   /// Sample amount for dishes whose standard unit is ml.
   sampleMilliliters Decimal  @map("sample_milliliters") @db.Decimal(14, 3)
-  /// TASK-18: sample amount for dishes whose standard unit is a count unit (quả, hộp, cái…), in that unit. Fractions allowed.
-  sampleCountUnits  Decimal  @default(1) @map("sample_count_units") @db.Decimal(14, 3)
   updatedByUserId   String   @map("updated_by_user_id") @db.Uuid
   createdAt         DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
   updatedAt         DateTime @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
   school            School   @relation(fields: [schoolId], references: [id], onDelete: Restrict, onUpdate: NoAction)
   updatedByUser     User     @relation("school_sample_policies_updated_by__users", fields: [updatedByUserId], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  /// TASK-35: per count-unit sample amounts; a count unit without a row uses 1.
+  countUnits        SchoolSampleCountUnitPolicy[]
 
   @@map("school_sample_policies")
+  @@schema("foodprint")
+}
+
+/// TASK-35: sample amount for dishes whose standard unit is this count unit (quả, hộp, cái…), in that unit. Fractions allowed.
+model SchoolSampleCountUnitPolicy {
+  schoolId          String             @map("school_id") @db.Uuid
+  measurementUnitId String             @map("measurement_unit_id") @db.Uuid
+  sampleQuantity    Decimal            @map("sample_quantity") @db.Decimal(14, 3)
+  createdAt         DateTime           @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt         DateTime           @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+  policy            SchoolSamplePolicy @relation(fields: [schoolId], references: [schoolId], onDelete: Restrict, onUpdate: NoAction)
+  measurementUnit   MeasurementUnit    @relation(fields: [measurementUnitId], references: [id], onDelete: Restrict, onUpdate: NoAction)
+
+  @@id([schoolId, measurementUnitId])
+  @@map("school_sample_count_unit_policies")
   @@schema("foodprint")
 }
 

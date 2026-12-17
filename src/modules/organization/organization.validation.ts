@@ -6,6 +6,7 @@ import {
   parse,
 } from "../../utils/directory-validation";
 import { z } from "zod";
+import { requestUuidSchema } from "../../utils/request-validation";
 import { HttpError } from "../../utils/http-error";
 
 export interface OrganizationValidationIssue {
@@ -86,7 +87,22 @@ function sampleAmount(label: string) {
 export const samplePolicyBodySchema = z.strictObject({
   sampleGrams: sampleAmount("Lượng mẫu theo gam"),
   sampleMilliliters: sampleAmount("Lượng mẫu theo mililít"),
-  sampleCountUnits: sampleAmount("Lượng mẫu theo đơn vị đếm").optional(),
+  // TASK-35: mức riêng của từng đơn vị đếm; đơn vị không gửi lên giữ nguyên mức đã lưu.
+  countUnits: z
+    .array(
+      z.strictObject({
+        unitId: requestUuidSchema,
+        quantity: sampleAmount("Lượng mẫu theo đơn vị đếm"),
+      }),
+      { error: "Danh sách mức mẫu theo đơn vị đếm không hợp lệ" },
+    )
+    .max(200, { error: "Danh sách mức mẫu theo đơn vị đếm quá dài" })
+    .refine(
+      (items) =>
+        new Set(items.map((item) => item.unitId)).size === items.length,
+      { error: "Mỗi đơn vị đếm chỉ được khai báo một lần" },
+    )
+    .optional(),
 });
 
 function positiveIntegerQuery(name: string, fallback: number) {

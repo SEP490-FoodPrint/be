@@ -34,6 +34,15 @@ const board: AuthPrincipal = {
   permissions: ["school_sample_policy.manage"],
 };
 
+const BOX = "20000000-0000-4000-8000-000000000001";
+const PIECE = "20000000-0000-4000-8000-000000000002";
+const FRUIT = "20000000-0000-4000-8000-000000000003";
+const countUnits = [
+  { id: PIECE, symbol: "cái", name: "Cái" },
+  { id: BOX, symbol: "hộp", name: "Hộp" },
+  { id: FRUIT, symbol: "quả", name: "Quả" },
+];
+
 const serviceWithRow = (row: unknown, seen: unknown[] = []) =>
   createOrganizationService(undefined, () =>
     Promise.resolve({
@@ -41,6 +50,12 @@ const serviceWithRow = (row: unknown, seen: unknown[] = []) =>
         findUnique: (args: { where: unknown }) => {
           seen.push(args.where);
           return Promise.resolve(row);
+        },
+      },
+      measurementUnit: {
+        findMany: (args: { where: unknown }) => {
+          seen.push(args.where);
+          return Promise.resolve(countUnits);
         },
       },
     } as unknown as PrismaClient),
@@ -55,9 +70,13 @@ void test("sample policy body: strict, positive, at most 3 decimals; below minim
     validateSamplePolicy({
       sampleGrams: 100,
       sampleMilliliters: 150,
-      sampleCountUnits: 0.5,
+      countUnits: [{ unitId: BOX.toUpperCase(), quantity: 0.5 }],
     }),
-    { sampleGrams: "100", sampleMilliliters: "150", sampleCountUnits: "0.5" },
+    {
+      sampleGrams: "100",
+      sampleMilliliters: "150",
+      countUnits: [{ unitId: BOX, quantity: "0.5" }],
+    },
   );
   for (const body of [
     {},
@@ -71,26 +90,60 @@ void test("sample policy body: strict, positive, at most 3 decimals; below minim
     { sampleGrams: null, sampleMilliliters: 150 },
     { sampleGrams: 1000000000, sampleMilliliters: 150 },
     { sampleGrams: 100, sampleMilliliters: 150, schoolId: board.schoolId },
-    { sampleGrams: 100, sampleMilliliters: 150, sampleCountUnits: 0 },
-    { sampleGrams: 100, sampleMilliliters: 150, sampleCountUnits: -1 },
-    { sampleGrams: 100, sampleMilliliters: 150, sampleCountUnits: "0.1234" },
-    { sampleGrams: 100, sampleMilliliters: 150, sampleCountUnits: null },
+    { sampleGrams: 100, sampleMilliliters: 150, sampleCountUnits: 1 },
+    { sampleGrams: 100, sampleMilliliters: 150, countUnits: null },
+    {
+      sampleGrams: 100,
+      sampleMilliliters: 150,
+      countUnits: [{ unitId: BOX, quantity: 0 }],
+    },
+    {
+      sampleGrams: 100,
+      sampleMilliliters: 150,
+      countUnits: [{ unitId: BOX, quantity: -1 }],
+    },
+    {
+      sampleGrams: 100,
+      sampleMilliliters: 150,
+      countUnits: [{ unitId: BOX, quantity: "0.1234" }],
+    },
+    {
+      sampleGrams: 100,
+      sampleMilliliters: 150,
+      countUnits: [{ unitId: "hộp", quantity: 1 }],
+    },
+    { sampleGrams: 100, sampleMilliliters: 150, countUnits: [{ unitId: BOX }] },
+    {
+      sampleGrams: 100,
+      sampleMilliliters: 150,
+      countUnits: [
+        { unitId: BOX, quantity: 1 },
+        { unitId: BOX.toUpperCase(), quantity: 2 },
+      ],
+    },
   ])
     assert.throws(() => validateSamplePolicy(body), isHttp(400));
 });
 
-void test("sample policy defaults to 100 g, 150 ml and 1 count unit for the session school", async () => {
+void test("sample policy defaults to 100 g, 150 ml and 1 per active count unit for the session school", async () => {
   const seen: unknown[] = [];
   assert.deepEqual(await serviceWithRow(null, seen).getSamplePolicy(board), {
     sampleGrams: "100",
     sampleMilliliters: "150",
-    sampleCountUnits: "1",
+    countUnits: [
+      { unitId: PIECE, symbol: "cái", name: "Cái", quantity: "1" },
+      { unitId: BOX, symbol: "hộp", name: "Hộp", quantity: "1" },
+      { unitId: FRUIT, symbol: "quả", name: "Quả", quantity: "1" },
+    ],
     isDefault: true,
     updatedAt: null,
     updatedBy: null,
     warnings: [],
   });
-  assert.deepEqual(seen, [{ schoolId: board.schoolId }]);
+  assert.deepEqual(seen, [
+    { schoolId: board.schoolId },
+    { group: "COUNT", status: "ACTIVE" },
+  ]);
 });
 
 void test("sample policy maps saved values and warns below the minimum", async () => {
@@ -98,20 +151,35 @@ void test("sample policy maps saved values and warns below the minimum", async (
     await serviceWithRow({
       sampleGrams: new Prisma.Decimal("80.500"),
       sampleMilliliters: new Prisma.Decimal("180"),
-      sampleCountUnits: new Prisma.Decimal("0.500"),
+      countUnits: [
+        {
+          measurementUnitId: BOX,
+          sampleQuantity: new Prisma.Decimal("0.500"),
+          measurementUnit: { symbol: "hộp" },
+        },
+        {
+          measurementUnitId: FRUIT,
+          sampleQuantity: new Prisma.Decimal("2"),
+          measurementUnit: { symbol: "quả" },
+        },
+      ],
       updatedAt: new Date("2026-11-24T01:00:00.000Z"),
       updatedByUser: { fullName: "Người cập nhật" },
     }).getSamplePolicy(board),
     {
       sampleGrams: "80.5",
       sampleMilliliters: "180",
-      sampleCountUnits: "0.5",
+      countUnits: [
+        { unitId: PIECE, symbol: "cái", name: "Cái", quantity: "1" },
+        { unitId: BOX, symbol: "hộp", name: "Hộp", quantity: "0.5" },
+        { unitId: FRUIT, symbol: "quả", name: "Quả", quantity: "2" },
+      ],
       isDefault: false,
       updatedAt: "2026-11-24T01:00:00.000Z",
       updatedBy: "Người cập nhật",
       warnings: [
         "Thấp hơn mức tối thiểu 100 g theo QĐ 1246/QĐ-BYT",
-        "Thấp hơn 1 đơn vị (nguyên một quả/hộp/cái)",
+        "Thấp hơn 1 đơn vị (nguyên một quả/hộp/cái): hộp",
       ],
     },
   );
@@ -170,13 +238,13 @@ void test("sample policy routes require the permission and validate the body", a
   const zeroCount = await patch({
     sampleGrams: 100,
     sampleMilliliters: 150,
-    sampleCountUnits: 0,
+    countUnits: [{ unitId: BOX, quantity: 0 }],
   });
   assert.equal(zeroCount.status, 400);
   const errorBody = (await zeroCount.json()) as { error: { fields: unknown } };
   assert.deepEqual(errorBody.error.fields, [
     {
-      field: "sampleCountUnits",
+      field: "countUnits.0.quantity",
       message:
         "Lượng mẫu theo đơn vị đếm phải lớn hơn 0 và có tối đa 3 chữ số thập phân",
     },
