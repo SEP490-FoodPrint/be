@@ -838,3 +838,119 @@ void test("TC7: nấu chung (COMBINE_LOTS) Đợt 1: một lô cho cả hai kh�
     ],
   );
 });
+
+void test("TASK-17: lô nấu chung chia nguyên liệu theo suất × định lượng khi khẩu phần khác nhau giữa khối", () => {
+  const linesA = [
+    { ingredientId: "beef", quantityPerPortion: "40", unit: "g" },
+  ];
+  const linesB = [
+    { ingredientId: "beef", quantityPerPortion: "50", unit: "g" },
+  ];
+  const menu = (id: string, gradeId: string) => ({
+    id,
+    WeeklyMenu: { isSchoolWide: false, grades: [{ gradeId }] },
+    menuDayDishes: [
+      { dishId: "dish", mealType: "LUNCH", Dish: { name: "Bò" } },
+    ],
+    portionGroups: [],
+  });
+  const demand = (id: string, gradeId: string, totalPortions: number) => ({
+    id,
+    mealType: "LUNCH",
+    totalPortions,
+    status: "FINALIZED",
+    Class: { id: "class-" + id, name: id, gradeId, grade: { name: gradeId } },
+    dailyAllergyPortions: [],
+    portionGroups: [],
+    MealAllocation: null,
+  });
+  const link = (menuDayId: string, portions: number, grams: number) => ({
+    menuDayId,
+    plannedPortions: D(portions),
+    MenuDayDish: {
+      ingredients: [
+        { ingredientId: "beef", quantityPerPortion: D(grams), unit: "g" },
+      ],
+    },
+  });
+  // 4 400 g = K1–3 60 suất × 40 g + K4–5 40 suất × 50 g.
+  const data = {
+    day: {
+      menus: [menu("menu-a", "grade-13"), menu("menu-b", "grade-45")],
+      demands: [demand("1A", "grade-13", 60), demand("4A", "grade-45", 40)],
+      batches: [],
+    },
+    batches: [
+      {
+        id: "shared",
+        menuDayId: "menu-a",
+        batchNumber: 1,
+        status: "COMPLETED",
+        dishes: [
+          {
+            dishId: "dish",
+            allocationRecipeSnapshot: {
+              version: 1,
+              profiles: [
+                { gradeId: "grade-13", lines: linesA },
+                { gradeId: "grade-45", lines: linesB },
+              ],
+              fallback: linesA,
+            },
+            menuDishes: [link("menu-a", 60, 40), link("menu-b", 40, 50)],
+            retainedFoodSamples: [{ id: "sample" }],
+          },
+        ],
+        cookingBatchLots: [
+          {
+            dishId: "dish",
+            ingredientLotId: "lot",
+            quantityUsed: D(4400),
+            unit: "g",
+            IngredientLot: {
+              DeliveryItem: {
+                IngredientEntry: { ingredientId: "beef" },
+                SupplyRequestItem: null,
+              },
+            },
+          },
+        ],
+      },
+    ],
+    allocations: [],
+  };
+  const input = { mealType: "LUNCH" as const, priorityClassIds: [] };
+  const suggested = buildMaterialPlan(data as never, "2026-12-15", input);
+  const allocated = (plan: typeof suggested, demandId: string) =>
+    plan.totals.find((row) => row.demandId === demandId)?.allocatedPortions;
+  assert.equal(allocated(suggested, "1A"), "60.00");
+  assert.equal(allocated(suggested, "4A"), "40.00");
+  const edit = (portionsA: string) =>
+    buildMaterialPlan(data as never, "2026-12-15", input, {
+      rows: [
+        {
+          demandId: "1A",
+          dishId: "dish",
+          batchId: "shared",
+          allocatedPortions: portionsA,
+        },
+        {
+          demandId: "4A",
+          dishId: "dish",
+          batchId: "shared",
+          allocatedPortions: "40",
+        },
+      ],
+      previous: [],
+      complete: false,
+    });
+  const edited = edit("60");
+  assert.equal(allocated(edited, "1A"), "60.00");
+  assert.equal(allocated(edited, "4A"), "40.00");
+  // Giới hạn theo khối giữ nguyên: K1–3 không lấy phần của K4–5.
+  data.day.demands[0].totalPortions = 61;
+  assert.throws(
+    () => edit("61"),
+    /Lô không đủ nguyên liệu cho số suất đã chỉnh/,
+  );
+});

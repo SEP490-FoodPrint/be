@@ -363,9 +363,33 @@ export function buildMaterialPlan(
               },
             ];
           }
-          // Lô nấu chung nhiều thực đơn: mỗi thực đơn chỉ dùng phần theo suất dòng nối, trừ phần lớp của
-          // thực đơn đó đã khóa (cooking-batch-shared-planning, giới hạn theo khối).
-          return links.map((link) => {
+          // Lô nấu chung nhiều thực đơn: mỗi thực đơn chỉ dùng phần của mình, trừ phần lớp của thực đơn đó
+          // đã khóa (cooking-batch-shared-planning, giới hạn theo khối). Phần nguyên liệu theo suất × định lượng
+          // của thực đơn (khẩu phần khác nhau giữa khối); thiếu định lượng thì theo tỉ lệ suất.
+          const perPortion = links.map((link) => {
+            const line = link.MenuDayDish?.ingredients.find(
+              (row) => row.ingredientId === ingredientId,
+            );
+            if (!line) return null;
+            const amount = canonicalAmount(
+              line.quantityPerPortion.toString(),
+              line.unit,
+            );
+            return amount.unit === normalized.unit && amount.quantity.gt(0)
+              ? amount.quantity
+              : null;
+          });
+          const weights = links.map((link, index) => {
+            const portion = perPortion[index];
+            return perPortion.every((value) => value !== null) && portion
+              ? new Prisma.Decimal(link.plannedPortions).mul(portion)
+              : new Prisma.Decimal(link.plannedPortions);
+          });
+          const weightTotal = weights.reduce(
+            (sum, value) => sum.add(value),
+            new Prisma.Decimal(0),
+          );
+          return links.map((link, index) => {
             const usedByMenu = locked
               .filter((a) => lockedMenu.get(a.id) === link.menuDayId)
               .flatMap((a) => a.mealAllocationBatches)
@@ -384,8 +408,8 @@ export function buildMaterialPlan(
                 new Prisma.Decimal(0),
               );
             const share = normalized.quantity
-              .mul(link.plannedPortions)
-              .div(linkTotal)
+              .mul(weights[index])
+              .div(weightTotal)
               .toDecimalPlaces(9, Prisma.Decimal.ROUND_DOWN);
             return {
               ...source,

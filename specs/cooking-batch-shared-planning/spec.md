@@ -46,7 +46,7 @@
 - **FR-005**: Giữ/kéo dài gia vị dùng chung theo từng thực đơn; phần mẫu gia vị của lô chung lấy một lần từ thực đơn chính.
 - **FR-006**: Đợt 2: lô Đợt 1 để gộp, phần dư Đợt 1 tìm theo mọi thực đơn của nhóm; gộp phần Đợt 2 cập nhật suất dòng nối theo suất Đợt 2 từng thực đơn.
 - **FR-007**: Các chỗ còn đọc lô theo `menu_day_id` khi cần biết lô phục vụ thực đơn nào (kiểm tra lô đã có trong bữa, trừ gia vị khi hoàn thành, trạng thái gia vị, phần dư theo lô, cảnh báo kho, gán lô theo thực đơn) dùng bảng nối.
-- **FR-008**: Phân bổ theo nguyên liệu chia nguồn của lô phục vụ nhiều thực đơn theo tỉ lệ suất dòng nối; lớp chỉ dùng phần của thực đơn mình. Công thức dự phòng lấy theo thực đơn của lớp.
+- **FR-008**: Phân bổ theo nguyên liệu chia nguồn của lô phục vụ nhiều thực đơn theo suất dòng nối × định lượng/suất của thực đơn (thiếu định lượng thì theo tỉ lệ suất); lớp chỉ dùng phần của thực đơn mình. Công thức dự phòng lấy theo thực đơn của lớp.
 - **FR-009**: Payload `COOKING_COMPLETED` của lô phục vụ nhiều thực đơn có `v = 2` và danh sách thực đơn; lô một thực đơn giữ nguyên định dạng v1.
 - **FR-010**: Không đổi schema, API, quyền, thông báo lỗi.
 
