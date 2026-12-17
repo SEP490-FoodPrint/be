@@ -512,6 +512,72 @@ void test("menu search, status and dates combine with school scope for both page
   assert.equal(result.pagination.totalItems, 7);
 });
 
+void test("kitchen batch list returns every menu a shared batch serves from the join table", async () => {
+  const menuA = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+  const menuB = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+  const batchRow = (
+    id: string,
+    menuDishes: { menuDayId: string }[] | undefined,
+  ) => ({
+    id,
+    batchCode: `FP-CB-${id}`,
+    batchNumber: 1,
+    batchGroupId: "group",
+    BatchGroup: { id: "group", batchCode: "FP-BG-00001", supplyRoundId: null },
+    menuDayId: menuA,
+    dishId: "dish",
+    mealType: "LUNCH",
+    cookingModeApplied: "SEPARATE_BY_LOT",
+    status: "COMPLETED",
+    plannedPortions: null,
+    note: null,
+    confirmedAt: null,
+    completedAt: null,
+    createdAt: new Date("2026-12-18T01:00:00Z"),
+    updatedAt: new Date("2026-12-18T01:00:00Z"),
+    Dish: { name: "Thịt kho tàu" },
+    MenuDay: { menuDate: new Date("2026-12-18T00:00:00Z") },
+    cookingBatchLots: [],
+    RetainedFoodSample: [],
+    dishes: [
+      {
+        dishId: "dish",
+        plannedPortions: null,
+        sampleQuantity: null,
+        Dish: { name: "Thịt kho tàu" },
+        ...(menuDishes ? { menuDishes } : {}),
+      },
+    ],
+  });
+  const tx = {
+    cookingBatch: {
+      findMany: () =>
+        Promise.resolve([
+          // Mẻ nấu chung 2 khối: thực đơn chính là A nhưng phục vụ cả A và B.
+          batchRow("shared", [{ menuDayId: menuB }, { menuDayId: menuA }]),
+          // Mẻ cũ chưa có dòng nối: chỉ phục vụ thực đơn chính.
+          batchRow("legacy", undefined),
+        ]),
+      count: () => Promise.resolve(2),
+    },
+  };
+  const db = {
+    $transaction: (operation: (client: typeof tx) => Promise<unknown>) =>
+      operation(tx),
+  };
+  const service = createKitchenService(undefined, () =>
+    Promise.resolve(db as never),
+  );
+  const result = await service.list(validateKitchenFilters({}), principal);
+  assert.deepEqual(
+    result.items.map((item) => [item.menuDayId, item.menuDayIds]),
+    [
+      [menuA, [menuA, menuB]],
+      [menuA, [menuA]],
+    ],
+  );
+});
+
 void test("kitchen date ranges are inclusive, override single date, and remain identical in list and KPI queries", async () => {
   const calls: { operation: string; args: Record<string, unknown> }[] = [];
   const transactionOptions: Record<string, unknown>[] = [];

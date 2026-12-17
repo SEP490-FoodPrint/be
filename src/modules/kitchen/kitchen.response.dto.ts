@@ -36,7 +36,10 @@ export interface CookingBatchDetailDTO {
   id: string;
   batchCode: string;
   batchNumber?: number | null;
+  /** Thực đơn chính của mẻ; không dùng để biết mẻ phục vụ thực đơn nào. */
   menuDayId: string;
+  /** Mọi thực đơn mẻ phục vụ (bảng nối); mẻ nấu chung nhiều khối có nhiều phần tử. */
+  menuDayIds: string[];
   dishId: string | null;
   batchGroupId: string;
   BatchGroup: { id: string; batchCode: string; supplyRoundId?: string };
@@ -130,7 +133,10 @@ export interface CookingBatchSummaryDTO {
   id: string;
   batchCode: string;
   batchNumber?: number | null;
+  /** Thực đơn chính của mẻ; không dùng để biết mẻ phục vụ thực đơn nào. */
   menuDayId: string;
+  /** Mọi thực đơn mẻ phục vụ (bảng nối); mẻ nấu chung nhiều khối có nhiều phần tử. */
+  menuDayIds: string[];
   dishId: string | null;
   batchGroupId: string;
   BatchGroup: { id: string; batchCode: string; supplyRoundId?: string };
