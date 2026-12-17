@@ -8,7 +8,10 @@ import {
   type RecordCorrectionRepository,
 } from "../src/modules/record-correction/record-correction.repository";
 import { createRecordCorrectionService } from "../src/modules/record-correction/record-correction.service";
-import { queueRecordCorrectionNotification } from "../src/modules/record-correction/record-correction.notification";
+import {
+  queueRecordCorrectionDecisionNotification,
+  queueRecordCorrectionNotification,
+} from "../src/modules/record-correction/record-correction.notification";
 import { summaryOf } from "../src/modules/record-correction/record-correction.summary";
 import {
   validateCorrectionCreate,
@@ -197,6 +200,11 @@ function world(at = "2026-12-02T12:00:00.000Z") {
     rows: new Map<string, Record<string, unknown>>(),
     prepared: [] as string[],
     audit: [] as AuditEntry[],
+    decisions: [] as {
+      status: string;
+      decisionNote: string | null;
+      resubmitUntil: Date | null | undefined;
+    }[],
   };
 
   let sequence = 0;
@@ -494,7 +502,15 @@ function world(at = "2026-12-02T12:00:00.000Z") {
           Supplier: { name: "NCC A" },
           School: { name: "Trường A" },
         },
-        retainedFoodSample: null,
+        retainedFoodSample:
+          data.kind === "RETAINED_SAMPLE"
+            ? {
+                sampledAt: state.sampleSampledAt,
+                storageLocation: state.sampleLocation,
+                CookingBatch: null,
+                CookingBatchDish: null,
+              }
+            : null,
         cookingBatch: null,
       };
       state.rows.set(id, row);
@@ -594,6 +610,14 @@ function world(at = "2026-12-02T12:00:00.000Z") {
         state.audit.push(entry);
         return Promise.resolve();
       },
+    },
+    notifyDecision: (_tx, dto, context) => {
+      state.decisions.push({
+        status: dto.status,
+        decisionNote: dto.decisionNote,
+        resubmitUntil: context?.resubmitUntil,
+      });
+      return Promise.resolve(1);
     },
   });
 
@@ -813,6 +837,157 @@ void test("quy trình 3 (lưu mẫu): sửa tủ/ngăn/số lượng mẫu STORE
   assert.equal(state.sampleLocation, "Tủ 2 – Ngăn 5");
   assert.equal(state.sampleQuantity.toString(), "150");
   assert.deepEqual(state.prepared, [`retained-samples:${sampleId}`]);
+  assert.deepEqual(
+    state.decisions.map((d) => d.status),
+    ["APPROVED"],
+  );
+});
+
+void test("BGH từ chối -> báo người gửi kèm lý do và hạn gửi lại (lúc niêm phong + 2 ngày); gửi lại được ngay", async () => {
+  const { service, state } = world();
+  const first = await service.create(
+    {
+      kind: "RETAINED_SAMPLE",
+      recordId: sampleId,
+      reason: "Ghi nhầm ngăn",
+      storageUnitId: unit2Id,
+      storageLocation: "Ngăn 5",
+    },
+    kitchen,
+  );
+  await service.reject(first.id, "Ngăn 5 không phải tủ lạnh", board);
+  assert.equal(state.decisions.length, 1);
+  assert.equal(state.decisions[0].status, "REJECTED");
+  assert.equal(state.decisions[0].decisionNote, "Ngăn 5 không phải tủ lạnh");
+  assert.equal(
+    state.decisions[0].resubmitUntil?.toISOString(),
+    new Date(sealedAt.getTime() + 2 * 86_400_000).toISOString(),
+  );
+
+  // Bị từ chối không khóa bản ghi: người gửi sửa và gửi lại trong thời hạn
+  const again = await service.create(
+    {
+      kind: "RETAINED_SAMPLE",
+      recordId: sampleId,
+      reason: "Ghi nhầm ngăn, chuyển ngăn 6",
+      storageUnitId: unit2Id,
+      storageLocation: "Ngăn 6",
+    },
+    kitchen,
+  );
+  assert.equal(again.status, "PENDING");
+});
+
+void test("email kết quả duyệt: gửi người gửi khi duyệt/từ chối, kèm lý do và hạn gửi lại", async () => {
+  const previousClientUrl = process.env.CLIENT_URL;
+  process.env.CLIENT_URL = "http://localhost:3001";
+  const queued: {
+    menuEventKey: string;
+    recipientEmail: string;
+    subject: string;
+    html: string;
+    text: string;
+  }[] = [];
+  let requester: { email: string | null; fullName: string } | null = {
+    email: "Bep@School.edu.vn",
+    fullName: "Nhân viên bếp",
+  };
+  const fakeTx = {
+    user: { findFirst: () => Promise.resolve(requester) },
+    emailOutbox: {
+      createMany: ({ data }: { data: typeof queued }) => {
+        queued.push(...data);
+        return Promise.resolve({ count: data.length });
+      },
+    },
+  } as unknown as Prisma.TransactionClient;
+  const rejected = {
+    id: "00000000-0000-4000-8000-000000000997",
+    kind: "RETAINED_SAMPLE" as const,
+    kindLabel: "Lưu mẫu thức ăn",
+    recordId: sampleId,
+    recordLabel: "Mẫu Cơm trắng",
+    sealedAt: null,
+    status: "REJECTED" as const,
+    reason: "Ghi nhầm ngăn",
+    changes: [],
+    requestedBy: {
+      id: "00000000-0000-4000-8000-0000000000k1",
+      fullName: "Nhân viên bếp",
+    },
+    requestedAt: "2026-12-15T03:00:00.000Z",
+    decidedBy: {
+      id: "00000000-0000-4000-8000-0000000000b1",
+      fullName: "Hiệu trưởng",
+    },
+    decidedAt: "2026-12-15T09:00:00.000Z",
+    decisionNote: "Ngăn 5 không phải tủ lạnh",
+    baseProof: null,
+    newProof: null,
+    allowedActions: [],
+  };
+  const now = new Date("2026-12-16T09:00:00.000Z");
+
+  try {
+    assert.equal(
+      await queueRecordCorrectionDecisionNotification(fakeTx, rejected, {
+        resubmitUntil: new Date("2026-12-17T03:00:00.000Z"),
+        now,
+      }),
+      1,
+    );
+    assert.equal(queued[0].recipientEmail, "bep@school.edu.vn");
+    assert.match(queued[0].subject, /Lưu mẫu thức ăn bị từ chối/);
+    assert.match(queued[0].text, /Lý do từ chối/);
+    assert.match(queued[0].text, /Ngăn 5 không phải tủ lạnh/);
+    assert.match(queued[0].text, /trước 10:00/);
+    assert.match(queued[0].text, /17\/12\/2026/);
+    assert.match(queued[0].html, /http:\/\/localhost:3001\/school\/samples/);
+
+    // Quá hạn: báo hết thời hạn, không hứa gửi lại
+    await queueRecordCorrectionDecisionNotification(
+      fakeTx,
+      { ...rejected, id: "00000000-0000-4000-8000-000000000996" },
+      { resubmitUntil: new Date("2026-12-16T08:00:00.000Z"), now },
+    );
+    assert.match(queued[1].text, /Đã hết thời hạn/);
+
+    // Duyệt: không có dòng lý do từ chối
+    await queueRecordCorrectionDecisionNotification(fakeTx, {
+      ...rejected,
+      id: "00000000-0000-4000-8000-000000000995",
+      status: "APPROVED",
+      decisionNote: null,
+    });
+    assert.match(queued[2].subject, /đã được duyệt/);
+    assert.doesNotMatch(queued[2].text, /Lý do từ chối/);
+
+    // Bỏ qua: còn chờ duyệt, người gửi tự quyết, người gửi ngừng hoạt động
+    assert.equal(
+      await queueRecordCorrectionDecisionNotification(fakeTx, {
+        ...rejected,
+        status: "PENDING",
+        decidedBy: null,
+      }),
+      0,
+    );
+    assert.equal(
+      await queueRecordCorrectionDecisionNotification(fakeTx, {
+        ...rejected,
+        decidedBy: rejected.requestedBy,
+      }),
+      0,
+    );
+    requester = null;
+    assert.equal(
+      await queueRecordCorrectionDecisionNotification(fakeTx, rejected),
+      0,
+    );
+    assert.equal(queued.length, 3);
+  } finally {
+    if (previousClientUrl === undefined) delete process.env.CLIENT_URL;
+    else process.env.CLIENT_URL = previousClientUrl;
+  }
 });
 
 void test("quy trình 4 (phân bổ): đổi phân bổ giữa 2 lớp -> BGH duyệt; chặn khi lớp đã xác nhận nhận suất hoặc có khiếu nại", async () => {

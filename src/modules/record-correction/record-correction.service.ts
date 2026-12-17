@@ -45,7 +45,9 @@ import type {
 import { summaryOf } from "./record-correction.summary";
 import type { RecordPhoto } from "../../utils/record-photo";
 import {
+  queueRecordCorrectionDecisionNotification,
   queueRecordCorrectionNotification,
+  type CorrectionDecisionContext,
   type CorrectionNotificationTarget,
 } from "./record-correction.notification";
 
@@ -130,12 +132,19 @@ export type RecordCorrectionNotifier = (
   target: CorrectionNotificationTarget,
 ) => Promise<number>;
 
+export type RecordCorrectionDecisionNotifier = (
+  tx: Prisma.TransactionClient,
+  correction: RecordCorrectionResponseDTO,
+  context?: CorrectionDecisionContext,
+) => Promise<number>;
+
 export type RecordCorrectionServiceOptions = {
   repository?: RecordCorrectionRepository;
   proofs?: ProofService;
   now?: () => Date;
   audit?: AuditLogWriter;
   notify?: RecordCorrectionNotifier | null;
+  notifyDecision?: RecordCorrectionDecisionNotifier | null;
 };
 
 type Tx = Prisma.TransactionClient;
@@ -340,6 +349,58 @@ export function createRecordCorrectionService(
         ? null
         : queueRecordCorrectionNotification
       : options.notify;
+  const notifyDecision =
+    options.notifyDecision === undefined
+      ? options.repository
+        ? null
+        : queueRecordCorrectionDecisionNotification
+      : options.notifyDecision;
+
+  /**
+   * Mốc bắt đầu thời hạn điều chỉnh của bản ghi, cùng cách tính lúc gửi yêu cầu;
+   * `null` khi không xác định được (email từ chối khi đó chỉ nói chung "trong thời hạn").
+   */
+  async function correctionWindowStart(
+    tx: Tx,
+    row: CorrectionRow,
+    schoolId: string,
+  ): Promise<Date | null> {
+    if (row.kind === "RETAINED_SAMPLE")
+      return row.retainedFoodSample?.sampledAt ?? null;
+    if (row.kind === "COOKING_BATCH")
+      return row.cookingBatch?.completedAt ?? null;
+    if (row.kind === "DELIVERY_INSPECTION")
+      return row.delivery?.receivedAt ?? null;
+    if (row.kind === "MEAL_DISTRIBUTION" && row.subjectDate && row.mealType) {
+      const data = await repository.readMealDistribution(
+        tx,
+        schoolId,
+        row.subjectDate,
+        row.mealType,
+      );
+      return (
+        data.allocations
+          .map((a) => a.distributedAt)
+          .filter((d): d is Date => d !== null)
+          .sort((a, b) => a.getTime() - b.getTime())[0] ?? null
+      );
+    }
+    return null;
+  }
+
+  async function rejectContext(
+    tx: Tx,
+    row: CorrectionRow,
+    schoolId: string,
+  ): Promise<CorrectionDecisionContext> {
+    const start = await correctionWindowStart(tx, row, schoolId);
+    return {
+      resubmitUntil: start
+        ? new Date(start.getTime() + CORRECTION_WINDOW_DAYS * DAY_MS)
+        : null,
+      now: now(),
+    };
+  }
 
   type DeclarationDelivery = NonNullable<
     Awaited<ReturnType<RecordCorrectionRepository["readDeliveryForSupplier"]>>
@@ -1482,7 +1543,9 @@ export function createRecordCorrectionService(
             );
             if (ref) await repository.setNewProof(tx, id, ref.id);
             const updated = (await repository.find(tx, id, { supplierId }))!;
-            return toDTO(updated, actor);
+            const dto = toDTO(updated, actor);
+            if (notifyDecision) await notifyDecision(tx, dto);
+            return dto;
           },
         );
         proofs.scheduleAnchor(ref);
@@ -1783,7 +1846,9 @@ export function createRecordCorrectionService(
             schoolId,
             auditOf(updated, "APPROVE", "Duyệt", updated.reason),
           );
-          return toDTO(updated, actor);
+          const dto = toDTO(updated, actor);
+          if (notifyDecision) await notifyDecision(tx, dto);
+          return dto;
         },
       );
       proofs.scheduleAnchor(ref);
@@ -1819,7 +1884,9 @@ export function createRecordCorrectionService(
             if (decided !== 1)
               throw new HttpError(409, "Yêu cầu đã được xử lý.");
             const rejected = (await repository.find(tx, id, { supplierId }))!;
-            return toDTO(rejected, actor);
+            const dto = toDTO(rejected, actor);
+            if (notifyDecision) await notifyDecision(tx, dto);
+            return dto;
           },
         );
       }
@@ -1850,7 +1917,14 @@ export function createRecordCorrectionService(
             schoolId,
             auditOf(rejected, "REJECT", "Từ chối", note),
           );
-          return toDTO(rejected, actor);
+          const dto = toDTO(rejected, actor);
+          if (notifyDecision)
+            await notifyDecision(
+              tx,
+              dto,
+              await rejectContext(tx, rejected, schoolId),
+            );
+          return dto;
         },
       );
     },
