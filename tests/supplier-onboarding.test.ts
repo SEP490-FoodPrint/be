@@ -16,7 +16,9 @@ import {
 } from "../src/modules/supplier-onboarding/supplier-onboarding.validation";
 import {
   assertContractManager,
+  createContractDraftService,
   createOrderIntakeService,
+  nextContractNumber,
 } from "../src/modules/supplier-onboarding/supplier-onboarding.service";
 import { supplierOrderRepository } from "../src/modules/supplier-onboarding/supplier-onboarding.repository";
 import type { Prisma } from "../src/generated/prisma/client";
@@ -758,4 +760,79 @@ void test("Đợt 1 theo ngày không bị chặn khi trường chọn xác nh�
       String((weeklyError as Error | undefined)?.message ?? ""),
     ),
   );
+});
+
+void test("saveDraft tự sinh số hợp đồng khi tạo mới và giữ nguyên số cũ khi cập nhật không gửi number", async () => {
+  const createdData: Array<Record<string, unknown>> = [];
+  const updatedData: Array<Record<string, unknown>> = [];
+  const mockTx = {
+    supplier: { findFirst: () => Promise.resolve({ id }) },
+    supplierContract: {
+      findMany: () => Promise.resolve([{ number: "HD-20261218-01" }]),
+      findFirst: () =>
+        Promise.resolve({
+          id,
+          schoolId: testStaff.schoolId,
+          status: "DRAFT",
+          revision: 1,
+          number: "HD-20261218-02",
+        }),
+      create: ({ data }: { data: Record<string, unknown> }) => {
+        createdData.push(data);
+        return Promise.resolve({ id });
+      },
+      update: ({ data }: { data: Record<string, unknown> }) => {
+        updatedData.push(data);
+        return Promise.resolve({ id });
+      },
+    },
+  };
+  const service = createContractDraftService({
+    write: (principal, _supplierId, operation) =>
+      operation(mockTx as never, principal, principal.schoolId!),
+    findContract: () => Promise.resolve({ supplierId: id } as never),
+    getContract: (_principal, contractId) =>
+      Promise.resolve({ id: contractId } as never),
+    validateScope: () => Promise.resolve(),
+    syncDraftItemsAndSources: () => Promise.resolve(),
+  });
+
+  const next = await nextContractNumber(
+    mockTx as never,
+    testStaff.schoolId!,
+    id,
+    new Date("2026-12-18T00:00:00.000Z"),
+  );
+  assert.equal(next, "HD-20261218-02");
+
+  await service.saveDraft(
+    testStaff,
+    contractPayload(
+      {
+        supplierId: id,
+        signedOn: "2026-12-18",
+        startsOn: "2026-12-18",
+        endsOn: "2027-12-18",
+        items: [{ ingredientId: id, handlingType: "DIRECT_USE" }],
+      },
+      true,
+    ),
+  );
+  assert.equal(createdData[0].number, "HD-20261218-02");
+
+  await service.saveDraft(
+    testStaff,
+    contractPayload(
+      {
+        revision: 1,
+        signedOn: "2026-12-18",
+        startsOn: "2026-12-18",
+        endsOn: "2027-12-18",
+        items: [{ ingredientId: id, handlingType: "DIRECT_USE" }],
+      },
+      false,
+    ),
+    id,
+  );
+  assert.equal(updatedData[0].number, "HD-20261218-02");
 });

@@ -1298,15 +1298,6 @@ export function createSupplierOrderService(
       const scope = supplierOrderManagementScope(principal);
       const db = await databaseOperation(() => repository.connect());
       const window = listWindow({ page: query.page, limit: query.limit });
-      const page = await readListPage(
-        () =>
-          repository.listIngredientOptions(db, {
-            supplierId: scope.supplierId,
-            skip: window.skip,
-            take: window.take,
-          }),
-        { page: query.page, limit: query.limit },
-      );
       const approvedByIngredient =
         query.schoolId &&
         hasDbDelegateMethod(db, "supplierContract", "findFirst")
@@ -1316,6 +1307,31 @@ export function createSupplierOrderService(
               scope.supplierId,
             )
           : null;
+      const contractIngredientIds = approvedByIngredient
+        ? [...approvedByIngredient.keys()]
+        : undefined;
+      if (contractIngredientIds && contractIngredientIds.length === 0) {
+        return {
+          items: [],
+          pagination: {
+            page: query.page,
+            limit: query.limit,
+            hasNext: false,
+          },
+        };
+      }
+      const page = await readListPage(
+        () =>
+          repository.listIngredientOptions(db, {
+            supplierId: scope.supplierId,
+            ...(contractIngredientIds
+              ? { ingredientIds: contractIngredientIds }
+              : {}),
+            skip: window.skip,
+            take: window.take,
+          }),
+        { page: query.page, limit: query.limit },
+      );
       return {
         items: page.items.map((ingredient) => {
           const base = mapIngredientOption(ingredient);

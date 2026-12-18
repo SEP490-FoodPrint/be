@@ -355,6 +355,7 @@ export interface SupplierOrderCreateDeliveryInput {
 
 export interface SupplierOrderOptionsCommand {
   supplierId: string;
+  ingredientIds?: readonly string[];
   skip: number;
   take: number;
 }
@@ -736,6 +737,9 @@ export const supplierOrderRepository: SupplierOrderRepository = {
       where: {
         supplierId: command.supplierId,
         status: "ACTIVE",
+        ...(command.ingredientIds
+          ? { id: { in: [...command.ingredientIds] } }
+          : {}),
       },
       select: supplierOrderIngredientOptionSelect,
       orderBy: [{ id: "asc" }],

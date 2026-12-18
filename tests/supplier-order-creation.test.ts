@@ -6575,3 +6575,74 @@ void test("findDispatchDueAt: giờ giao xong = mốc Nhận đơn hàng đợt 
     );
   }
 });
+
+void test("listIngredientOptions filters to ingredients in active school contract when schoolId is given", async () => {
+  const ingCalls: Array<{
+    supplierId: string;
+    ingredientIds?: readonly string[];
+  }> = [];
+  let contractItems: Array<{
+    ingredientId: string;
+    approvedSources: Array<{ sourceFacilityId: string }>;
+  }> = [
+    {
+      ingredientId,
+      approvedSources: [{ sourceFacilityId }],
+    },
+  ];
+  let hasContract = true;
+
+  const db = {
+    supplierContract: {
+      findFirst: () =>
+        Promise.resolve(hasContract ? { items: contractItems } : null),
+    },
+  };
+
+  const service = createSupplierOrderService(
+    {
+      ...supplierOrderRepository,
+      connect: () => Promise.resolve(db as never),
+      listIngredientOptions: (_db, cmd) => {
+        ingCalls.push({
+          supplierId: cmd.supplierId,
+          ingredientIds: cmd.ingredientIds,
+        });
+        return Promise.resolve([
+          {
+            id: ingredientId,
+            name: "Gạo ST25",
+            defaultUnit: "kg",
+            categoryId: null,
+            ingredientCategory: null,
+          },
+        ]);
+      },
+    },
+    { transaction: async (fn) => fn(db as never) },
+  );
+
+  const actor = makeSupplierActor(ROLES.INGREDIENT_SUPPLIER_ADMIN, [
+    "delivery.manage",
+  ]);
+  const res = await service.listIngredientOptions(
+    { page: 1, limit: 20, schoolId },
+    actor,
+  );
+  assert.equal(res.items.length, 1);
+  assert.deepEqual(res.items[0]?.approvedSourceIds, [sourceFacilityId]);
+  assert.deepEqual(ingCalls, [{ supplierId, ingredientIds: [ingredientId] }]);
+
+  // Trường không có hợp đồng ACTIVE hoặc hợp đồng chưa có nguyên liệu -> trả về rỗng
+  contractItems = [];
+  hasContract = false;
+  const emptyRes = await service.listIngredientOptions(
+    { page: 1, limit: 20, schoolId },
+    actor,
+  );
+  assert.deepEqual(emptyRes, {
+    items: [],
+    pagination: { page: 1, limit: 20, hasNext: false },
+  });
+  assert.equal(ingCalls.length, 1);
+});

@@ -39,6 +39,7 @@ import { expandMenuHolidays } from "../../utils/menu-week";
 import {
   addDays,
   batch1AttendanceDeadline,
+  deliveryDueAt,
   formatVietnamDateTime,
   isBatch1Meal,
 } from "../school-time-window/batch1-meal";
@@ -222,8 +223,8 @@ export function createMealAttendanceService(
   /**
    * Trường có bữa giữa Đợt 1 và Đợt 2 (bữa sáng, specs/next-day-attendance): GVCN điểm danh mọi bữa của
    * ngày học D. Đợt 1 của D tạo vào chính ngày D theo mốc BGH, nên điểm danh D đóng ở mốc "Tạo yêu cầu
-   * nhập hàng đợt 1" của D, và mở khi ngày học trước D đã phân bổ xong (ngày đó không có
-   * thực đơn thì mở luôn). D là ngày học sớm nhất từ hôm nay còn chưa tới hạn.
+   * nhập hàng đợt 1" của D, và mở sau giờ hoàn thành phân bổ của bữa cuối có thực đơn ở ngày học trước D
+   * (ngày đó không có thực đơn đã duyệt thì mở luôn). D là ngày học sớm nhất từ hôm nay còn chưa tới hạn.
    * `null` nếu trường không có bữa sáng: mọi bữa điểm danh trong ngày như cũ.
    */
   async function nextDayWindow(db: Prisma.TransactionClient, schoolId: string) {
@@ -235,7 +236,14 @@ export function createMealAttendanceService(
       return null;
     const batch1 = milestones.supplyRequestBatch1;
     if (!batch1)
-      return { date: null, deadline: null, opened: false, configured: false };
+      return {
+        date: null,
+        deadline: null,
+        opened: false,
+        opensAt: null,
+        lastMealName: null,
+        configured: false,
+      };
     const today = todayDate();
     const date =
       (await isSchoolDay(db, schoolId, today)) &&
@@ -243,13 +251,28 @@ export function createMealAttendanceService(
         ? today
         : await schoolDayFrom(db, schoolId, today);
     if (!date)
-      return { date: null, deadline: null, opened: false, configured: true };
+      return {
+        date: null,
+        deadline: null,
+        opened: false,
+        opensAt: null,
+        lastMealName: null,
+        configured: true,
+      };
     const previous = await schoolDayFrom(db, schoolId, date, -1);
+    const lastMeal = previous
+      ? await repository.findLastMenuMealOnDay(db, schoolId, previous)
+      : null;
+    const opensAt =
+      previous && lastMeal?.servingEnd
+        ? deliveryDueAt(previous, lastMeal.servingEnd)
+        : null;
     return {
       date,
       deadline: batch1AttendanceDeadline(date, batch1),
-      opened:
-        !previous || (await repository.isMealDayServed(db, schoolId, previous)),
+      opened: !opensAt || clock() > opensAt,
+      opensAt,
+      lastMealName: lastMeal?.name ?? null,
       configured: true,
     };
   }
@@ -472,7 +495,9 @@ export function createMealAttendanceService(
       if (!early.opened)
         throw new HttpError(
           422,
-          `Điểm danh ngày ${dmy(iso)} mở sau khi phân bổ xong các bữa của ngày học trước đó.`,
+          early.opensAt
+            ? `Điểm danh ngày ${dmy(iso)} mở sau ${formatVietnamDateTime(early.opensAt)} (giờ hoàn thành phân bổ ${early.lastMealName ?? "bữa cuối"} của ngày học trước đó).`
+            : `Điểm danh ngày ${dmy(iso)} mở sau giờ hoàn thành phân bổ của bữa cuối có thực đơn ngày học trước đó.`,
         );
       if (early.deadline && clock() > early.deadline)
         throw new HttpError(
@@ -725,6 +750,8 @@ export function createMealAttendanceService(
         date: early ? (early.date ? isoOf(early.date) : null) : today,
         deadline: early?.deadline?.toISOString() ?? null,
         opened: early ? early.opened : true,
+        opensAt: early?.opensAt?.toISOString() ?? null,
+        lastMealName: early?.lastMealName ?? null,
         closed: Boolean(early?.deadline && clock() > early.deadline),
         configured: early ? early.configured : true,
       }));

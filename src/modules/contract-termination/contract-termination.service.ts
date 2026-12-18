@@ -460,30 +460,28 @@ export function createContractTerminationService(
             ? `Nhà trường đã chấm dứt khẩn hợp đồng với ${supplier}. Lý do: ${row.reason}`
             : `${SIDE_LABEL[side]} đã đề nghị hủy liên kết với ${supplier}. Lý do: ${row.reason}`,
           when,
-          `Từ ngày ${nextDay}, trường không đặt được các nguyên liệu dưới đây từ ${supplier} nữa. Vui lòng liên kết nhà cung cấp khác có các nguyên liệu này để bữa ăn các ngày sau không bị gián đoạn.`,
+          `Từ ngày ${nextDay}, trường không đặt được ${names.length} nguyên liệu liên quan từ ${supplier} nữa. Vui lòng bấm "Xem yêu cầu chấm dứt hợp đồng" để xem danh sách chi tiết và liên kết nhà cung cấp khác để bữa ăn các ngày sau không bị gián đoạn.`,
           "Sau khi hợp đồng kết thúc và Ban Giám hiệu liên kết nhà cung cấp mới, Ban Giám hiệu sẽ chọn nguyên liệu thay thế từ nhà cung cấp mới.",
         ],
         fields,
-        bullets: names,
       },
     );
 
-    // Nhân viên dinh dưỡng: thông báo danh sách nguyên liệu ngừng cung cấp; việc chọn thay thế do Ban Giám hiệu thực hiện sau khi hợp đồng kết thúc và liên kết NCC mới.
+    // Nhân viên dinh dưỡng: thông báo số nguyên liệu ngừng cung cấp; việc chọn thay thế do Ban Giám hiệu thực hiện sau khi hợp đồng kết thúc và liên kết NCC mới.
     await email(
       db,
       await repo.nutritionRecipients(db, row.schoolId),
       `${id}:nutrition`,
       {
         action: termLink("Xem yêu cầu chấm dứt hợp đồng", "SCHOOL", id),
-        subject: `[FoodPrint] Hợp đồng với ${supplier} ${row.urgent ? "chấm dứt hôm nay" : "sắp kết thúc"}: danh sách nguyên liệu bị ảnh hưởng`,
+        subject: `[FoodPrint] Hợp đồng với ${supplier} ${row.urgent ? "chấm dứt hôm nay" : "sắp kết thúc"}: ${names.length} nguyên liệu bị ảnh hưởng`,
         intro: [
           when,
-          `Từ ngày ${nextDay}, các nguyên liệu dưới đây không còn được ${supplier} cung cấp.`,
+          `Từ ngày ${nextDay}, ${names.length} nguyên liệu thuộc hợp đồng này không còn được ${supplier} cung cấp. Vui lòng bấm "Xem yêu cầu chấm dứt hợp đồng" để xem danh sách chi tiết.`,
           "Sau khi hợp đồng kết thúc và Ban Giám hiệu liên kết, kích hoạt hợp đồng với nhà cung cấp mới, Ban Giám hiệu sẽ chọn nguyên liệu thay thế trực tiếp từ nhà cung cấp mới đó.",
           "Nguyên liệu nào có tên giống hệt bên nhà cung cấp khác đang hợp tác, hệ thống sẽ tự đổi khi kết thúc hợp đồng; các nguyên liệu còn lại do Ban Giám hiệu chọn sau khi liên kết nhà cung cấp mới.",
         ],
         fields,
-        bullets: names,
       },
     );
   }
@@ -964,7 +962,7 @@ export function createContractTerminationService(
         if (current.status !== "COMPLETED")
           throw new HttpError(
             409,
-            "Chỉ chọn nguyên liệu thay thế sau khi hợp đồng cũ đã kết thúc và trường liên kết nhà cung cấp mới.",
+            "Hợp đồng cũ chưa kết thúc nên chưa chọn nguyên liệu thay thế được. Vui lòng chọn sau khi hợp đồng chuyển sang Đã kết thúc.",
           );
         const [affected, candidates, saved] = await Promise.all([
           repo.affectedEntries(tx, current),
@@ -1379,40 +1377,35 @@ export function createContractTerminationService(
     });
   }
 
-  /** Câu mô tả từng thay đổi về món, thực đơn, dị ứng (email + cảnh báo). */
-  function mealLines(outcome: TerminationOutcome, supplierName: string) {
-    return [
-      ...outcome.reopenedMenuDays.map(reopenedMenuMessage),
-      ...outcome.removedDishes.map((name) =>
-        removedDishMessage(name, supplierName),
-      ),
-      ...outcome.hiddenAllergies.map((item) =>
-        hiddenAllergyMessage(item, supplierName),
-      ),
-      ...outcome.replaced.map(replacedMessage),
-    ];
+  /** Gộp các mục đếm khác 0 thành chuỗi tóm tắt ngắn cho email/banner. */
+  function countSummary(entries: readonly (readonly [number, string])[]) {
+    return entries
+      .filter(([count]) => count > 0)
+      .map(([count, label]) => `${count} ${label}`)
+      .join(", ");
   }
 
-  /** Câu mô tả kết quả chấm dứt cho BGH, BQL NL (FR-018). */
-  function outcomeLines(outcome: TerminationOutcome, supplierName: string) {
+  function mealCountEntries(outcome: TerminationOutcome) {
     return [
-      ...mealLines(outcome, supplierName),
-      ...outcome.returnedLots.map(
-        (lot) =>
-          `Hàng còn trong kho của ${supplierName} không dùng nữa, cần trả lại: "${lot.ingredient}" lô ${lot.lotCode}, ${lot.quantity} ${lot.unit}.`,
-      ),
-      ...outcome.cancelledOrders.map(
-        (requestNo) =>
-          `Đã hủy đơn ${requestNo} (giao sau ngày cuối của hợp đồng).`,
-      ),
-      ...outcome.keptOrders.map(
-        (requestNo) =>
-          `Đơn ${requestNo} giao sau ngày cuối của hợp đồng nhưng hệ thống chưa hủy được (hàng đang trên đường giao, hoặc đơn có cả nguyên liệu của hợp đồng khác). Vui lòng liên hệ ${supplierName} để xử lý.`,
-      ),
-      ...outcome.skipped.map(
-        (line) => `Chưa đổi được sang nguyên liệu thay thế: ${line}`,
-      ),
-    ];
+      [outcome.reopenedMenuDays.length, "thực đơn ngày cần chọn lại món"],
+      [outcome.removedDishes.length, "món tạm ngừng"],
+      [outcome.hiddenAllergies.length, "thông tin dị ứng tạm ẩn"],
+      [outcome.replaced.length, "nguyên liệu đã tự động thay thế"],
+    ] as const;
+  }
+
+  function mealSummary(outcome: TerminationOutcome) {
+    return countSummary(mealCountEntries(outcome));
+  }
+
+  function schoolOutcomeSummary(outcome: TerminationOutcome) {
+    return countSummary([
+      ...mealCountEntries(outcome),
+      [outcome.returnedLots.length, "lô hàng cần hoàn trả"],
+      [outcome.cancelledOrders.length, "đơn hàng đã hủy"],
+      [outcome.keptOrders.length, "đơn hàng cần xử lý thủ công"],
+      [outcome.skipped.length, "nguyên liệu chưa đổi được"],
+    ]);
   }
 
   async function notifyCompleted(
@@ -1426,6 +1419,11 @@ export function createContractTerminationService(
     const school = row.contract.school.name;
     const ended = `Hợp đồng giữa ${school} và ${supplier} đã kết thúc sau ngày ${formatDay(row.effectiveOn)}.`;
     const fields = baseFields(row);
+    const supplierSummary = countSummary([
+      [outcome.cancelledOrders.length, "đơn hàng đã hủy"],
+      [outcome.returnedLots.length, "lô hàng nhà trường cần hoàn trả"],
+      [outcome.keptOrders.length, "đơn hàng đang giao/giữ lại cần xử lý tiếp"],
+    ]);
     await email(
       db,
       await repo.supplierRecipients(db, row.supplierId),
@@ -1435,23 +1433,14 @@ export function createContractTerminationService(
         subject: `[FoodPrint] Hợp đồng với ${school} đã kết thúc`,
         intro: [
           ended,
-          ...(outcome.cancelledOrders.length
-            ? ["Các đơn dưới đây đã bị hủy, vui lòng không giao."]
-            : []),
-          ...(outcome.returnedLots.length
-            ? ["Nhà trường sẽ trả lại số hàng còn trong kho dưới đây."]
-            : []),
+          supplierSummary
+            ? `Tóm tắt ảnh hưởng: ${supplierSummary}. Vui lòng bấm "Xem hợp đồng đã kết thúc" để xem danh sách chi tiết.`
+            : `Vui lòng bấm "Xem hợp đồng đã kết thúc" để xem thông tin chi tiết.`,
         ],
         fields,
-        bullets: [
-          ...outcome.cancelledOrders.map((requestNo) => `Đơn ${requestNo}.`),
-          ...outcome.returnedLots.map(
-            (lot) =>
-              `"${lot.ingredient}" lô ${lot.lotCode}: ${lot.quantity} ${lot.unit}.`,
-          ),
-        ],
       },
     );
+    const schoolSummary = schoolOutcomeSummary(outcome);
     await email(
       db,
       await repo.schoolRecipients(db, row.schoolId),
@@ -1461,14 +1450,15 @@ export function createContractTerminationService(
         subject: `[FoodPrint] Hợp đồng với ${supplier} đã kết thúc`,
         intro: [
           ended,
-          "Dưới đây là những thay đổi hệ thống đã thực hiện về món ăn, thực đơn, dị ứng của các lớp, hàng trong kho và đơn hàng.",
+          schoolSummary
+            ? `Tóm tắt thay đổi: ${schoolSummary}. Vui lòng bấm "Xem kết quả chấm dứt hợp đồng" để xem danh sách chi tiết.`
+            : `Vui lòng bấm "Xem kết quả chấm dứt hợp đồng" để xem thông tin chi tiết.`,
         ],
         fields,
-        bullets: outcomeLines(outcome, supplier),
       },
     );
-    const nutritionLines = mealLines(outcome, supplier);
-    if (nutritionLines.length)
+    const nutritionSummary = mealSummary(outcome);
+    if (nutritionSummary)
       await email(
         db,
         await repo.nutritionRecipients(db, row.schoolId),
@@ -1478,11 +1468,10 @@ export function createContractTerminationService(
           subject: `[FoodPrint] Cần chọn lại món: hợp đồng với ${supplier} đã kết thúc`,
           intro: [
             ended,
-            "Món ăn, thực đơn và dị ứng của các lớp đã thay đổi như dưới đây. Vui lòng chọn món khác cho các thực đơn bị bỏ bớt món và gửi Ban Giám hiệu duyệt lại.",
+            `Tóm tắt ảnh hưởng: ${nutritionSummary}. Vui lòng bấm "Chọn lại món" để xem danh sách chi tiết, chọn món khác cho các thực đơn bị bỏ bớt món và gửi Ban Giám hiệu duyệt lại.`,
             `Nếu sau này trường có nhà cung cấp mới có nguyên liệu còn thiếu, Ban Giám hiệu sẽ chọn nguyên liệu thay thế khi liên kết nhà cung cấp mới (hoặc tại mục "Chấm dứt hợp đồng"). Khi đó món đã ngừng sẽ dùng được trở lại và thông tin dị ứng đã tạm ẩn sẽ hiện lại. Riêng các món đã bị bỏ khỏi thực đơn, bạn cần thêm lại vào thực đơn.`,
           ],
           fields,
-          bullets: nutritionLines,
         },
       );
   }
@@ -1510,12 +1499,7 @@ export function createContractTerminationService(
     const lines = [
       ...(missing.length
         ? [
-            `Còn ${missing.length} nguyên liệu của ${row.contract.supplier.name} chưa có nguyên liệu thay thế: ${missing
-              .slice(0, 5)
-              .map((entry) => `"${entry.Ingredient.name}"`)
-              .join(
-                ", ",
-              )}${missing.length > 5 ? "…" : ""}. Ban Giám hiệu cần liên kết nhà cung cấp mới và chọn nguyên liệu thay thế.`,
+            `Còn ${missing.length} nguyên liệu của ${row.contract.supplier.name} chưa có nguyên liệu thay thế. Ban Giám hiệu cần liên kết nhà cung cấp mới và chọn nguyên liệu thay thế.`,
           ]
         : []),
       ...(facts.approvedMenus === 0
@@ -1626,20 +1610,20 @@ export function createContractTerminationService(
         if (dismissedAt && row.completedAt && dismissedAt >= row.completedAt)
           continue;
         const outcome = row.outcome as unknown as TerminationOutcome | null;
-        const items = [
-          ...(outcome?.cancelledOrders ?? []).map(
-            (no) => `Đơn ${no} đã được hủy.`,
-          ),
-          ...(outcome?.keptOrders ?? []).map(
-            (no) => `Đơn ${no} đang giao/giữ lại cần xử lý tiếp.`,
-          ),
-        ];
+        const summary = outcome
+          ? countSummary([
+              [outcome.cancelledOrders.length, "đơn hàng đã hủy"],
+              [outcome.keptOrders.length, "đơn hàng cần xử lý tiếp"],
+            ])
+          : "";
         result.push({
           ...common,
           stage: "COMPLETED" as const,
           title: `Hợp đồng với ${schoolName} đã kết thúc`,
-          message: `Hợp đồng kết thúc sau ngày ${lastDay}.`,
-          items,
+          message: summary
+            ? `Hợp đồng kết thúc sau ngày ${lastDay} (${summary}). Bấm "Xem chi tiết" để xem thông tin đầy đủ.`
+            : `Hợp đồng kết thúc sau ngày ${lastDay}. Bấm "Xem chi tiết" để xem thông tin đầy đủ.`,
+          items: [],
         });
       }
       return result;
@@ -1705,14 +1689,14 @@ export function createContractTerminationService(
         continue;
       const outcome = row.outcome as unknown as TerminationOutcome | null;
       if (!outcome) continue;
-      const items = mealLines(outcome, supplier);
-      if (!items.length) continue;
+      const summary = mealSummary(outcome);
+      if (!summary) continue;
       result.push({
         ...common,
         stage: "COMPLETED" as const,
         title: `Hợp đồng với ${supplier} đã kết thúc`,
-        message: `Hợp đồng kết thúc sau ngày ${formatDay(row.effectiveOn)}. Món ăn, thực đơn và dị ứng của các lớp đã thay đổi như dưới đây. Việc chọn nguyên liệu thay thế (nếu cần) do Ban Giám hiệu thực hiện khi liên kết nhà cung cấp mới.`,
-        items,
+        message: `Hợp đồng kết thúc sau ngày ${formatDay(row.effectiveOn)} (${summary}). Việc chọn nguyên liệu thay thế (nếu cần) do Ban Giám hiệu thực hiện khi liên kết nhà cung cấp mới. Bấm "Xem chi tiết" để xem danh sách đầy đủ.`,
+        items: [],
       });
     }
     return result;

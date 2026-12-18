@@ -547,7 +547,7 @@ export function buildProcessReminderEmail(
           "/school/daily-meal-confirmation",
         ),
         intro: [
-          `Vui lòng điểm danh các bữa ${mealDay} của lớp (gồm ${meal}) trước ${time} ${day}. Điểm danh mở sau khi phân bổ xong các bữa của ngày học trước đó. Quá hạn, hệ thống tự lấy đủ sĩ số bán trú cho các bữa chưa chốt để đặt hàng Đợt 1.`,
+          `Vui lòng điểm danh các bữa ${mealDay} của lớp (gồm ${meal}) trước ${time} ${day}. Điểm danh mở sau giờ hoàn thành phân bổ của bữa cuối có thực đơn ngày học trước đó. Quá hạn, hệ thống tự lấy đủ sĩ số bán trú cho các bữa chưa chốt để đặt hàng Đợt 1.`,
           `Đây là lời nhắc trước hạn ${lead}.`,
         ],
         fields: [
