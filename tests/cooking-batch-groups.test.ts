@@ -200,6 +200,7 @@ function fixture(
     plannedPortions: number;
     note: null;
     confirmedAt: Date | null;
+    cookingStartedAt?: Date | null;
     completedAt: Date | null;
     createdAt: Date;
     updatedAt: Date;
@@ -362,6 +363,7 @@ function fixture(
             status: data.status,
             note: null,
             confirmedAt: data.confirmedAt,
+            cookingStartedAt: data.cookingStartedAt ?? null,
             completedAt: null,
             createdAt: date,
             updatedAt: date,

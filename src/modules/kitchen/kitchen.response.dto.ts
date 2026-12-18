@@ -59,6 +59,8 @@ export interface CookingBatchDetailDTO {
   plannedPortions: number | null;
   note: string | null;
   confirmedAt: string | null;
+  /** Giờ bếp bấm "Nấu"; null = mẻ chính thức nhưng chưa bắt đầu nấu. */
+  cookingStartedAt: string | null;
   completedAt: string | null;
   createdAt: string;
   updatedAt: string;
@@ -154,6 +156,8 @@ export interface CookingBatchSummaryDTO {
   status: CookingBatchStatus;
   plannedPortions: number | null;
   confirmedAt: string | null;
+  /** Giờ bếp bấm "Nấu"; null = mẻ chính thức nhưng chưa bắt đầu nấu. */
+  cookingStartedAt: string | null;
   completedAt: string | null;
   createdAt: string;
   updatedAt: string;

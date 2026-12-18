@@ -228,54 +228,58 @@ model CookingBatchDish {
 
 /// CHECK constraints are defined in the source SQL and are not represented in Prisma.
 model CookingBatch {
-  id                    String                @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
-  batchGroupId          String                @map("batch_group_id") @db.Uuid
-  batchCode             String                @map("batch_code") @db.VarChar(100)
-  batchNumber           Int?                  @map("batch_number") @db.Integer
+  id                     String                @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  batchGroupId           String                @map("batch_group_id") @db.Uuid
+  batchCode              String                @map("batch_code") @db.VarChar(100)
+  batchNumber            Int?                  @map("batch_number") @db.Integer
   /// Thực đơn chính của lô. Lô có thể phục vụ nhiều thực đơn: xem dishes[].menuDishes (cooking-batch-menu-dishes).
-  menuDayId             String                @map("menu_day_id") @db.Uuid
+  menuDayId              String                @map("menu_day_id") @db.Uuid
   /// Trường và ngày phục vụ của lô; lọc theo trường + ngày + bữa không cần đi qua thực đơn.
-  schoolId              String                @map("school_id") @db.Uuid
-  serviceDate           DateTime              @map("service_date") @db.Date
+  schoolId               String                @map("school_id") @db.Uuid
+  serviceDate            DateTime              @map("service_date") @db.Date
   /// Compatibility field: only populated for a single-dish child. dishes is authoritative.
-  dishId                String?               @map("dish_id") @db.Uuid
+  dishId                 String?               @map("dish_id") @db.Uuid
   /// Meal slot inherited from selected MenuDay-Dish entry.
-  mealType              MealType              @map("meal_type")
+  mealType               MealType              @map("meal_type")
   /// Snapshot of school policy at creation; old batches unaffected by later school configuration changes.
-  cookingModeApplied    CookingMode           @map("cooking_mode_applied")
-  createdByUserId       String                @map("created_by_user_id") @db.Uuid
-  status                CookingBatchStatus    @default(UNCONFIRMED)
+  cookingModeApplied     CookingMode           @map("cooking_mode_applied")
+  createdByUserId        String                @map("created_by_user_id") @db.Uuid
+  status                 CookingBatchStatus    @default(UNCONFIRMED)
   /// Backend-computed portions from finalized demand; completion uses this confirmed plan.
   /// Fractional since TASK-10 v8: batches are split by ingredient lots, the allocation step serves portions.
-  plannedPortions       Decimal?              @map("planned_portions") @db.Decimal(20, 2)
+  plannedPortions        Decimal?              @map("planned_portions") @db.Decimal(20, 2)
   /// Legacy database-only column, retained during phase 1 for older Backend versions.
-  preparedPortions      Int?                  @map("prepared_portions") @ignore @db.Integer
-  note                  String?               @db.Text
-  confirmedByUserId     String?               @map("confirmed_by_user_id") @db.Uuid
+  preparedPortions       Int?                  @map("prepared_portions") @ignore @db.Integer
+  note                   String?               @db.Text
+  confirmedByUserId      String?               @map("confirmed_by_user_id") @db.Uuid
   /// Time kitchen confirmed the PLAN, BEFORE cooking (not completion time).
-  confirmedAt           DateTime?             @map("confirmed_at") @db.Timestamptz(6)
-  completedByUserId     String?               @map("completed_by_user_id") @db.Uuid
+  confirmedAt            DateTime?             @map("confirmed_at") @db.Timestamptz(6)
+  completedByUserId      String?               @map("completed_by_user_id") @db.Uuid
   /// Time kitchen confirmed completion of the plan; COMPLETED is required for meal allocation.
-  completedAt           DateTime?             @map("completed_at") @db.Timestamptz(6)
+  completedAt            DateTime?             @map("completed_at") @db.Timestamptz(6)
+  /// Time kitchen pressed "Nấu" (start cooking); CONFIRMED only means the batch is official and ready to cook.
+  cookingStartedAt       DateTime?             @map("cooking_started_at") @db.Timestamptz(6)
+  cookingStartedByUserId String?               @map("cooking_started_by_user_id") @db.Uuid
   /// Supply round (1|2) that created this child; NULL for manually planned batches (CHECK 1 or 2).
-  supplyBatchNo         Int?                  @map("supply_batch_no") @db.SmallInt
+  supplyBatchNo          Int?                  @map("supply_batch_no") @db.SmallInt
   /// How the retained sample of a supply-round batch is sourced (TASK-10 v8). NULL for manual/older batches.
-  sampleStrategy        SampleStrategy?       @map("sample_strategy")
-  createdAt             DateTime              @default(now()) @map("created_at") @db.Timestamptz(6)
-  updatedAt             DateTime              @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
-  MenuDay               MenuDay               @relation("cooking_batches_menu_day_id__menu_days", fields: [menuDayId], references: [id], onDelete: Restrict, onUpdate: NoAction)
-  School                School                @relation("cooking_batches_school_id__schools", fields: [schoolId], references: [id], onDelete: Restrict, onUpdate: NoAction)
-  BatchGroup            CookingBatchGroup     @relation(fields: [batchGroupId, menuDayId, mealType], references: [id, menuDayId, mealType], onDelete: Restrict, onUpdate: NoAction, map: "fk_cooking_batch_group")
-  dishes                CookingBatchDish[]
-  Dish                  Dish?                 @relation("cooking_batches_dish_id__dishes", fields: [dishId], references: [id], onDelete: Restrict, onUpdate: NoAction)
-  createdByUser         User                  @relation("cooking_batches_created_by_user_id__users", fields: [createdByUserId], references: [id], onDelete: Restrict, onUpdate: NoAction)
-  confirmedByUser       User?                 @relation("cooking_batches_confirmed_by_user_id__users", fields: [confirmedByUserId], references: [id], onDelete: Restrict, onUpdate: NoAction)
-  completedByUser       User?                 @relation("cooking_batches_completed_by_user_id__users", fields: [completedByUserId], references: [id], onDelete: Restrict, onUpdate: NoAction)
-  MenuDayDish           MenuDayDish?          @relation("cooking_batches_menu_day_id_dish_id_meal_type__menu_day_dishes", fields: [menuDayId, dishId, mealType], references: [menuDayId, dishId, mealType], onDelete: Restrict, onUpdate: NoAction, map: "fk_cooking_batch_menu_dish_meal")
-  cookingBatchLots      CookingBatchLot[]     @relation("cooking_batch_lots_cooking_batch_id__cooking_batches")
-  RetainedFoodSample    RetainedFoodSample[]  @relation("retained_food_samples_cooking_batch_id__cooking_batches")
-  mealAllocationBatches MealAllocationBatch[] @relation("meal_allocation_batches_cooking_batch_id__cooking_batches")
-  blockchainProofs      BlockchainProof[]     @relation("blockchain_proofs_cooking_batch_id__cooking_batches")
+  sampleStrategy         SampleStrategy?       @map("sample_strategy")
+  createdAt              DateTime              @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt              DateTime              @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+  MenuDay                MenuDay               @relation("cooking_batches_menu_day_id__menu_days", fields: [menuDayId], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  School                 School                @relation("cooking_batches_school_id__schools", fields: [schoolId], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  BatchGroup             CookingBatchGroup     @relation(fields: [batchGroupId, menuDayId, mealType], references: [id, menuDayId, mealType], onDelete: Restrict, onUpdate: NoAction, map: "fk_cooking_batch_group")
+  dishes                 CookingBatchDish[]
+  Dish                   Dish?                 @relation("cooking_batches_dish_id__dishes", fields: [dishId], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  createdByUser          User                  @relation("cooking_batches_created_by_user_id__users", fields: [createdByUserId], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  confirmedByUser        User?                 @relation("cooking_batches_confirmed_by_user_id__users", fields: [confirmedByUserId], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  completedByUser        User?                 @relation("cooking_batches_completed_by_user_id__users", fields: [completedByUserId], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  cookingStartedByUser   User?                 @relation("cooking_batches_cooking_started_by_user_id__users", fields: [cookingStartedByUserId], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  MenuDayDish            MenuDayDish?          @relation("cooking_batches_menu_day_id_dish_id_meal_type__menu_day_dishes", fields: [menuDayId, dishId, mealType], references: [menuDayId, dishId, mealType], onDelete: Restrict, onUpdate: NoAction, map: "fk_cooking_batch_menu_dish_meal")
+  cookingBatchLots       CookingBatchLot[]     @relation("cooking_batch_lots_cooking_batch_id__cooking_batches")
+  RetainedFoodSample     RetainedFoodSample[]  @relation("retained_food_samples_cooking_batch_id__cooking_batches")
+  mealAllocationBatches  MealAllocationBatch[] @relation("meal_allocation_batches_cooking_batch_id__cooking_batches")
+  blockchainProofs       BlockchainProof[]     @relation("blockchain_proofs_cooking_batch_id__cooking_batches")
 
   @@unique([batchCode])
   @@unique([id, menuDayId, mealType])
@@ -1891,6 +1895,7 @@ model User {
   cookingBatchGroupsAsCreatedByUser            CookingBatchGroup[]                @relation("cooking_batch_groups_created_by_user")
   cookingBatchesAsConfirmedByUser              CookingBatch[]                     @relation("cooking_batches_confirmed_by_user_id__users")
   cookingBatchesAsCompletedByUser              CookingBatch[]                     @relation("cooking_batches_completed_by_user_id__users")
+  cookingBatchesAsCookingStartedByUser         CookingBatch[]                     @relation("cooking_batches_cooking_started_by_user_id__users")
   retainedFoodSamples                          RetainedFoodSample[]               @relation("retained_food_samples_recorded_by_user_id__users")
   mealAllocationsAsCreatedByUser               MealAllocation[]                   @relation("meal_allocations_created_by_user_id__users")
   mealAllocationsAsDistributedByUser           MealAllocation[]                   @relation("meal_allocations_distributed_by_user_id__users")

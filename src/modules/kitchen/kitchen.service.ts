@@ -1251,6 +1251,7 @@ function dto(batch: Detail): CookingBatchDetailDTO {
     plannedPortions: portionsOrNull(batch.plannedPortions),
     note: batch.note,
     confirmedAt: batch.confirmedAt?.toISOString() ?? null,
+    cookingStartedAt: batch.cookingStartedAt?.toISOString() ?? null,
     completedAt: batch.completedAt?.toISOString() ?? null,
     createdAt: batch.createdAt.toISOString(),
     updatedAt: batch.updatedAt.toISOString(),
@@ -1836,6 +1837,9 @@ export function createKitchenLifecycle(
                 status: "CONFIRMED",
                 confirmedByUserId: actor.id,
                 confirmedAt: new Date(),
+                // Lập mẻ thủ công (luồng cũ): bếp tự lập là bắt đầu nấu luôn.
+                cookingStartedByUserId: actor.id,
+                cookingStartedAt: new Date(),
                 plannedPortions: child.plannedPortions,
                 dishes: {
                   create: child.dishes.map((d) => ({
@@ -2001,18 +2005,42 @@ export function createKitchenLifecycle(
         "cooking_batch.confirm",
         async (tx, actor, schoolId) => {
           const batch = await lockedBatch(tx, id, schoolId);
-          if (batch.status !== "UNCONFIRMED") return dto(batch);
+          // Bếp bấm "Nấu": mẻ chính thức (CONFIRMED, hệ thống tự lên sau khi nhận đủ hàng)
+          // chỉ ghi giờ bắt đầu nấu; mẻ UNCONFIRMED cũ thì xác nhận và bắt đầu nấu cùng lúc.
+          if (batch.status === "CONFIRMED") {
+            if (batch.cookingStartedAt) return dto(batch);
+            await checkMealWindow(tx, batch, schoolId);
+            return dto(
+              await tx.cookingBatch.update({
+                where: { id },
+                data: {
+                  cookingStartedAt: new Date(),
+                  cookingStartedByUserId: actor.id,
+                },
+                select: detailSelect,
+              }),
+            );
+          }
+          if (batch.status === "COMPLETED") return dto(batch);
+          if (batch.status !== "UNCONFIRMED")
+            throw new HttpError(
+              409,
+              "Mẻ chưa chính thức, chưa thể bắt đầu nấu.",
+            );
           await checkMealWindow(tx, batch, schoolId);
           await assertMealPortions(tx, batch, schoolId, batch.id);
           await checkReservedStock(tx, batch, schoolId);
           await checkMealSeasoningStock(tx, batch, schoolId);
+          const now = new Date();
           return dto(
             await tx.cookingBatch.update({
               where: { id },
               data: {
                 status: "CONFIRMED",
-                confirmedAt: new Date(),
+                confirmedAt: now,
                 confirmedByUserId: actor.id,
+                cookingStartedAt: now,
+                cookingStartedByUserId: actor.id,
               },
               select: detailSelect,
             }),
@@ -2039,6 +2067,11 @@ export function createKitchenLifecycle(
             throw new HttpError(
               409,
               "Mẻ chưa chính thức, chưa thể ghi nhận nấu xong.",
+            );
+          if (!batch.cookingStartedAt)
+            throw new HttpError(
+              409,
+              'Mẻ chưa bắt đầu nấu. Bấm "Nấu" trước khi ghi nhận nấu xong.',
             );
           await checkMealWindow(tx, batch, schoolId);
           // Lô nấu chung: kiểm tra suất của mọi thực đơn lô phục vụ.
@@ -2295,6 +2328,7 @@ export function createKitchenService(
               : {}),
           })),
           confirmedAt: batch.confirmedAt?.toISOString() ?? null,
+          cookingStartedAt: batch.cookingStartedAt?.toISOString() ?? null,
           completedAt: batch.completedAt?.toISOString() ?? null,
           createdAt: batch.createdAt.toISOString(),
           updatedAt: batch.updatedAt.toISOString(),

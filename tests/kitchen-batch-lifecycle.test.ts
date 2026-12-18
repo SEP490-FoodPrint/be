@@ -38,6 +38,8 @@ interface Scenario {
   priorUsage?: boolean;
   stockUpdateMiss?: boolean;
   proofFailure?: boolean;
+  /** Mẻ CONFIRMED tự động theo đợt giao, bếp chưa bấm "Nấu". */
+  notStarted?: boolean;
 }
 
 type Usage = {
@@ -80,6 +82,12 @@ function fixture(action: Action, options: Scenario = {}) {
     note: null as string | null,
     confirmedAt: originalStatus === "UNCONFIRMED" ? null : previousTimestamp,
     confirmedByUserId: originalStatus === "UNCONFIRMED" ? null : uuid(2),
+    cookingStartedAt:
+      originalStatus === "UNCONFIRMED" || options.notStarted
+        ? null
+        : previousTimestamp,
+    cookingStartedByUserId:
+      originalStatus === "UNCONFIRMED" || options.notStarted ? null : uuid(2),
     completedAt: originalStatus === "COMPLETED" ? previousTimestamp : null,
     completedByUserId: originalStatus === "COMPLETED" ? uuid(2) : null,
     createdAt: date,
@@ -595,6 +603,41 @@ for (const [index, scenario] of confirmCases.entries()) {
     },
   );
 }
+
+void test("confirm on an official batch only records the cooking start", async () => {
+  const f = fixture("confirm", { state: "CONFIRMED", notStarted: true });
+  const result = await f.service.confirm(batchId, f.principal);
+  assert.equal(result.status, "CONFIRMED");
+  assert.equal(result.confirmedAt, previousTimestamp.toISOString());
+  assert.equal(f.batch.cookingStartedByUserId, staffId);
+  assert.ok(f.batch.cookingStartedAt instanceof Date);
+  assert.equal(result.cookingStartedAt, f.batch.cookingStartedAt.toISOString());
+  assert.equal(f.batchUpdates(), 1);
+  // Bấm lại không ghi đè giờ bắt đầu.
+  await f.service.confirm(batchId, f.principal);
+  assert.equal(f.batchUpdates(), 1);
+});
+
+void test("confirm rejects starting an official lunch batch after the cutoff", async () => {
+  const f = fixture("confirm", {
+    state: "CONFIRMED",
+    notStarted: true,
+    clock: "12:15:00",
+  });
+  await assert.rejects(f.service.confirm(batchId, f.principal), lunchClosed);
+  assert.equal(f.batchUpdates(), 0);
+  assert.equal(f.batch.cookingStartedAt, null);
+});
+
+void test("complete rejects an official batch the kitchen has not started", async () => {
+  const f = fixture("complete", { notStarted: true });
+  await assert.rejects(
+    f.service.complete(batchId, f.principal),
+    conflict('Mẻ chưa bắt đầu nấu. Bấm "Nấu" trước khi ghi nhận nấu xong.'),
+  );
+  assert.equal(f.batchUpdates(), 0);
+  assert.equal(f.batch.status, "CONFIRMED");
+});
 
 function checkCompletedStock(
   f: ReturnType<typeof fixture>,
