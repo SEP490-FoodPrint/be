@@ -31,6 +31,8 @@ import {
 import {
   planMaterialAllocation,
   canonicalAmount,
+  chargeRoundingShortfall,
+  roundingTolerances,
   type MaterialDemand,
   type MaterialSource,
   type MaterialEntry,
@@ -102,6 +104,7 @@ function allocateEditedRows(
 ) {
   const D = Prisma.Decimal;
   const remaining = sources.map((s) => ({ ...s, quantity: new D(s.quantity) }));
+  const tolerances = roundingTolerances(sources);
   const totals = new Map<string, Prisma.Decimal>();
   const seen = new Set<string>();
   const prepared = edit.rows
@@ -167,10 +170,50 @@ function allocateEditedRows(
   for (const { row, recipe, portions, previous } of prepared) {
     if (previous) continue;
     if (!portions.gt(0)) throw new HttpError(409, "Số suất phải lớn hơn 0");
+    // Lô hụt chỉ do làm tròn: suất lý thuyết giảm theo lượng còn, phần hụt trong mức cho phép.
+    const theoretical = recipe.lines.reduce((value, line) => {
+      const standard = canonicalAmount(line.quantityPerPortion, line.unit);
+      if (!standard.quantity.gt(0)) return value;
+      const available = remaining
+        .filter(
+          (source) =>
+            source.batchId === row.batchId &&
+            source.ingredientId === line.ingredientId &&
+            source.unit === standard.unit,
+        )
+        .reduce((sum, source) => sum.add(source.quantity), new D(0));
+      return D.min(
+        value,
+        available.div(standard.quantity).toDecimalPlaces(12, D.ROUND_DOWN),
+      );
+    }, portions);
+    if (!theoretical.gt(0))
+      throw new HttpError(409, "Lô không đủ nguyên liệu cho số suất đã chỉnh");
+    try {
+      chargeRoundingShortfall(
+        tolerances,
+        recipe.lines,
+        portions.sub(theoretical),
+      );
+    } catch {
+      throw new HttpError(409, "Lô không đủ nguyên liệu cho số suất đã chỉnh");
+    }
     const materials: MaterialEntry["materials"] = [];
     for (const line of recipe.lines) {
       const standard = canonicalAmount(line.quantityPerPortion, line.unit);
-      let required = standard.quantity.mul(portions).toDecimalPlaces(9);
+      const available = remaining
+        .filter(
+          (source) =>
+            source.batchId === row.batchId &&
+            source.ingredientId === line.ingredientId &&
+            source.unit === standard.unit,
+        )
+        .reduce((sum, source) => sum.add(source.quantity), new D(0));
+      // Làm tròn 9 chữ số có thể nhích hơn lượng còn 1e-9.
+      let required = D.min(
+        standard.quantity.mul(theoretical).toDecimalPlaces(9),
+        available,
+      );
       for (const source of remaining) {
         if (
           source.batchId !== row.batchId ||
@@ -202,7 +245,7 @@ function allocateEditedRows(
     entries.push({
       ...row,
       allocatedPortions: portions.toFixed(2),
-      theoreticalPortions: portions.toFixed(12),
+      theoreticalPortions: theoretical.toFixed(12),
       materials,
     });
   }
