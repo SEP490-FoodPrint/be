@@ -11,6 +11,7 @@ import {
   validateSourceFacilityParams,
   validateSourceFacilityUpdate,
   validateSourceFacilityDeactivate,
+  validateSourceFacilityActivate,
 } from "./source-facility.validation";
 
 export function createSourceFacilityController(
@@ -47,6 +48,16 @@ export function createSourceFacilityController(
         requirePrincipal(req),
       );
       sendSuccess(res, result, "Dừng hoạt động cơ sở cung cấp thành công");
+    }),
+    activate: asyncHandler(async (req, res) => {
+      const params = validateSourceFacilityParams(req.params);
+      const input = validateSourceFacilityActivate(req.body);
+      const result = await service.activate(
+        params,
+        input,
+        requirePrincipal(req),
+      );
+      sendSuccess(res, result, "Kích hoạt lại cơ sở cung cấp thành công");
     }),
   };
 }

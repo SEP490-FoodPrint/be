@@ -4,6 +4,7 @@ export interface SourceFacilityListResponse {
   facilityCode: string | null;
   name: string;
   status: "ACTIVE" | "INACTIVE";
+  suspendedByAuthority: boolean;
   isVisible: boolean;
   createdAt: string;
   updatedAt: string;
