@@ -154,6 +154,13 @@ export const validateAddContractItemSourceBody = (value: unknown) =>
   parseRequest(addContractItemSourceBodySchema, value);
 export const validateRemoveContractItemSourceParams = (value: unknown) =>
   parseRequest(removeContractItemSourceParamsSchema, value);
+export const certificationDocumentParamsSchema = z.strictObject({
+  supplierId: requestUuidSchema,
+  certificationId: requestUuidSchema,
+  documentId: requestUuidSchema,
+});
+export const validateCertificationDocumentParams = (value: unknown) =>
+  parseRequest(certificationDocumentParamsSchema, value);
 export const ingredientHandlingParamsSchema = z.strictObject({
   supplierId: requestUuidSchema,
 });

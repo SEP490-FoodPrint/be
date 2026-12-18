@@ -17,6 +17,7 @@ import type {
 } from "./supplier-certification.request.dto";
 import type {
   CertificationDTO,
+  CertificationDocumentDTO,
   SupplierCertificationListDTO,
   CertificationDocumentResponseDTO,
 } from "./supplier-certification.response.dto";
@@ -104,6 +105,31 @@ export function createSupplierCertificationService(
     operation: (tx: Prisma.TransactionClient) => Promise<T>,
   ) => Promise<T> = (operation) => withReadTransaction(operation, connect),
 ) {
+  // Tìm tệp trong nhóm chứng nhận rồi ký URL ngoài transaction (URL hết hạn sau 60 giây).
+  async function signDocument(
+    scope: Prisma.SupplierCertificationWhereInput,
+    params: CertificationDocumentRequestDTO,
+  ): Promise<CertificationDocumentResponseDTO> {
+    const document = await run(async (tx) => {
+      const certificate = await repository.find(tx, scope, params.id);
+      if (!certificate) throw new HttpError(404, "Không tìm thấy tài liệu");
+      const a = anchor(certificate.documentUrl);
+      const applications = a
+        ? await repository.applications(tx, [a.applicationId])
+        : [];
+      const found = resolveCertificationDocuments(
+        certificate.documentUrl,
+        applications[0],
+      ).find((d) => d.id.toLowerCase() === params.documentId.toLowerCase());
+      if (!found) throw new HttpError(404, "Không tìm thấy tài liệu");
+      return found;
+    });
+    try {
+      return { url: storage.download(document), expiresIn: 60 };
+    } catch {
+      throw new HttpError(503, "Không thể mở tài liệu. Vui lòng thử lại sau.");
+    }
+  }
   return {
     async getAll(query: CertificationListRequestDTO, principal: AuthPrincipal) {
       const scope = listScopes["supplier-certification"](principal);
@@ -182,28 +208,52 @@ export function createSupplierCertificationService(
       principal: AuthPrincipal,
     ): Promise<CertificationDocumentResponseDTO> {
       const scope = listScopes["supplier-certification"](principal);
-      const document = await run(async (tx) => {
-        const certificate = await repository.find(tx, scope, params.id);
-        if (!certificate) throw new HttpError(404, "Không tìm thấy tài liệu");
-        const a = anchor(certificate.documentUrl);
-        const applications = a
-          ? await repository.applications(tx, [a.applicationId])
-          : [];
-        const found = resolveCertificationDocuments(
-          certificate.documentUrl,
-          applications[0],
-        ).find((d) => d.id.toLowerCase() === params.documentId.toLowerCase());
-        if (!found) throw new HttpError(404, "Không tìm thấy tài liệu");
-        return found;
-      });
-      try {
-        return { url: storage.download(document), expiresIn: 60 };
-      } catch {
-        throw new HttpError(
-          503,
-          "Không thể mở tài liệu. Vui lòng thử lại sau.",
-        );
-      }
+      return signDocument(scope, params);
+    },
+    /**
+     * Tài liệu của một chứng nhận thuộc đúng NCC `supplierId`; bên gọi tự kiểm quyền xem NCC.
+     * Chứng nhận của NCC khác trả 404 như không tồn tại.
+     */
+    async documentForSupplier(
+      supplierId: string,
+      params: CertificationDocumentRequestDTO,
+    ): Promise<CertificationDocumentResponseDTO> {
+      return signDocument({ supplierId }, params);
+    },
+    /** Metadata tệp (không có publicId/URL) cho các chứng nhận đã tải sẵn, theo id chứng nhận. */
+    async documentsOf(
+      certificates: readonly { id: string; documentUrl: string | null }[],
+    ): Promise<Map<string, CertificationDocumentDTO[]>> {
+      const ids = [
+        ...new Set(
+          certificates.flatMap((row) => {
+            const a = anchor(row.documentUrl);
+            return a ? [a.applicationId] : [];
+          }),
+        ),
+      ];
+      const applications = ids.length
+        ? await run((tx) => repository.applications(tx, ids))
+        : [];
+      return new Map(
+        certificates.map((row) => [
+          row.id,
+          resolveCertificationDocuments(
+            row.documentUrl,
+            applications.find(
+              (a) =>
+                a.id.toLowerCase() ===
+                anchor(row.documentUrl)?.applicationId.toLowerCase(),
+            ),
+          ).map((d) => ({
+            id: d.id,
+            field: d.field,
+            format: d.format,
+            fileName: d.fileName,
+            bytes: d.bytes,
+          })),
+        ]),
+      );
     },
   };
 }
