@@ -2,6 +2,12 @@
 
 **Branch**: `feat/next-day-attendance` | **Spec**: [spec.md](spec.md)
 
+## TASK-36 · PR1 backend
+
+- Dùng mốc BGH và mã bữa hiện có để tính hạn, cửa sổ, khóa gửi lại và phạm vi tự chốt theo nhóm.
+- Dùng trạng thái điểm danh theo bữa và quan hệ mẻ với thực đơn để lập tiếp nhóm còn lại trong Đợt 1 ngày không có đồ tươi. Giữ khóa của đợt và kiểm tra mẻ hiện có để chạy lại an toàn.
+- Cập nhật nhắc việc và kiểm thử nhiều bữa A, gửi lại nhóm B, mẻ của món chung hai nhóm. Kiểm tra TypeScript, ESLint và từng file test theo lệnh của PR1.
+
 ## Summary
 
 Đợt 1 của ngày D tạo đúng ngày D theo mốc BGH. Trường có bữa sáng điểm danh mọi bữa của D từ lúc ngày học trước D phân bổ xong tới mốc tạo Đợt 1 của D − 30 phút. Không đổi schema, không migration.

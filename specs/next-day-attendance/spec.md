@@ -8,6 +8,16 @@
 
 **Input**: Trường có bữa sáng (bữa sau Đợt 1) bắt buộc nhập Đợt 1 theo ngày. Khi phân bổ xong bữa trưa Thứ Tư, GVCN điểm danh được cho Thứ Năm (cả ngày) và điều chỉnh lại được, trong khoảng từ lúc phân bổ xong Thứ Tư tới 30 phút trước mốc tạo yêu cầu Đợt 1 của Thứ Năm. Yêu cầu Đợt 1 giữ logic cũ: ngày nào tạo ngày đó, theo giờ BGH cấu hình.
 
+## TASK-36 · Hạn theo nhóm bữa
+
+User duyệt PR1 backend ngày 19/12/2026. Các quy tắc dưới đây thay thế phần tương ứng của FR-001 đến FR-005, FR-008 và FR-009, cùng FR-005 của `specs/batch1-order-finalize-breakfast` đối với bữa B.
+
+- **FR-013** Bữa nhóm A là bữa đang hoạt động bắt đầu sau mốc nhận Đợt 1 và trước mốc nhận Đợt 2. Nhóm B gồm các bữa đang hoạt động còn lại. Hạn A là mốc tạo yêu cầu Đợt 1, hạn B là mốc “Điểm danh”, đều tính trên ngày ăn theo giờ Việt Nam.
+- **FR-014** Với bữa có hạn, ngày đang điểm danh là ngày học sớm nhất từ hôm nay còn trong hạn. Cửa sổ mở sau giờ kết thúc bữa cuối có thực đơn của ngày học trước. Lịch GVCN trả nhóm và cửa sổ của từng bữa. Bữa B thiếu mốc “Điểm danh” chỉ khai hôm nay, giữ quy tắc chốt cũ. Khi qua hạn, job tự chốt đủ sĩ số bán trú cho từng bữa chưa chốt.
+- **FR-015** Trong hạn, bữa A đã chốt giữ các khóa gửi lại hiện tại. Bữa B đã chốt khóa gửi lại khi có đơn Đợt 2 đang hiệu lực, đợt cung ứng số 2, phân bổ của bữa, hoặc mẻ của chính bữa đó trong ngày không có đơn đồ tươi.
+- **FR-016** Ngày không có đồ tươi lập mẻ nhóm A khi đã qua hạn A và đủ điểm danh nhóm A. Nhóm B lập mẻ khi đủ điểm danh nhóm B. Món chung hai nhóm có mẻ riêng cho từng bữa. Chỉ kết luận Đợt 2 khi đủ điểm danh cả ngày. Lượng đặt và luồng nhận đồ tươi giữ quy tắc hiện hành.
+- **FR-017** Nhắc việc Đợt 1 nêu tên bữa A và hạn A. Nhắc “Điểm danh” áp dụng cho nhóm B có thực đơn theo hạn B, kể cả trường chỉ có nhóm B.
+
 ## Clarifications
 
 ### Session 2026-12-07

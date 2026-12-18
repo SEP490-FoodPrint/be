@@ -20,6 +20,8 @@ export interface AttendanceMenuRow {
 export interface AttendanceSummary {
   /** Tên lớp còn thiếu bản chốt của ít nhất một bữa có thực đơn cho khối của lớp. */
   pending: string[];
+  /** Mã bữa còn ít nhất một lớp chưa chốt. */
+  pendingMeals: Set<string>;
   /** Suất đã chốt theo bữa → khối. */
   actualByMeal: Map<string, Map<string, number>>;
   /** Các bữa có thực đơn đã duyệt cho khối (khóa `""` = lớp chưa xếp khối, chỉ thực đơn toàn trường). */
@@ -61,6 +63,7 @@ export function summarizeAttendance(
     return meals;
   };
   const pending: string[] = [];
+  const pendingMeals = new Set<string>();
   const actualByMeal = new Map(
     orderedMeals.map((meal) => [meal, new Map<string, number>()]),
   );
@@ -71,7 +74,9 @@ export function summarizeAttendance(
       const code = mealCodeOf(portion);
       finalized.set(code, (finalized.get(code) ?? 0) + portion.totalPortions);
     }
-    if ([...meals].some((meal) => !finalized.has(meal))) pending.push(row.name);
+    const missingMeals = [...meals].filter((meal) => !finalized.has(meal));
+    if (missingMeals.length) pending.push(row.name);
+    for (const meal of missingMeals) pendingMeals.add(meal);
     if (!row.gradeId) continue;
     for (const meal of meals) {
       const byGrade = actualByMeal.get(meal)!;
@@ -81,5 +86,5 @@ export function summarizeAttendance(
       );
     }
   }
-  return { pending, actualByMeal, mealsFor };
+  return { pending, pendingMeals, actualByMeal, mealsFor };
 }

@@ -662,6 +662,97 @@ void test("Đợt 2 không đặt bữa giữa Đợt 1 và Đợt 2 và không 
   assert.equal(qty(r, "mushroom"), 2.13);
 });
 
+void test("Hai bữa A đặt đủ ở Đợt 1; Đợt 2 chỉ bù bữa trưa và bữa xế", () => {
+  const firstMeals = [
+    { code: "MEAL_3", name: "Bữa sáng", sortOrder: -1 },
+    { code: "MEAL_4", name: "Bữa phụ sáng", sortOrder: 0 },
+  ];
+  const demandRecipes = recipes();
+  for (const { code, name } of firstMeals)
+    for (const grade of [G1, G2])
+      demandRecipes.set(`${code}:${grade}`, [line(code, name, 100)]);
+  const input = base({
+    schoolMeals: [...firstMeals, ...schoolMeals],
+    fullBatch1Meals: new Set(firstMeals.map(({ code }) => code)),
+    fullMealPortions: new Map([
+      [
+        "MEAL_3",
+        new Map([
+          [G1, 90],
+          [G2, 75],
+        ]),
+      ],
+      [
+        "MEAL_4",
+        new Map([
+          [G1, 80],
+          [G2, 70],
+        ]),
+      ],
+    ]),
+    menus: [
+      {
+        id: "m",
+        title: "Toàn trường",
+        isSchoolWide: true,
+        gradeIds: [],
+        dishes: [
+          ...firstMeals.map(({ code, name }) => ({
+            dishId: code,
+            dishName: name,
+            mealType: code,
+          })),
+          ...dishes,
+        ],
+      },
+    ],
+    recipes: demandRecipes,
+  });
+  const first = computeFreshDemand(input);
+  assert.equal(item(first, "MEAL_3").orderQuantity, 16.5);
+  assert.equal(item(first, "MEAL_4").orderQuantity, 15);
+  assert.equal(item(first, "chicken").orderQuantity, 5);
+  const second = computeFreshDemand({
+    ...input,
+    batchNo: 2,
+    savedBatch1: new Map([
+      [G1, 50],
+      [G2, 40],
+    ]),
+    actualByMeal: new Map([
+      ...input.fullMealPortions!,
+      [
+        "LUNCH",
+        new Map([
+          [G1, 95],
+          [G2, 75],
+        ]),
+      ],
+      [
+        "AFTERNOON",
+        new Map([
+          [G1, 60],
+          [G2, 60],
+        ]),
+      ],
+    ]),
+  });
+  assert.equal(item(second, "MEAL_3").orderQuantity, 0);
+  assert.equal(item(second, "MEAL_4").orderQuantity, 0);
+  assert.deepEqual(
+    second.grades[0].meals?.map(({ mealType, batchPortions }) => [
+      mealType,
+      batchPortions,
+    ]),
+    [
+      ["MEAL_3", 0],
+      ["MEAL_4", 0],
+      ["LUNCH", 45],
+      ["AFTERNOON", 10],
+    ],
+  );
+});
+
 // specs/weekly-delivery-day-edit FR-C011: mẻ quá nhỏ để cắt mẫu thì Đợt 1 đặt thêm đủ phần mẫu.
 void test("Đợt 1 đặt thêm phần mẫu cho món có mẻ không đủ để cắt mẫu", () => {
   const dishSamples = new Map([
