@@ -29,6 +29,41 @@ function countComplaints(
   return [...counts.values()];
 }
 
+interface SystemOverview {
+  schoolProfile: {
+    code: string | null;
+    email: string | null;
+    phone: string | null;
+    address: string | null;
+    boardingScale: string | null;
+    status: string;
+    cookingMode: string | null;
+    batch1OrderMode: string;
+    supplyAutoSend: boolean;
+    dryStockMinShelfDays: number | null;
+  } | null;
+  accounts: {
+    total: number;
+    active: number;
+    locked: number;
+    unverified: number;
+    byRole: { roleCode: string; count: number }[];
+  } | null;
+  structure: {
+    gradeCount: number;
+    classCount: number;
+    registeredPortions: number;
+    activeMealCount: number;
+    configuredWindows: number | null;
+    academicYear: {
+      academicYear: string;
+      startDate: string;
+      endDate: string;
+    } | null;
+  } | null;
+  audit7dCount: number | null;
+}
+
 export async function getSchoolOverview(
   principal: AuthPrincipal,
   connect: typeof getPrisma = getPrisma,
@@ -124,40 +159,7 @@ export async function getSchoolOverview(
     canReadTimeWindows ||
     canReadAuditSummary;
 
-  let system: {
-    schoolProfile: {
-      code: string | null;
-      email: string | null;
-      phone: string | null;
-      address: string | null;
-      boardingScale: string | null;
-      status: string;
-      cookingMode: string | null;
-      batch1OrderMode: string;
-      supplyAutoSend: boolean;
-      dryStockMinShelfDays: number | null;
-    } | null;
-    accounts: {
-      total: number;
-      active: number;
-      locked: number;
-      unverified: number;
-      byRole: { roleCode: string; count: number }[];
-    } | null;
-    structure: {
-      gradeCount: number;
-      classCount: number;
-      registeredPortions: number;
-      activeMealCount: number;
-      configuredWindows: number | null;
-      academicYear: {
-        academicYear: string;
-        startDate: string;
-        endDate: string;
-      } | null;
-    } | null;
-    audit7dCount: number | null;
-  } | null = null;
+  let system: SystemOverview | null = null;
 
   if (hasSystemOverview) {
     const sevenDaysAgo = new Date(Date.now() - 7 * 86400000);
@@ -229,7 +231,7 @@ export async function getSchoolOverview(
         : Promise.resolve(null),
     ]);
 
-    let accountsSummary: NonNullable<typeof system>["accounts"] = null;
+    let accountsSummary: SystemOverview["accounts"] = null;
     if (userRows) {
       const roleCounts = new Map<string, number>();
       let active = 0;
