@@ -11,6 +11,7 @@ import {
 import type { Prisma, PrismaClient } from "../../generated/prisma/client";
 import { convertQuantity } from "../kitchen/kitchen.service";
 import {
+  DEFAULT_COUNT_UNIT_SAMPLE,
   DEFAULT_SAMPLE_POLICY,
   samplePolicyWarnings,
 } from "../kitchen/sample-planner";
@@ -235,20 +236,45 @@ function assertSamplePolicyManager(
     throw new HttpError(403, "Chỉ Ban Giám hiệu được cấu hình lưu mẫu");
 }
 
-function mapSamplePolicy(row: SamplePolicyRow | null): SamplePolicyResponseDTO {
-  const values = row
-    ? {
-        sampleGrams: row.sampleGrams.toString(),
-        sampleMilliliters: row.sampleMilliliters.toString(),
-        sampleCountUnits: row.sampleCountUnits.toString(),
-      }
-    : { ...DEFAULT_SAMPLE_POLICY };
+type CountUnitOption = { id: string; symbol: string; name: string };
+
+// Đơn vị đếm đang dùng hiện đủ trong form; đơn vị chưa có dòng riêng dùng mặc định 1.
+function mapSamplePolicy(
+  row: SamplePolicyRow | null,
+  units: CountUnitOption[],
+): SamplePolicyResponseDTO {
+  const saved = new Map(
+    (row?.countUnits ?? []).map((item) => [
+      item.measurementUnitId,
+      item.sampleQuantity.toString(),
+    ]),
+  );
+  const countUnits = units.map((unit) => ({
+    unitId: unit.id,
+    symbol: unit.symbol,
+    name: unit.name,
+    quantity: saved.get(unit.id) ?? DEFAULT_COUNT_UNIT_SAMPLE,
+  }));
+  const sampleGrams =
+    row?.sampleGrams.toString() ?? DEFAULT_SAMPLE_POLICY.sampleGrams;
+  const sampleMilliliters =
+    row?.sampleMilliliters.toString() ??
+    DEFAULT_SAMPLE_POLICY.sampleMilliliters;
   return {
-    ...values,
+    sampleGrams,
+    sampleMilliliters,
+    countUnits,
     isDefault: row === null,
     updatedAt: row?.updatedAt.toISOString() ?? null,
     updatedBy: row?.updatedByUser.fullName ?? null,
-    warnings: samplePolicyWarnings(values),
+    warnings: samplePolicyWarnings({
+      sampleGrams,
+      sampleMilliliters,
+      countUnits: countUnits.map((item) => ({
+        sampleQuantity: item.quantity,
+        measurementUnit: { symbol: item.symbol },
+      })),
+    }),
   };
 }
 
@@ -457,7 +483,11 @@ export function createOrganizationService(
       principal: AuthPrincipal,
     ): Promise<SamplePolicyResponseDTO> {
       assertSamplePolicyManager(principal);
-      return mapSamplePolicy(await data.findSamplePolicy(principal.schoolId));
+      const [row, units] = await Promise.all([
+        data.findSamplePolicy(principal.schoolId),
+        data.findActiveCountUnits(),
+      ]);
+      return mapSamplePolicy(row, units);
     },
 
     // Mẻ đã lập giữ lượng mẫu đã chụp; giá trị mới chỉ áp dụng cho kế hoạch sau đó.
@@ -466,38 +496,55 @@ export function createOrganizationService(
       principal: AuthPrincipal,
     ): Promise<SamplePolicyResponseDTO> {
       assertSamplePolicyManager(principal);
-      const row = await withSchoolTransaction(
+      return withSchoolTransaction(
         await getClient(),
         principal,
         SAMPLE_POLICY_PERMISSION,
         async (tx, actor, schoolId) => {
           assertSamplePolicyManager(actor);
+          const countUnits = input.countUnits ?? [];
+          if (countUnits.length) {
+            const valid = new Set(
+              await data.findCountUnitIds(
+                tx,
+                countUnits.map((item) => item.unitId),
+              ),
+            );
+            if (countUnits.some((item) => !valid.has(item.unitId)))
+              throw new HttpError(400, "Đơn vị không thuộc nhóm đơn vị đếm");
+          }
           const current = await data.findSamplePolicy(schoolId, tx);
-          const values = mapSamplePolicy(current);
+          const currentCount = new Map(
+            (current?.countUnits ?? []).map((item) => [
+              item.measurementUnitId,
+              Number(item.sampleQuantity),
+            ]),
+          );
+          const values = mapSamplePolicy(current, []);
           if (
             Number(values.sampleGrams) !== Number(input.sampleGrams) ||
             Number(values.sampleMilliliters) !==
               Number(input.sampleMilliliters) ||
-            (input.sampleCountUnits !== undefined &&
-              Number(values.sampleCountUnits) !==
-                Number(input.sampleCountUnits))
+            countUnits.some(
+              (item) =>
+                (currentCount.get(item.unitId) ??
+                  Number(DEFAULT_COUNT_UNIT_SAMPLE)) !== Number(item.quantity),
+            )
           )
             await assertSchoolMealSettingsUnlocked(
               tx,
               schoolId,
               "chính sách lưu mẫu",
             );
-          return data.saveSamplePolicy(tx, schoolId, {
+          const row = await data.saveSamplePolicy(tx, schoolId, {
             sampleGrams: input.sampleGrams,
             sampleMilliliters: input.sampleMilliliters,
-            ...(input.sampleCountUnits === undefined
-              ? {}
-              : { sampleCountUnits: input.sampleCountUnits }),
+            countUnits,
             updatedByUserId: actor.id,
           });
+          return mapSamplePolicy(row, await data.findActiveCountUnits(tx));
         },
       );
-      return mapSamplePolicy(row);
     },
 
     async getDeliveryInspectionRoles(

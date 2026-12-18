@@ -21,13 +21,21 @@ export interface Batch1OrderModeResponseDTO {
   autoSendMissingMilestones: string[];
 }
 
+export interface SamplePolicyCountUnitDTO {
+  unitId: string;
+  symbol: string;
+  name: string;
+  /** Chuỗi thập phân. */
+  quantity: string;
+}
+
 export interface SamplePolicyResponseDTO {
   /** Lượng mẫu cho món có mốc chuẩn tính theo g (chuỗi thập phân). */
   sampleGrams: string;
   /** Lượng mẫu cho món có mốc chuẩn tính theo ml (chuỗi thập phân). */
   sampleMilliliters: string;
-  /** Lượng mẫu cho món có mốc chuẩn là đơn vị đếm (chuỗi thập phân). */
-  sampleCountUnits: string;
+  /** TASK-35: lượng mẫu cho món có mốc chuẩn là từng đơn vị đếm đang dùng, sắp theo tên; chưa cấu hình là "1". */
+  countUnits: SamplePolicyCountUnitDTO[];
   /** true khi trường chưa lưu cấu hình và đang dùng mặc định. */
   isDefault: boolean;
   updatedAt: string | null;

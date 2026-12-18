@@ -17,15 +17,38 @@ type DecimalInput = Prisma.Decimal | string | number;
 export const DEFAULT_SAMPLE_POLICY = {
   sampleGrams: "100",
   sampleMilliliters: "150",
-  sampleCountUnits: "1",
+  countUnits: [],
 } as const;
 
+/** TASK-35: mức mẫu của một đơn vị đếm chưa được trường cấu hình riêng (nguyên một quả/hộp/cái). */
+export const DEFAULT_COUNT_UNIT_SAMPLE = "1";
+
 export type SampleUnit = string;
+
+/** Mức mẫu riêng của một đơn vị đếm (dòng school_sample_count_unit_policies). */
+export interface CountUnitSampleValue {
+  sampleQuantity: DecimalInput;
+  measurementUnit: { symbol: string };
+}
 
 export interface SamplePolicyValues {
   sampleGrams: DecimalInput;
   sampleMilliliters: DecimalInput;
-  sampleCountUnits: DecimalInput;
+  /** Đơn vị đếm không có trong danh sách dùng DEFAULT_COUNT_UNIT_SAMPLE. */
+  countUnits?: readonly CountUnitSampleValue[];
+}
+
+/** Mức mẫu của một đơn vị đếm theo cấu hình trường; chưa cấu hình thì 1. */
+export function countUnitSampleAmount(
+  policy: SamplePolicyValues | null,
+  unit: string,
+): DecimalInput {
+  const symbol = normalizedUnitText(unit);
+  return (
+    policy?.countUnits?.find(
+      (item) => normalizedUnitText(item.measurementUnit.symbol) === symbol,
+    )?.sampleQuantity ?? DEFAULT_COUNT_UNIT_SAMPLE
+  );
 }
 
 /** Làm tròn LÊN 3 chữ số thập phân (D12): tồn lô lưu numeric(14,3). */
@@ -50,7 +73,7 @@ export function sampleAmountFor(
   if (standardGroup === "COUNT")
     return {
       amount: positiveDecimal(
-        values.sampleCountUnits,
+        countUnitSampleAmount(values, unit),
         "Lượng mẫu theo đơn vị đếm phải lớn hơn 0",
       ),
       unit,
@@ -92,12 +115,15 @@ export function samplePolicyWarnings(policy: SamplePolicyValues): string[] {
     warnings.push(
       `Thấp hơn mức tối thiểu ${DEFAULT_SAMPLE_POLICY.sampleMilliliters} ml theo QĐ 1246/QĐ-BYT`,
     );
-  if (
-    new Decimal(policy.sampleCountUnits).lt(
-      DEFAULT_SAMPLE_POLICY.sampleCountUnits,
+  const lowCountUnits = (policy.countUnits ?? [])
+    .filter((item) =>
+      new Decimal(item.sampleQuantity).lt(DEFAULT_COUNT_UNIT_SAMPLE),
     )
-  )
-    warnings.push("Thấp hơn 1 đơn vị (nguyên một quả/hộp/cái)");
+    .map((item) => item.measurementUnit.symbol);
+  if (lowCountUnits.length)
+    warnings.push(
+      `Thấp hơn 1 đơn vị (nguyên một quả/hộp/cái): ${lowCountUnits.join(", ")}`,
+    );
   return warnings;
 }
 
