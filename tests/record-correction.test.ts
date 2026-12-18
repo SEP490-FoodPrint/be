@@ -175,8 +175,6 @@ function world(at = "2026-12-02T12:00:00.000Z") {
     primaryNote: "Đạt chuẩn",
     primaryPhotoPublicId: "photo-1" as string | null,
     primaryPhotoHash: "hash-1" as string | null,
-    replacements: [] as { id: string }[],
-    activeRequestDeliveries: 0,
     sampleStatus: "STORED",
     sampleUnitId: unit1Id,
     sampleLocation: "Tủ 1 – Ngăn 1",
@@ -264,7 +262,6 @@ function world(at = "2026-12-02T12:00:00.000Z") {
         supplyRequestId: "req-1",
         updatedAt: sealedAt,
         Supplier: { name: "NCC A" },
-        replacements: state.replacements,
         deliveryApprovals: [
           {
             id: "appr-1",
@@ -289,8 +286,6 @@ function world(at = "2026-12-02T12:00:00.000Z") {
           },
         ],
       }) as never,
-    countActiveRequestDeliveries: () =>
-      Promise.resolve(state.activeRequestDeliveries) as never,
     findSchoolInspectionTiers: () =>
       Promise.resolve([
         { tier: "PRIMARY", roleCode: ROLES.INGREDIENT_MANAGEMENT },
@@ -545,8 +540,7 @@ function world(at = "2026-12-02T12:00:00.000Z") {
         if (c.field === "driverPhone") state.driverPhone = c.to ?? "";
         if (c.field === "sourceFacilityId" && c.to)
           state.sourceFacilityId = c.to;
-        if (c.field === "receivedQuantity" && c.to)
-          lot.receivedQuantity = D(c.to);
+        if (c.field === "lotCode" && c.to) lot.lotCode = c.to;
       }
       return Promise.resolve();
     },
@@ -684,13 +678,13 @@ void test("quy trình 1 (giao hàng): nhân viên NCC gửi -> admin NCC duyệt
     {
       kind: "DELIVERY_DECLARATION",
       recordId: deliveryId,
-      reason: "Đổi biển số và số lượng lô",
+      reason: "Đổi biển số, cơ sở và mã lô",
       vehiclePlate: "30A-999.99",
       items: [
         {
           deliveryItemId: itemId,
           sourceFacilityId: facility2Id,
-          lots: [{ lotId, receivedQuantity: "12" }],
+          lots: [{ lotId, lotCode: "LOT-1B" }],
         },
       ],
     },
@@ -703,7 +697,8 @@ void test("quy trình 1 (giao hàng): nhân viên NCC gửi -> admin NCC duyệt
   assert.equal(approved.status, "APPROVED");
   assert.equal(state.vehiclePlate, "30A-999.99");
   assert.equal(state.sourceFacilityId, facility2Id);
-  assert.equal(lot.receivedQuantity.toString(), "12");
+  assert.equal(lot.lotCode, "LOT-1B");
+  assert.equal(lot.receivedQuantity.toString(), "10");
   assert.deepEqual(state.prepared, [`delivery-declarations:${deliveryId}`]);
 
   // Admin NCC sửa trực tiếp -> tự thông qua ngay không cần duyệt chính mình
@@ -720,8 +715,23 @@ void test("quy trình 1 (giao hàng): nhân viên NCC gửi -> admin NCC duyệt
   assert.equal(state.driverPhone, "0987654321");
   assert.equal(state.prepared.length, 2);
 
-  // Trường đã xác nhận xe đến -> chặn
+  // Xe đã tới, trường đã kiểm nhận xong nhưng chưa nấu -> vẫn sửa được
   state.arrivedAt = new Date("2026-12-02T01:00:00.000Z");
+  state.supplierDeliveryStatus = "RECEIVED";
+  const afterArrival = await service.create(
+    {
+      kind: "DELIVERY_DECLARATION",
+      recordId: deliveryId,
+      reason: "Sửa tài xế sau khi giao",
+      driverName: "Trần Văn B",
+    },
+    supplierAdmin,
+  );
+  assert.equal(afterArrival.status, "APPROVED");
+  assert.equal(state.driverName, "Trần Văn B");
+
+  // Lô đã đưa vào mẻ nấu (bước 3 đã bắt đầu) -> chặn
+  lot.cookingBatchLots.push({ cookingBatchId: batch1Id });
   await assert.rejects(
     service.create(
       {
@@ -732,11 +742,43 @@ void test("quy trình 1 (giao hàng): nhân viên NCC gửi -> admin NCC duyệt
       },
       supplierAdmin,
     ),
+    { statusCode: 409, message: /mẻ nấu/ },
+  );
+  lot.cookingBatchLots.length = 0;
+
+  // Lô đã bị trừ kho (đã dùng một phần) -> chặn
+  lot.availableQuantity = D(4);
+  await assert.rejects(
+    service.create(
+      {
+        kind: "DELIVERY_DECLARATION",
+        recordId: deliveryId,
+        reason: "Sửa muộn",
+        vehiclePlate: "30A-000.00",
+      },
+      supplierAdmin,
+    ),
+    { statusCode: 409, message: /mẻ nấu/ },
+  );
+  lot.availableQuantity = D(10);
+
+  // Chuyến đã hủy -> chặn
+  state.supplierDeliveryStatus = "CANCELLED";
+  await assert.rejects(
+    service.create(
+      {
+        kind: "DELIVERY_DECLARATION",
+        recordId: deliveryId,
+        reason: "Sửa chuyến đã hủy",
+        vehiclePlate: "30A-000.00",
+      },
+      supplierAdmin,
+    ),
     { statusCode: 409 },
   );
 });
 
-void test("quy trình 2 (duyệt hàng): chỉ người chính gửi; đổi Đạt <-> Không đạt; chặn khi đã xuất nấu hoặc có chuyến giao lại", async () => {
+void test("quy trình 2 (duyệt hàng): chỉ người chính gửi; Đạt -> Không đạt chặn khi đã xuất nấu; Không đạt -> Đạt lúc nào cũng được", async () => {
   const { service, state, lot } = world();
   await assert.rejects(
     service.create(
@@ -787,21 +829,21 @@ void test("quy trình 2 (duyệt hàng): chỉ người chính gửi; đổi Đ�
   assert.equal(lot.availableQuantity.toString(), "0");
   assert.deepEqual(state.prepared, [`deliveries:${deliveryId}`]);
 
-  // Nếu đã có chuyến giao lại -> chặn đảo Không đạt -> Đạt
-  state.replacements.push({ id: "rep-1" });
-  await assert.rejects(
-    service.create(
-      {
-        kind: "DELIVERY_INSPECTION",
-        recordId: deliveryId,
-        reason: "Xin duyệt lại sang Đạt",
-        decision: "APPROVE",
-        inspectionNote: "Đạt",
-      },
-      bql,
-    ),
-    { statusCode: 409, message: /chuyến giao thay thế/ },
+  // Không đạt -> Đạt: không phụ thuộc bước 3 hay chuyến giao thay thế
+  const back = await service.create(
+    {
+      kind: "DELIVERY_INSPECTION",
+      recordId: deliveryId,
+      reason: "Xin duyệt lại sang Đạt",
+      decision: "APPROVE",
+      inspectionNote: "Đạt",
+    },
+    bql,
   );
+  await service.approve(back.id, board);
+  assert.equal(state.inspectionStatus, "RECEIVED");
+  assert.equal(lot.status, "AVAILABLE");
+  assert.equal(lot.availableQuantity.toString(), "10");
 });
 
 void test("quy trình 3 (lưu mẫu): sửa tủ/ngăn/số lượng mẫu STORED -> BGH duyệt; chặn ngăn đang có mẫu", async () => {

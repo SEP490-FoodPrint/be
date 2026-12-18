@@ -46,14 +46,12 @@ const declarationLotChange = z
   .strictObject({
     lotId: requestUuidSchema,
     lotCode: requiredText(80).optional(),
-    receivedQuantity: quantity.optional(),
     manufactureDate: isoDay.nullable().optional(),
     expiryDate: isoDay.nullable().optional(),
   })
   .refine(
     (lot) =>
       lot.lotCode !== undefined ||
-      lot.receivedQuantity !== undefined ||
       lot.manufactureDate !== undefined ||
       lot.expiryDate !== undefined,
     { error: "Mỗi lô cần ít nhất một giá trị điều chỉnh" },

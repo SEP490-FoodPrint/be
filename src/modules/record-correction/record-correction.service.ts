@@ -159,6 +159,51 @@ function assertWithinWindow(sealedAt: Date | null, now: Date) {
     );
 }
 
+// Statuses in which a supplier may still correct the delivery declaration.
+const DECLARATION_CORRECTABLE_STATUSES = new Set([
+  "IN_TRANSIT",
+  "ARRIVED",
+  "PENDING_APPROVAL",
+  "APPROVED",
+  "RECEIVED",
+  "REJECTED",
+]);
+
+type StepThreeLot = {
+  receivedQuantity: Prisma.Decimal;
+  availableQuantity: Prisma.Decimal;
+  status: string;
+  cookingBatchLots: unknown[];
+};
+
+// "Bước 3 đã bắt đầu": a lot of the delivery was put into a cooking batch or
+// stock already left the lot. Blocked lots (rejected deliveries) hold 0 stock
+// by design, so only usable lots are checked for consumption.
+function stepThreeStarted(lots: StepThreeLot[]): boolean {
+  return lots.some(
+    (l) =>
+      l.cookingBatchLots.length > 0 ||
+      (l.status !== "BLOCKED" &&
+        !l.availableQuantity.equals(l.receivedQuantity)),
+  );
+}
+
+function assertDeclarationCorrectable(delivery: {
+  status: string;
+  deliveryItems: { ingredientLots: StepThreeLot[] }[];
+}) {
+  if (!DECLARATION_CORRECTABLE_STATUSES.has(delivery.status))
+    throw new HttpError(
+      409,
+      "Chuyến giao chưa khai báo hoặc đã hủy, không thể điều chỉnh khai báo.",
+    );
+  if (stepThreeStarted(delivery.deliveryItems.flatMap((i) => i.ingredientLots)))
+    throw new HttpError(
+      409,
+      "Nguyên liệu của chuyến giao đã đưa vào mẻ nấu, không thể điều chỉnh khai báo.",
+    );
+}
+
 async function withSupplierTransaction<T>(
   db: PrismaClient,
   principal: AuthPrincipal,
@@ -546,22 +591,6 @@ export function createRecordCorrectionService(
             unit: null,
           });
         }
-        if (lotInput.receivedQuantity !== undefined) {
-          const nextQty = amount(new Prisma.Decimal(lotInput.receivedQuantity));
-          const curQty = amount(lot.receivedQuantity);
-          if (nextQty !== curQty) {
-            changes.push({
-              target: { deliveryItemId: item.id, lotId: lot.id },
-              label,
-              dishName: null,
-              field: "receivedQuantity",
-              fieldLabel: "Số lượng giao",
-              from: curQty,
-              to: nextQty,
-              unit: lot.unit,
-            });
-          }
-        }
         const mfg =
           lotInput.manufactureDate === undefined
             ? day(lot.manufactureDate)
@@ -645,8 +674,7 @@ export function createRecordCorrectionService(
     return { approval, primaryTier: tiers[primaryRole] };
   }
 
-  async function assertInspectionCorrectable(
-    tx: Tx,
+  function assertInspectionCorrectable(
     delivery: InspectionDelivery,
     nextDecision: "APPROVE" | "REJECT",
   ) {
@@ -655,37 +683,17 @@ export function createRecordCorrectionService(
         409,
         "Phiếu chưa hoàn tất kiểm nhận, hãy thao tác trực tiếp trên phiếu.",
       );
-    if (delivery.status === "RECEIVED") {
-      const lots = delivery.deliveryItems.flatMap((i) => i.ingredientLots);
-      const usedInBatch = lots.some((l) => l.cookingBatchLots.length > 0);
-      const partiallyConsumed = lots.some(
-        (l) => !l.availableQuantity.equals(l.receivedQuantity),
+    // Đạt -> Không đạt chỉ khi bước 3 chưa bắt đầu; Không đạt -> Đạt lúc nào
+    // cũng được (lô bị chặn chưa từng vào mẻ nấu).
+    if (
+      delivery.status === "RECEIVED" &&
+      nextDecision === "REJECT" &&
+      stepThreeStarted(delivery.deliveryItems.flatMap((i) => i.ingredientLots))
+    )
+      throw new HttpError(
+        409,
+        "Lô hàng của phiếu đã xuất nấu hoặc đã sử dụng, không thể duyệt lại.",
       );
-      if (usedInBatch || partiallyConsumed)
-        throw new HttpError(
-          409,
-          "Lô hàng của phiếu đã xuất nấu hoặc đã sử dụng, không thể duyệt lại.",
-        );
-    }
-    if (delivery.status === "REJECTED" && nextDecision === "APPROVE") {
-      if (delivery.replacements.length > 0)
-        throw new HttpError(
-          409,
-          "Phiếu từ chối đã có chuyến giao thay thế, không thể duyệt lại sang Đạt.",
-        );
-      if (
-        delivery.supplyRequestId &&
-        (await repository.countActiveRequestDeliveries(
-          tx,
-          delivery.supplyRequestId,
-          delivery.id,
-        )) > 0
-      )
-        throw new HttpError(
-          409,
-          "Đơn đặt đã có chuyến giao khác đang hoạt động, không thể duyệt lại sang Đạt.",
-        );
-    }
   }
 
   function buildInspectionChanges(
@@ -1203,16 +1211,7 @@ export function createRecordCorrectionService(
             404,
             "Không tìm thấy chuyến giao của nhà cung cấp.",
           );
-        if (delivery.arrivedAt !== null)
-          throw new HttpError(
-            409,
-            "Trường đã xác nhận xe đến, không thể điều chỉnh khai báo giao hàng.",
-          );
-        if (delivery.status !== "IN_TRANSIT")
-          throw new HttpError(
-            409,
-            "Chỉ điều chỉnh khai báo khi chuyến đang ở trạng thái Đang giao hàng.",
-          );
+        assertDeclarationCorrectable(delivery);
         const sealedAt =
           delivery.blockchainProofs[0]?.createdAt ?? delivery.updatedAt;
         assertWithinWindow(sealedAt, now());
@@ -1325,7 +1324,7 @@ export function createRecordCorrectionService(
               delivery,
               actor.role,
             );
-            await assertInspectionCorrectable(tx, delivery, input.decision);
+            assertInspectionCorrectable(delivery, input.decision);
             sealedAt =
               delivery.receivedAt ?? approval.decidedAt ?? delivery.updatedAt;
             assertWithinWindow(sealedAt, now());
@@ -1440,11 +1439,7 @@ export function createRecordCorrectionService(
             );
             if (!delivery)
               throw new HttpError(404, "Không tìm thấy chuyến giao.");
-            if (delivery.arrivedAt !== null || delivery.status !== "IN_TRANSIT")
-              throw new HttpError(
-                409,
-                "Chuyến giao đã đến trường hoặc đổi trạng thái, không thể duyệt điều chỉnh.",
-              );
+            assertDeclarationCorrectable(delivery);
             const latest = await repository.latestProof(
               tx,
               "DELIVERY_DECLARATION",
@@ -1504,13 +1499,10 @@ export function createRecordCorrectionService(
                     409,
                     "Bản ghi đã thay đổi từ lúc gửi yêu cầu.",
                   );
-                if (
-                  c.field === "receivedQuantity" &&
-                  amount(lot.receivedQuantity) !== c.from
-                )
+                if (c.field === "receivedQuantity")
                   throw new HttpError(
                     409,
-                    "Bản ghi đã thay đổi từ lúc gửi yêu cầu.",
+                    "Không còn điều chỉnh số lượng giao qua yêu cầu điều chỉnh. Từ chối yêu cầu này; sai số lượng xử lý bằng từ chối nguyên liệu khi kiểm nhận.",
                   );
                 if (
                   c.field === "manufactureDate" &&
@@ -1624,7 +1616,7 @@ export function createRecordCorrectionService(
 
             const nextDecision = (decisionChange?.to ?? approval.decision) as
               "APPROVE" | "REJECT";
-            await assertInspectionCorrectable(tx, delivery, nextDecision);
+            assertInspectionCorrectable(delivery, nextDecision);
 
             const nextStatus: "RECEIVED" | "REJECTED" =
               nextDecision === "APPROVE" ? "RECEIVED" : "REJECTED";
