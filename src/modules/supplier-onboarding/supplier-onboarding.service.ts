@@ -865,94 +865,148 @@ export async function partners(principal: AuthPrincipal, query: Filters) {
   };
 }
 
-export async function saveDraft(
-  principal: AuthPrincipal,
-  draft: Draft,
-  id?: string,
+export async function nextContractNumber(
+  tx: Pick<Tx, "supplierContract">,
+  schoolId: string,
+  supplierId: string,
+  referenceDate: Date,
 ) {
-  const existing = id ? await findContract(principal, id) : null;
-  const supplierId = existing?.supplierId || draft.supplierId;
-  if (!supplierId) throw new HttpError(400, "Chưa chọn nhà cung cấp.");
-  const result = await write(
-    principal,
-    supplierId,
-    async (tx, actor, schoolId) => {
-      if (
-        !(await tx.supplier.findFirst({
-          where: { id: supplierId, status: "ACTIVE" },
-          select: { id: true },
-        }))
-      )
-        throw new HttpError(
-          409,
-          "Nhà cung cấp chưa hoạt động hoặc đã bị khóa.",
-        );
-      await validateScope(tx, supplierId, draft);
-      const at = new Date();
-      if (id) {
-        const current = await tx.supplierContract.findFirst({
-          where: { id, schoolId, status: "DRAFT", revision: draft.revision },
-        });
-        if (!current)
+  const prefix = `HD-${dayString(referenceDate).replace(/-/g, "")}-`;
+  const existing = await tx.supplierContract.findMany({
+    where: { schoolId, supplierId, number: { startsWith: prefix } },
+    select: { number: true },
+  });
+  const used = new Set(existing.map((row) => row.number));
+  let seq = existing.length + 1;
+  while (used.has(`${prefix}${String(seq).padStart(2, "0")}`)) seq += 1;
+  return `${prefix}${String(seq).padStart(2, "0")}`;
+}
+
+export function createContractDraftService(
+  dependencies: {
+    write?: typeof write;
+    findContract?: typeof findContract;
+    getContract?: typeof getContract;
+    validateScope?: typeof validateScope;
+    syncDraftItemsAndSources?: typeof contractSourceRepository.syncDraftItemsAndSources;
+  } = {},
+) {
+  const writeDraft = dependencies.write ?? write;
+  const loadExistingContract = dependencies.findContract ?? findContract;
+  const loadContractDto = dependencies.getContract ?? getContract;
+  const checkScope = dependencies.validateScope ?? validateScope;
+  const syncSources =
+    dependencies.syncDraftItemsAndSources ??
+    contractSourceRepository.syncDraftItemsAndSources.bind(
+      contractSourceRepository,
+    );
+
+  async function saveDraft(
+    principal: AuthPrincipal,
+    draft: Draft,
+    id?: string,
+  ) {
+    const existing = id ? await loadExistingContract(principal, id) : null;
+    const supplierId = existing?.supplierId || draft.supplierId;
+    if (!supplierId) throw new HttpError(400, "Chưa chọn nhà cung cấp.");
+    const result = await writeDraft(
+      principal,
+      supplierId,
+      async (tx, actor, schoolId) => {
+        if (
+          !(await tx.supplier.findFirst({
+            where: { id: supplierId, status: "ACTIVE" },
+            select: { id: true },
+          }))
+        )
           throw new HttpError(
             409,
-            "Hồ sơ đã đổi hoặc đã kích hoạt. Vui lòng tải lại.",
+            "Nhà cung cấp chưa hoạt động hoặc đã bị khóa.",
           );
-        await contractSourceRepository.syncDraftItemsAndSources(
-          tx,
-          id,
-          draft.items,
-          actor.id,
-          at,
-        );
-        return tx.supplierContract.update({
-          where: { id },
+        await checkScope(tx, supplierId, draft);
+        const at = new Date();
+        if (id) {
+          const current = await tx.supplierContract.findFirst({
+            where: { id, schoolId, status: "DRAFT", revision: draft.revision },
+          });
+          if (!current)
+            throw new HttpError(
+              409,
+              "Hồ sơ đã đổi hoặc đã kích hoạt. Vui lòng tải lại.",
+            );
+          await syncSources(tx, id, draft.items, actor.id, at);
+          const number =
+            draft.data.number ||
+            current.number ||
+            (await nextContractNumber(
+              tx,
+              schoolId,
+              supplierId,
+              draft.data.signedOn ?? at,
+            ));
+          return tx.supplierContract.update({
+            where: { id },
+            data: {
+              ...draft.data,
+              number,
+              revision: { increment: 1 },
+            },
+            select: { id: true },
+          });
+        }
+        const number =
+          draft.data.number ||
+          (await nextContractNumber(
+            tx,
+            schoolId,
+            supplierId,
+            draft.data.signedOn ?? at,
+          ));
+        return tx.supplierContract.create({
           data: {
             ...draft.data,
-            revision: { increment: 1 },
+            number,
+            schoolId,
+            supplierId,
+            createdByUserId: actor.id,
+            items: {
+              create: draft.items.map(
+                ({
+                  ingredientId,
+                  handlingType,
+                  dryStockKind,
+                  sourceFacilityIds,
+                }) => ({
+                  ingredientId,
+                  handlingType,
+                  dryStockKind,
+                  ...(sourceFacilityIds && sourceFacilityIds.length > 0
+                    ? {
+                        approvedSources: {
+                          create: sourceFacilityIds.map((sourceFacilityId) => ({
+                            sourceFacilityId,
+                            approvedByUserId: actor.id,
+                            approvedAt: at,
+                            origin: "CONTRACT_CREATION" as const,
+                          })),
+                        },
+                      }
+                    : {}),
+                }),
+              ),
+            },
           },
           select: { id: true },
         });
-      }
-      return tx.supplierContract.create({
-        data: {
-          ...draft.data,
-          schoolId,
-          supplierId,
-          createdByUserId: actor.id,
-          items: {
-            create: draft.items.map(
-              ({
-                ingredientId,
-                handlingType,
-                dryStockKind,
-                sourceFacilityIds,
-              }) => ({
-                ingredientId,
-                handlingType,
-                dryStockKind,
-                ...(sourceFacilityIds && sourceFacilityIds.length > 0
-                  ? {
-                      approvedSources: {
-                        create: sourceFacilityIds.map((sourceFacilityId) => ({
-                          sourceFacilityId,
-                          approvedByUserId: actor.id,
-                          approvedAt: at,
-                          origin: "CONTRACT_CREATION" as const,
-                        })),
-                      },
-                    }
-                  : {}),
-              }),
-            ),
-          },
-        },
-        select: { id: true },
-      });
-    },
-  );
-  return getContract(principal, result.id);
+      },
+    );
+    return loadContractDto(principal, result.id);
+  }
+
+  return { saveDraft };
 }
+
+export const { saveDraft } = createContractDraftService();
 
 export async function uploadDocument(
   principal: AuthPrincipal,

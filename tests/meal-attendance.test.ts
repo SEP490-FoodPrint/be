@@ -200,11 +200,18 @@ const batch1Calendar = {
   ],
 };
 const THURSDAY = new Date("2026-11-05T00:00:00.000Z");
+const afterAfternoonEnd = () => new Date("2026-11-04T09:05:00.000Z"); // 16:05 Thứ Tư (sau giờ hoàn thành phân bổ bữa chiều 16:00)
+
 const serviceAt = (
   now: () => Date,
   today: "none" | "pending" | "allocated" | "served" = "none",
+  extra: Partial<Parameters<typeof database>[1]> = {},
 ) => {
-  const { db, writes } = database("NONE", { ...batch1Calendar, today });
+  const { db, writes } = database("NONE", {
+    ...batch1Calendar,
+    today,
+    ...extra,
+  });
   return {
     writes,
     service: createMealAttendanceService(
@@ -253,38 +260,50 @@ void test("bữa giữa Đợt 1 và Đợt 2: hạn điểm danh là mốc tạ
   );
 });
 
-void test("specs/next-day-attendance: điểm danh Thứ Năm mở sau khi phân bổ xong Thứ Tư, sửa được tới 05:00 Thứ Năm", async () => {
-  // Thứ Tư mới phân bổ bữa trưa, chưa phân bổ bữa cuối (bữa chiều): chưa mở điểm danh Thứ Năm.
-  const pending = serviceAt(clock, "pending");
+void test("specs/next-day-attendance: điểm danh Thứ Năm mở sau giờ hoàn thành phân bổ của bữa cuối có thực đơn Thứ Tư, sửa được tới 05:00 Thứ Năm", async () => {
+  // Trước 16:00 (08:00 Thứ Tư): dù Thứ Tư đã bàn giao xong vẫn chưa mở điểm danh Thứ Năm vì chưa qua 16:00 (Bữa chiều).
+  const beforeEnd = serviceAt(clock, "served");
   await assert.rejects(
-    pending.service.saveDraft(draftInput({ date: THURSDAY }), teacher),
+    beforeEnd.service.saveDraft(draftInput({ date: THURSDAY }), teacher),
     {
       statusCode: 422,
-      message: /mở sau khi phân bổ xong các bữa của ngày học trước đó/,
+      message:
+        /mở sau 16:00 04\/11\/2026 \(giờ hoàn thành phân bổ Bữa chiều của ngày học trước đó\)/,
     },
   );
-  const waiting = await pending.service.getMySchedule(teacher);
+  const waiting = await beforeEnd.service.getMySchedule(teacher);
   assert.ok(waiting.meals.every((meal) => !meal.opened));
+  assert.equal(waiting.meals[0]?.opensAt, "2026-11-04T09:00:00.000Z");
+  assert.equal(waiting.meals[0]?.lastMealName, "Bữa chiều");
 
-  // Bữa cuối (bữa chiều) đã phân bổ, chưa bàn giao: mở luôn.
-  const allocated = serviceAt(clock, "allocated");
-  await allocated.service.saveDraft(draftInput({ date: THURSDAY }), teacher);
-  assert.equal(allocated.writes[0].operation, "upsert");
+  // Thứ Tư không có thực đơn đã duyệt: mở ngay lúc 08:00.
+  const noMenu = serviceAt(clock, "none");
+  await noMenu.service.saveDraft(draftInput({ date: THURSDAY }), teacher);
+  assert.equal(noMenu.writes[0].operation, "upsert");
 
-  // Thứ Tư đã bàn giao xong: điểm danh mọi bữa (cả bữa trưa) cho Thứ Năm.
-  const served = serviceAt(clock, "served");
-  await served.service.saveDraft(draftInput({ date: THURSDAY }), teacher);
-  await served.service.saveDraft(
+  // Thứ Tư chỉ có thực đơn Bữa trưa (servingEnd 11:30): 12:00 Thứ Tư đã mở.
+  const lunchOnly = serviceAt(
+    () => new Date("2026-11-04T05:00:00.000Z"),
+    "pending",
+    { menuMeals: ["LUNCH"] },
+  );
+  await lunchOnly.service.saveDraft(draftInput({ date: THURSDAY }), teacher);
+  assert.equal(lunchOnly.writes[0].operation, "upsert");
+
+  // Sau 16:00 (16:05 Thứ Tư): dù trạng thái phân bổ đang pending vẫn mở điểm danh mọi bữa cho Thứ Năm.
+  const afterEnd = serviceAt(afterAfternoonEnd, "pending");
+  await afterEnd.service.saveDraft(draftInput({ date: THURSDAY }), teacher);
+  await afterEnd.service.saveDraft(
     draftInput({ date: THURSDAY, mealType: "MEAL_3" }),
     teacher,
   );
-  assert.equal(served.writes.length > 0, true);
+  assert.equal(afterEnd.writes.length > 0, true);
   // Thứ Tư đã qua hạn 05:00 Thứ Tư.
-  await assert.rejects(served.service.saveDraft(draftInput(), teacher), {
+  await assert.rejects(afterEnd.service.saveDraft(draftInput(), teacher), {
     statusCode: 422,
     message: /quá hạn điểm danh ngày 04\/11\/2026 \(05:00 04\/11\/2026\)/,
   });
-  const schedule = await served.service.getMySchedule(teacher);
+  const schedule = await afterEnd.service.getMySchedule(teacher);
   assert.deepEqual(
     schedule.meals.map((meal) => [
       meal.mealType,
@@ -326,7 +345,7 @@ void test("specs/next-day-attendance: đã gửi bếp vẫn gửi lại đượ
     undefined,
     () => Promise.resolve(db),
     undefined,
-    clock,
+    afterAfternoonEnd,
   );
   const result = await service.saveDraft(
     draftInput({ date: THURSDAY, totalPortions: 20 }),
@@ -362,7 +381,7 @@ void test("specs/next-day-attendance: đã gửi bếp vẫn gửi lại đượ
       undefined,
       () => Promise.resolve(ordered.db),
       undefined,
-      clock,
+      afterAfternoonEnd,
     ).saveDraft(draftInput({ date: THURSDAY }), teacher),
     { statusCode: 409, message: /đã đặt hàng hoặc lập mẻ/ },
   );

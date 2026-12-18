@@ -58,10 +58,13 @@ export interface CalendarFixture {
   windows?: { process: string; timeOfDay: Date }[];
   /** Giờ bắt đầu phát của MEAL_3. */
   thirdMealServingStart?: Date;
+  /** Giờ hoàn thành phân bổ bữa cuối có thực đơn của ngày học trước (mặc định 16:00). */
+  afternoonServingEnd?: Date;
+  /** Có bữa chiều trong thực đơn ngày học trước hay chỉ có bữa trưa. */
+  menuMeals?: ("LUNCH" | "AFTERNOON")[];
   /**
-   * Phân bổ ngày học trước (specs/next-day-attendance), thực đơn có bữa trưa và bữa chiều (bữa cuối):
-   * "none" không có thực đơn, "pending" mới phân bổ bữa trưa, "allocated" đã phân bổ cả bữa chiều
-   * (chưa bàn giao), "served" đã bàn giao hết. Mặc định "none".
+   * Thực đơn & trạng thái ngày học trước (specs/next-day-attendance):
+   * "none" không có thực đơn, "pending" chưa phân bổ xong, "allocated" / "served" đã phân bổ. Mặc định "none".
    */
   today?: "none" | "pending" | "allocated" | "served";
   /** Ngày điểm danh đã có đơn đồ tươi gửi NCC (specs/next-day-attendance). */
@@ -154,15 +157,37 @@ export function database(
       count: () =>
         Promise.resolve((calendar.today ?? "none") === "none" ? 0 : 1),
       findMany: () =>
-        Promise.resolve([
-          {
-            WeeklyMenu: { isSchoolWide: true, grades: [] },
-            menuDayDishes: [
-              { schoolMeal: { code: "LUNCH" } },
-              { schoolMeal: { code: "AFTERNOON" } },
-            ],
-          },
-        ]),
+        Promise.resolve(
+          (calendar.today ?? "none") === "none"
+            ? []
+            : [
+                {
+                  WeeklyMenu: { isSchoolWide: true, grades: [] },
+                  menuDayDishes: (
+                    calendar.menuMeals ?? ["LUNCH", "AFTERNOON"]
+                  ).map((code) =>
+                    code === "LUNCH"
+                      ? {
+                          schoolMeal: {
+                            code: "LUNCH",
+                            name: "Bữa trưa",
+                            sortOrder: 1,
+                            servingEnd: time("11:30"),
+                          },
+                        }
+                      : {
+                          schoolMeal: {
+                            code: "AFTERNOON",
+                            name: "Bữa chiều",
+                            sortOrder: 2,
+                            servingEnd:
+                              calendar.afternoonServingEnd ?? time("16:00"),
+                          },
+                        },
+                  ),
+                },
+              ],
+        ),
     },
     class: {
       findMany: () =>

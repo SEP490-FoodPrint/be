@@ -906,3 +906,101 @@ void test("L13 fixes: suggestTarget lọc khác đơn vị tính; BQL và NCC xe
   assert.equal(supNotices[0].stage, "PENDING");
   assert.match(supNotices[0].title, /Trường TH A đề nghị hủy liên kết/);
 });
+
+void test("notices COMPLETED cho trường và NCC chỉ báo tóm tắt số lượng + Xem chi tiết, không list danh sách món/đơn", async () => {
+  const outcome = {
+    replaced: [
+      {
+        from: "Thịt lợn nạc",
+        to: "Thịt lợn nạc",
+        supplierName: "NCC B",
+        auto: true,
+      },
+    ],
+    removedDishes: ["Canh cua mồng tơi", "Thịt kho tàu"],
+    removedDishIds: ["d1", "d2"],
+    reopenedMenuDays: ["2026-12-14"],
+    hiddenAllergies: [
+      { className: "1A", ingredient: "Cua đồng", affectedCount: 2 },
+    ],
+    returnedLots: [
+      {
+        lotCode: "LOT-01",
+        ingredient: "Thịt lợn nạc",
+        quantity: 5,
+        unit: "kg",
+      },
+    ],
+    cancelledOrders: ["SR-2026-001"],
+    keptOrders: ["SR-2026-002"],
+    skipped: [],
+  };
+
+  const completedRow = {
+    id: "t-done",
+    contractId: "c1",
+    schoolId: testStaff.schoolId!,
+    supplierId: "sup-1",
+    status: "COMPLETED",
+    initiatedBy: "SCHOOL",
+    urgent: false,
+    effectiveOn: day("2026-12-11"),
+    acknowledgedAt: day("2026-12-10"),
+    completedAt: day("2026-12-11"),
+    outcome,
+    contract: {
+      number: "HD-01",
+      school: { name: "Trường TH A" },
+      supplier: { name: "NCC A" },
+    },
+    noticeDismissals: [],
+  };
+
+  const fakeDb = {
+    schoolMealPause: { findMany: () => Promise.resolve([]) },
+  };
+  const service = createContractTerminationService({
+    connect: () => Promise.resolve(fakeDb as never),
+    now: () => day("2026-12-12"),
+    repository: {
+      notices: () => Promise.resolve([completedRow] as never),
+      noticesForSupplier: () => Promise.resolve([completedRow] as never),
+    } as unknown as ContractTerminationRepository,
+  });
+
+  const board = {
+    ...testStaff,
+    role: "SCHOOL_MANAGEMENT_BOARD",
+    permissions: ["supplier_relationship.manage", "menu.view"],
+  };
+  const schoolNotices = await service.notices(board);
+  assert.equal(schoolNotices.length, 1);
+  assert.equal(schoolNotices[0].stage, "COMPLETED");
+  assert.deepEqual(schoolNotices[0].items, []);
+  assert.match(schoolNotices[0].message, /1 thực đơn ngày cần chọn lại món/);
+  assert.match(schoolNotices[0].message, /2 món tạm ngừng/);
+  assert.match(schoolNotices[0].message, /1 thông tin dị ứng tạm ẩn/);
+  assert.match(schoolNotices[0].message, /1 nguyên liệu đã tự động thay thế/);
+  assert.match(schoolNotices[0].message, /Xem chi tiết/);
+  assert.doesNotMatch(
+    schoolNotices[0].message,
+    /Canh cua mồng tơi|Thịt kho tàu/,
+  );
+
+  const supplierPrincipal = {
+    id: "u-sup",
+    orgType: "SUPPLIER" as const,
+    role: "INGREDIENT_SUPPLIER_ADMIN",
+    schoolId: null,
+    supplierId: "sup-1",
+    permissions: ["supplier_relationship.view"],
+  } as never;
+  const supNotices = await service.notices(supplierPrincipal);
+  assert.equal(supNotices.length, 1);
+  assert.equal(supNotices[0].stage, "COMPLETED");
+  assert.deepEqual(supNotices[0].items, []);
+  assert.match(supNotices[0].message, /1 đơn hàng đã hủy/);
+  assert.match(supNotices[0].message, /1 đơn hàng cần xử lý tiếp/);
+  assert.match(supNotices[0].message, /Xem chi tiết/);
+  assert.doesNotMatch(supNotices[0].message, /SR-2026-001|SR-2026-002/);
+});

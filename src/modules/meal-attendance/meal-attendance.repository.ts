@@ -1,10 +1,7 @@
 import type { Prisma } from "../../generated/prisma/client";
 import type { SchoolProcess } from "../../generated/prisma/enums";
 import { classesWithApprovedMeal } from "../../utils/menu-meals";
-import {
-  MEAL_ALLOCATED_STATUSES,
-  readMealDayDone,
-} from "../class/class-meal-lock";
+import { minuteOfTime } from "../school-time-window/batch1-meal";
 import {
   mealCodeSelect,
   mealCodeWhere,
@@ -235,26 +232,46 @@ export function createMealAttendanceRepository() {
       });
     },
     /** Bữa đang hoạt động của trường (để GVCN biết bữa nào điểm danh từ hôm trước). */
-    /**
-     * Ngày `date` đã phân bổ xong (specs/next-day-attendance): không có thực đơn đã duyệt (không có gì để
-     * phân bổ) hoặc bữa cuối cùng đã phân bổ, tức mọi bữa có thực đơn của mọi lớp đã chốt và đã phân bổ
-     * (không bắt buộc đã bàn giao, không cố định bữa nào).
-     */
-    async isMealDayServed(
+    /** Bữa cuối có thực đơn đã duyệt của ngày `date` (mở điểm danh ngày học kế tiếp sau giờ hoàn thành phân bổ của bữa này). */
+    async findLastMenuMealOnDay(
       db: Prisma.TransactionClient,
       schoolId: string,
       date: Date,
     ) {
-      const menus = await db.menuDay.count({
+      const menus = await db.menuDay.findMany({
         where: {
           menuDate: date,
           approvalStatus: "APPROVED",
           WeeklyMenu: { schoolId },
         },
+        select: {
+          menuDayDishes: {
+            select: {
+              schoolMeal: {
+                select: {
+                  code: true,
+                  name: true,
+                  sortOrder: true,
+                  servingEnd: true,
+                },
+              },
+            },
+          },
+        },
       });
+      const meals = menus.flatMap((day) =>
+        day.menuDayDishes.map((dish) => dish.schoolMeal),
+      );
+      if (!meals.length) return null;
       return (
-        menus === 0 ||
-        readMealDayDone(db, schoolId, date, MEAL_ALLOCATED_STATUSES)
+        meals.sort((left, right) => {
+          const endDiff =
+            (right.servingEnd ? minuteOfTime(right.servingEnd) : -1) -
+            (left.servingEnd ? minuteOfTime(left.servingEnd) : -1);
+          return endDiff !== 0
+            ? endDiff
+            : (right.sortOrder ?? 0) - (left.sortOrder ?? 0);
+        })[0] ?? null
       );
     },
     findActiveMeals(db: Prisma.TransactionClient, schoolId: string) {

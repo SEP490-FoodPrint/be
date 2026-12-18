@@ -126,7 +126,110 @@ void test("dashboard permission alone cannot disclose another business module", 
   assert.equal(result.suppliers, null);
   assert.equal(result.incidents, null);
   assert.equal(result.corrections, null);
+  assert.equal(result.system, null);
   for (const query of queries.filter((query) => query.table !== "school")) {
     assert.deepEqual((query.where as { id: unknown }).id, { in: [] });
   }
+});
+
+void test("school administration receives system overview scoped to schoolId without business module leaks", async () => {
+  const queries: Record<string, unknown>[] = [];
+  const read =
+    (table: string, value: unknown) => (query: Record<string, unknown>) => {
+      queries.push({ table, ...query });
+      return Promise.resolve(value);
+    };
+  const db = {
+    school: {
+      findUniqueOrThrow: read("school", { id: "own-school", name: "Trường A" }),
+      findUnique: read("schoolProfile", {
+        code: "TH-A",
+        email: "a@school.vn",
+        phone: "0901234567",
+        address: "Hà Nội",
+        boardingScale: "800 học sinh",
+        status: "ACTIVE",
+        cookingMode: "SEPARATE_BY_LOT",
+        batch1OrderMode: "WEEKLY_AUTO",
+        supplyAutoSend: true,
+        dryStockMinShelfDays: 7,
+      }),
+    },
+    weeklyMenu: { findMany: read("menus", []) },
+    mealComplaint: { findMany: read("complaints", []) },
+    schoolSupplierRelationship: { groupBy: read("suppliers", []) },
+    foodSafetyIncident: { findMany: read("incidents", []) },
+    recordCorrection: { groupBy: read("corrections", []) },
+    user: {
+      findMany: read("users", [
+        { status: "ACTIVE", roleCode: "SCHOOL_MANAGEMENT_BOARD" },
+        { status: "ACTIVE", roleCode: "HOMEROOM_TEACHER" },
+        { status: "LOCKED", roleCode: "HOMEROOM_TEACHER" },
+      ]),
+    },
+    schoolGrade: { count: read("grades", 5) },
+    class: {
+      aggregate: read("classes", {
+        _count: { _all: 12 },
+        _sum: { registeredMealPortions: 480 },
+      }),
+    },
+    schoolMeal: { count: read("meals", 3) },
+    schoolAcademicYear: {
+      findFirst: read("academicYear", {
+        academicYear: "2026-2027",
+        startDate: new Date("2026-09-05T00:00:00.000Z"),
+        endDate: new Date("2027-05-31T00:00:00.000Z"),
+      }),
+    },
+    schoolProcessWindow: { count: read("windows", 6) },
+    auditLog: { count: read("auditLogs", 14) },
+    $transaction: (operations: Promise<unknown>[]) => Promise.all(operations),
+  } as unknown as Awaited<ReturnType<typeof getPrisma>>;
+
+  const adminPrincipal: AuthPrincipal = {
+    ...principal,
+    username: "school-admin",
+    role: "SCHOOL_ADMINISTRATION",
+    permissions: [
+      "dashboard.view",
+      "school.manage",
+      "school_user.manage",
+      "school_time_windows.view",
+      "audit_log.view",
+      "school_blockchain_policy.view",
+    ],
+  };
+
+  const result = await getSchoolOverview(adminPrincipal, () =>
+    Promise.resolve(db),
+  );
+  assert.equal(result.menus, null);
+  assert.equal(result.complaints, null);
+  assert.equal(result.suppliers, null);
+  assert.equal(result.incidents, null);
+  assert.equal(result.corrections, null);
+  assert.deepEqual(result.system?.accounts, {
+    total: 3,
+    active: 2,
+    locked: 1,
+    unverified: 0,
+    byRole: [
+      { roleCode: "SCHOOL_MANAGEMENT_BOARD", count: 1 },
+      { roleCode: "HOMEROOM_TEACHER", count: 2 },
+    ],
+  });
+  assert.deepEqual(result.system?.structure, {
+    gradeCount: 5,
+    classCount: 12,
+    registeredPortions: 480,
+    activeMealCount: 3,
+    configuredWindows: 6,
+    academicYear: {
+      academicYear: "2026-2027",
+      startDate: "2026-09-05",
+      endDate: "2027-05-31",
+    },
+  });
+  assert.equal(result.system?.audit7dCount, 14);
 });

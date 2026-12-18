@@ -114,6 +114,179 @@ export async function getSchoolOverview(
         ...(!canApproveCorrections ? { id: { in: [] } } : {}),
       }),
     ]);
+  const canReadSchoolProfile = allowed("school.manage");
+  const canReadSchoolUsers = allowed("school_user.manage");
+  const canReadTimeWindows = allowed("school_time_windows.view");
+  const canReadAuditSummary = allowed("audit_log.view");
+  const hasSystemOverview =
+    canReadSchoolProfile ||
+    canReadSchoolUsers ||
+    canReadTimeWindows ||
+    canReadAuditSummary;
+
+  let system: {
+    schoolProfile: {
+      code: string | null;
+      email: string | null;
+      phone: string | null;
+      address: string | null;
+      boardingScale: string | null;
+      status: string;
+      cookingMode: string | null;
+      batch1OrderMode: string;
+      supplyAutoSend: boolean;
+      dryStockMinShelfDays: number | null;
+    } | null;
+    accounts: {
+      total: number;
+      active: number;
+      locked: number;
+      unverified: number;
+      byRole: { roleCode: string; count: number }[];
+    } | null;
+    structure: {
+      gradeCount: number;
+      classCount: number;
+      registeredPortions: number;
+      activeMealCount: number;
+      configuredWindows: number | null;
+      academicYear: {
+        academicYear: string;
+        startDate: string;
+        endDate: string;
+      } | null;
+    } | null;
+    audit7dCount: number | null;
+  } | null = null;
+
+  if (hasSystemOverview) {
+    const sevenDaysAgo = new Date(Date.now() - 7 * 86400000);
+    const [
+      profileRow,
+      userRows,
+      gradeCount,
+      classAgg,
+      activeMealCount,
+      latestYear,
+      configuredWindows,
+      audit7dCount,
+    ] = await Promise.all([
+      canReadSchoolProfile
+        ? db.school.findUnique({
+            where: { id: schoolId },
+            select: {
+              code: true,
+              email: true,
+              phone: true,
+              address: true,
+              boardingScale: true,
+              status: true,
+              cookingMode: true,
+              batch1OrderMode: true,
+              supplyAutoSend: true,
+              dryStockMinShelfDays: true,
+            },
+          })
+        : Promise.resolve(null),
+      canReadSchoolUsers
+        ? db.user.findMany({
+            where: {
+              schoolId,
+              roleCode: { not: ROLES.SCHOOL_ADMINISTRATION },
+            },
+            select: { status: true, roleCode: true },
+          })
+        : Promise.resolve(null),
+      canReadSchoolProfile
+        ? db.schoolGrade.count({ where: { schoolId } })
+        : Promise.resolve(0),
+      canReadSchoolProfile
+        ? db.class.aggregate({
+            where: { schoolId, status: "ACTIVE" },
+            _count: { _all: true },
+            _sum: { registeredMealPortions: true },
+          })
+        : Promise.resolve(null),
+      canReadSchoolProfile
+        ? db.schoolMeal.count({
+            where: { schoolId, isActive: true, deletedAt: null },
+          })
+        : Promise.resolve(0),
+      canReadSchoolProfile
+        ? db.schoolAcademicYear.findFirst({
+            where: { schoolId },
+            orderBy: { startDate: "desc" },
+            select: { academicYear: true, startDate: true, endDate: true },
+          })
+        : Promise.resolve(null),
+      canReadTimeWindows
+        ? db.schoolProcessWindow.count({ where: { schoolId } })
+        : Promise.resolve(null),
+      canReadAuditSummary
+        ? db.auditLog.count({
+            where: { schoolId, occurredAt: { gte: sevenDaysAgo } },
+          })
+        : Promise.resolve(null),
+    ]);
+
+    let accountsSummary: NonNullable<typeof system>["accounts"] = null;
+    if (userRows) {
+      const roleCounts = new Map<string, number>();
+      let active = 0;
+      let locked = 0;
+      let unverified = 0;
+      for (const row of userRows) {
+        if (row.status === "ACTIVE") active += 1;
+        else if (row.status === "UNVERIFIED") unverified += 1;
+        else locked += 1;
+        roleCounts.set(row.roleCode, (roleCounts.get(row.roleCode) ?? 0) + 1);
+      }
+      accountsSummary = {
+        total: userRows.length,
+        active,
+        locked,
+        unverified,
+        byRole: [...roleCounts.entries()].map(([roleCode, count]) => ({
+          roleCode,
+          count,
+        })),
+      };
+    }
+
+    system = {
+      schoolProfile: profileRow,
+      accounts: accountsSummary,
+      structure: canReadSchoolProfile
+        ? {
+            gradeCount,
+            classCount: classAgg?._count._all ?? 0,
+            registeredPortions: Number(
+              classAgg?._sum.registeredMealPortions ?? 0,
+            ),
+            activeMealCount,
+            configuredWindows,
+            academicYear: latestYear
+              ? {
+                  academicYear: latestYear.academicYear,
+                  startDate: latestYear.startDate.toISOString().slice(0, 10),
+                  endDate: latestYear.endDate.toISOString().slice(0, 10),
+                }
+              : null,
+          }
+        : canReadTimeWindows
+          ? {
+              gradeCount: 0,
+              classCount: 0,
+              registeredPortions: 0,
+              activeMealCount: 0,
+              configuredWindows,
+              academicYear: null,
+            }
+          : null,
+      audit7dCount,
+    };
+  }
+
   return {
     school,
     menus: allowed("menu.view") ? menus : null,
@@ -126,6 +299,7 @@ export async function getSchoolOverview(
       : null,
     incidents: incidentScope ? incidents : null,
     corrections: canApproveCorrections ? summaryOf(corrections) : null,
+    system,
     updatedAt: new Date().toISOString(),
   };
 }
