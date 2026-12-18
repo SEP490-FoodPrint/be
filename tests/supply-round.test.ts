@@ -102,6 +102,7 @@ void test("TC19-30 điểm danh đợt giao dùng thứ tự bữa của trườ
   assert.deepEqual(summary.pending, []);
 });
 
+const BOX_UNIT_ID = "20000000-0000-4000-8000-000000000001";
 const board: AuthPrincipal = {
   id: "00000000-0000-4000-8000-0000000000b1",
   username: "school_bgh",
@@ -213,13 +214,25 @@ function pipelineFixture(stage: PipelineStage, existingSampleCount?: string) {
     writes++;
     return Promise.resolve(row);
   };
-  const currentSamplePolicy =
+  // TASK-35: mức đếm lưu theo từng đơn vị; fixture chỉ có đơn vị "hộp".
+  const countRow = (quantity: string) => ({
+    measurementUnitId: BOX_UNIT_ID,
+    sampleQuantity: new Prisma.Decimal(quantity),
+    measurementUnit: { symbol: "hộp" },
+  });
+  let currentSamplePolicy: {
+    sampleGrams: Prisma.Decimal;
+    sampleMilliliters: Prisma.Decimal;
+    countUnits: ReturnType<typeof countRow>[];
+    updatedAt: Date;
+    updatedByUser: { fullName: string };
+  } | null =
     existingSampleCount === undefined
       ? null
       : {
           sampleGrams: new Prisma.Decimal(100),
           sampleMilliliters: new Prisma.Decimal(150),
-          sampleCountUnits: new Prisma.Decimal(existingSampleCount),
+          countUnits: [countRow(existingSampleCount)],
           updatedAt: today,
           updatedByUser: { fullName: board.fullName },
         };
@@ -242,14 +255,36 @@ function pipelineFixture(stage: PipelineStage, existingSampleCount?: string) {
     },
     schoolSamplePolicy: {
       findUnique: () => Promise.resolve(currentSamplePolicy),
-      upsert: ({ create, update }: Prisma.SchoolSamplePolicyUpsertArgs) =>
-        save({
-          sampleCountUnits:
-            currentSamplePolicy?.sampleCountUnits ?? new Prisma.Decimal(1),
-          ...(currentSamplePolicy ? update : create),
+      findUniqueOrThrow: () => Promise.resolve(currentSamplePolicy),
+      upsert: ({ create, update }: Prisma.SchoolSamplePolicyUpsertArgs) => {
+        const values = (currentSamplePolicy ? update : create) as {
+          sampleGrams: string;
+          sampleMilliliters: string;
+        };
+        currentSamplePolicy = {
+          countUnits: currentSamplePolicy?.countUnits ?? [],
+          sampleGrams: new Prisma.Decimal(values.sampleGrams),
+          sampleMilliliters: new Prisma.Decimal(values.sampleMilliliters),
           updatedAt: today,
           updatedByUser: { fullName: board.fullName },
-        }),
+        };
+        return save({ schoolId });
+      },
+    },
+    schoolSampleCountUnitPolicy: {
+      upsert: ({ create }: { create: { sampleQuantity: string } }) => {
+        if (currentSamplePolicy)
+          currentSamplePolicy.countUnits = [countRow(create.sampleQuantity)];
+        return save({});
+      },
+    },
+    measurementUnit: {
+      findMany: ({ where }: { where: { id?: { in: string[] } } }) =>
+        Promise.resolve(
+          (where.id?.in ?? [BOX_UNIT_ID])
+            .filter((id) => id === BOX_UNIT_ID)
+            .map((id) => ({ id, symbol: "hộp", name: "Hộp" })),
+        ),
     },
     ingredientEntry: {
       findFirst: () => Promise.resolve(entry),
@@ -440,9 +475,15 @@ function pipelineFixture(stage: PipelineStage, existingSampleCount?: string) {
         { sampleGrams: "120", sampleMilliliters: "150" },
         admin,
       ),
-    updateCountPolicy: (sampleCountUnits?: string) =>
+    updateCountPolicy: (quantity?: string, unitId = BOX_UNIT_ID) =>
       organization.updateSamplePolicy(
-        { sampleGrams: "100", sampleMilliliters: "150", sampleCountUnits },
+        {
+          sampleGrams: "100",
+          sampleMilliliters: "150",
+          ...(quantity === undefined
+            ? {}
+            : { countUnits: [{ unitId, quantity }] }),
+        },
         admin,
       ),
     // TASK-30: tỷ lệ hao hụt chỉ đổi khi áp dụng đề xuất đã duyệt; nguyên liệu khoá thì dòng chờ.
@@ -548,19 +589,28 @@ const pipelinePoints = [
 ] as const;
 
 void test("TC6: omitting the count policy preserves the stored value and count-only changes respect the pipeline lock", async () => {
+  const boxQuantity = (policy: { countUnits: { quantity: string }[] }) =>
+    policy.countUnits[0]?.quantity;
   const open = pipelineFixture("open", "2.5");
   await assert.rejects(() => open.updateCountPolicy("0.5"), open.locked);
   assert.equal(open.writes(), 0);
-  assert.equal((await open.updateCountPolicy()).sampleCountUnits, "2.5");
-  assert.equal(open.writes(), 1);
+  assert.equal(boxQuantity(await open.updateCountPolicy()), "2.5");
+  assert.equal(boxQuantity(await open.updateCountPolicy("2.5")), "2.5");
 
   const empty = pipelineFixture("empty");
-  assert.equal((await empty.updateCountPolicy()).sampleCountUnits, "1");
+  assert.equal(boxQuantity(await empty.updateCountPolicy()), "1");
   const updated = await empty.updateCountPolicy("0.5");
-  assert.equal(updated.sampleCountUnits, "0.5");
+  assert.equal(boxQuantity(updated), "0.5");
   assert.deepEqual(updated.warnings, [
-    "Thấp hơn 1 đơn vị (nguyên một quả/hộp/cái)",
+    "Thấp hơn 1 đơn vị (nguyên một quả/hộp/cái): hộp",
   ]);
+  await assert.rejects(
+    () => empty.updateCountPolicy("2", "20000000-0000-4000-8000-0000000000ff"),
+    (error: unknown) =>
+      error instanceof HttpError &&
+      error.statusCode === 400 &&
+      error.message === "Đơn vị không thuộc nhóm đơn vị đếm",
+  );
 });
 
 void test("recalculating a legacy g batch uses its stored ratio and still rounds count lines up", async () => {

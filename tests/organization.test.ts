@@ -191,6 +191,8 @@ void test("organization service maps school rows correctly and respects paginati
     findSamplePolicy: () => Promise.resolve(null),
     saveSamplePolicy: () =>
       Promise.reject(new Error("Unexpected sample policy write")),
+    findActiveCountUnits: () => Promise.resolve([]),
+    findCountUnitIds: () => Promise.resolve([]),
     listSchools: () =>
       Promise.resolve([
         {

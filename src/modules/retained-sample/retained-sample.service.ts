@@ -18,7 +18,7 @@ import { HttpError } from "../../utils/http-error";
 import { formatStorageUnitLabel } from "../../utils/storage-unit-label";
 import { isSampleSealed, sealedError } from "../blockchain-proof/sealed-record";
 import { listScopes } from "../../utils/resource-access";
-import { DEFAULT_SAMPLE_POLICY } from "../kitchen/sample-planner";
+import { countUnitSampleAmount } from "../kitchen/sample-planner";
 import { resolveMeasurementUnit } from "../measurement-unit/measurement-unit.service";
 import { organizationRepository } from "../organization/organization.repository";
 import { minimumSampleQuantityError } from "./retained-sample.validation";
@@ -151,9 +151,10 @@ export function createRetainedSampleService(
                 schoolId,
                 tx,
               );
-              const minimum =
-                policy?.sampleCountUnits.toString() ??
-                DEFAULT_SAMPLE_POLICY.sampleCountUnits;
+              // TASK-35: tối thiểu theo mức của đúng đơn vị đếm đang ghi mẫu.
+              const minimum = new Prisma.Decimal(
+                countUnitSampleAmount(policy, symbol),
+              ).toString();
               if (new Prisma.Decimal(quantity).lt(minimum))
                 throw new HttpError(
                   400,

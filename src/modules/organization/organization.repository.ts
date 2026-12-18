@@ -38,7 +38,13 @@ export type SchoolListDbRow = Prisma.SchoolGetPayload<{
 const samplePolicySelect = {
   sampleGrams: true,
   sampleMilliliters: true,
-  sampleCountUnits: true,
+  countUnits: {
+    select: {
+      measurementUnitId: true,
+      sampleQuantity: true,
+      measurementUnit: { select: { symbol: true } },
+    },
+  },
   updatedAt: true,
   updatedByUser: { select: { fullName: true } },
 } as const satisfies Prisma.SchoolSamplePolicySelect;
@@ -347,10 +353,20 @@ export interface OrganizationRepository {
     data: {
       sampleGrams: string;
       sampleMilliliters: string;
-      sampleCountUnits?: string;
+      /** Chỉ các đơn vị gửi lên được ghi (upsert); đơn vị khác giữ nguyên. */
+      countUnits?: ReadonlyArray<{ unitId: string; quantity: string }>;
       updatedByUserId: string;
     },
   ): Promise<SamplePolicyRow>;
+  /** Đơn vị đếm (nhóm COUNT) đang ACTIVE, sắp theo tên, để hiển thị form cấu hình mẫu. */
+  findActiveCountUnits(
+    tx?: Prisma.TransactionClient,
+  ): Promise<Array<{ id: string; symbol: string; name: string }>>;
+  /** Id trong danh sách thuộc nhóm đơn vị đếm (kể cả đơn vị đã ngừng dùng). */
+  findCountUnitIds(
+    tx: Prisma.TransactionClient,
+    ids: string[],
+  ): Promise<string[]>;
   findDeliveryInspectionRoles(schoolId: string): Promise<
     Array<{
       tier: DeliveryInspectionTier;
@@ -540,13 +556,49 @@ export function createOrganizationRepository(
       });
     },
 
-    saveSamplePolicy(tx, schoolId, data) {
-      return tx.schoolSamplePolicy.upsert({
+    async saveSamplePolicy(tx, schoolId, { countUnits, ...data }) {
+      await tx.schoolSamplePolicy.upsert({
         where: { schoolId },
         create: { schoolId, ...data },
         update: data,
+        select: { schoolId: true },
+      });
+      for (const item of countUnits ?? [])
+        await tx.schoolSampleCountUnitPolicy.upsert({
+          where: {
+            schoolId_measurementUnitId: {
+              schoolId,
+              measurementUnitId: item.unitId,
+            },
+          },
+          create: {
+            schoolId,
+            measurementUnitId: item.unitId,
+            sampleQuantity: item.quantity,
+          },
+          update: { sampleQuantity: item.quantity },
+        });
+      return tx.schoolSamplePolicy.findUniqueOrThrow({
+        where: { schoolId },
         select: samplePolicySelect,
       });
+    },
+
+    async findActiveCountUnits(tx) {
+      const client = tx ?? (await getClient());
+      return client.measurementUnit.findMany({
+        where: { group: "COUNT", status: "ACTIVE" },
+        select: { id: true, symbol: true, name: true },
+        orderBy: { name: "asc" },
+      });
+    },
+
+    async findCountUnitIds(tx, ids) {
+      const rows = await tx.measurementUnit.findMany({
+        where: { id: { in: ids }, group: "COUNT" },
+        select: { id: true },
+      });
+      return rows.map((row) => row.id);
     },
 
     async findDeliveryInspectionRoles(schoolId) {
