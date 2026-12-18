@@ -48,6 +48,8 @@ import {
   type ContractSourceRepository,
 } from "./supplier-onboarding.repository";
 import { roundSampleRepository } from "../supply-round/supply-round.repository";
+import { supplierCertificationService } from "../supplier-certification/supplier-certification.service";
+import type { CertificationDocumentResponseDTO } from "../supplier-certification/supplier-certification.response.dto";
 import { createIntakeAccessRepository } from "../account-lifecycle/intake-access.repository";
 import { createIntakeAccessService } from "../account-lifecycle/intake-access.service";
 import type {
@@ -656,16 +658,32 @@ export async function categories(principal: AuthPrincipal) {
     .filter(Boolean);
 }
 
+// Quyền xem hồ sơ NCC trong danh bạ của trường (dùng cho hồ sơ và tài liệu chứng nhận).
+const SUPPLIER_DETAIL_PERMISSIONS = [
+  "supplier.view",
+  "supplier.manage",
+  "supplier_relationship.manage",
+] as const;
+
+/** URL ký tạm thời của một tệp chứng nhận ATTP thuộc NCC, cho trường đang xem hồ sơ NCC. */
+export async function supplierCertificationDocument(
+  principal: AuthPrincipal,
+  supplierId: string,
+  certificationId: string,
+  documentId: string,
+): Promise<CertificationDocumentResponseDTO> {
+  schoolScope(principal, ...SUPPLIER_DETAIL_PERMISSIONS);
+  return supplierCertificationService.documentForSupplier(supplierId, {
+    id: certificationId,
+    documentId,
+  });
+}
+
 export async function supplierDetail(
   principal: AuthPrincipal,
   supplierId: string,
 ) {
-  const schoolId = schoolScope(
-    principal,
-    "supplier.view",
-    "supplier.manage",
-    "supplier_relationship.manage",
-  );
+  const schoolId = schoolScope(principal, ...SUPPLIER_DETAIL_PERMISSIONS);
   const db = await getPrisma();
   const supplier = await db.supplier.findUnique({
     where: { id: supplierId },
@@ -730,9 +748,16 @@ export async function supplierDetail(
     ...facility,
     suspended: suspendedIds.has(facility.id),
   }));
+  const certificationDocuments = await supplierCertificationService.documentsOf(
+    supplier.supplierCertifications,
+  );
   return {
     supplier: {
       ...supplier,
+      supplierCertifications: supplier.supplierCertifications.map((cert) => ({
+        ...cert,
+        documents: certificationDocuments.get(cert.id) ?? [],
+      })),
       sourceFacilities: mappedSourceFacilities,
       ingredients: supplier.ingredients.map(
         ({ ingredientCategory, ...ingredient }) => ({

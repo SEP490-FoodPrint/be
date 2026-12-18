@@ -53,6 +53,11 @@ export function createSupplierOnboardingRouter(
   router.get("/supplier-directory-filters", authHandler, controller.filters);
   router.get("/supplier-locations", authHandler, controller.locations);
   router.get("/supplier-directory/:supplierId", authHandler, controller.detail);
+  router.get(
+    "/supplier-directory/:supplierId/certifications/:certificationId/documents/:documentId",
+    authHandler,
+    controller.certificationDocument,
+  );
   router.get("/supplier-partnerships", authHandler, controller.partners);
   router.get("/supplier-contracts/:id", authHandler, controller.contract);
   router.post("/supplier-contracts", authHandler, manage, controller.create);
