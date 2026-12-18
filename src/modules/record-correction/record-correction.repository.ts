@@ -250,10 +250,16 @@ export function createRecordCorrectionRepository() {
                   id: true,
                   lotCode: true,
                   receivedQuantity: true,
+                  availableQuantity: true,
+                  status: true,
                   unit: true,
                   manufactureDate: true,
                   expiryDate: true,
                   sourceFacilityId: true,
+                  cookingBatchLots: {
+                    select: { cookingBatchId: true },
+                    take: 1,
+                  },
                 },
               },
             },
@@ -281,7 +287,6 @@ export function createRecordCorrectionRepository() {
           supplyRequestId: true,
           updatedAt: true,
           Supplier: { select: { name: true } },
-          replacements: { select: { id: true }, take: 1 },
           deliveryApprovals: {
             select: {
               id: true,
@@ -322,21 +327,6 @@ export function createRecordCorrectionRepository() {
               },
             },
           },
-        },
-      });
-    },
-
-    countActiveRequestDeliveries(
-      db: Db,
-      supplyRequestId: string,
-      excludeDeliveryId: string,
-    ) {
-      return db.delivery.count({
-        where: {
-          supplyRequestId,
-          id: { not: excludeDeliveryId },
-          creationMode: "REQUEST",
-          status: { notIn: ["REJECTED", "CANCELLED"] },
         },
       });
     },
@@ -784,7 +774,6 @@ export function createRecordCorrectionRepository() {
       }
       const itemSources = new Map<string, string>();
       const lotPatches = new Map<string, Prisma.IngredientLotUpdateInput>();
-      const touchedItems = new Set<string>();
       for (const change of changes) {
         const itemId = change.target.deliveryItemId ?? null;
         const lotId = change.target.lotId ?? null;
@@ -795,10 +784,6 @@ export function createRecordCorrectionRepository() {
           const patch = lotPatches.get(lotId) ?? {};
           if (change.field === "lotCode" && change.to)
             patch.lotCode = change.to;
-          if (change.field === "receivedQuantity" && change.to) {
-            patch.receivedQuantity = new Prisma.Decimal(change.to);
-            if (itemId) touchedItems.add(itemId);
-          }
           if (change.field === "manufactureDate")
             patch.manufactureDate = change.to
               ? new Date(`${change.to}T00:00:00.000Z`)
@@ -825,21 +810,6 @@ export function createRecordCorrectionRepository() {
         await tx.ingredientLot.update({
           where: { id: lotId },
           data: patch,
-          select: { id: true },
-        });
-      }
-      for (const itemId of touchedItems) {
-        const lots = await tx.ingredientLot.findMany({
-          where: { deliveryItemId: itemId },
-          select: { receivedQuantity: true },
-        });
-        const total = lots.reduce(
-          (sum, lot) => sum.add(lot.receivedQuantity),
-          new Prisma.Decimal(0),
-        );
-        await tx.deliveryItem.update({
-          where: { id: itemId },
-          data: { actualQuantity: total },
           select: { id: true },
         });
       }
