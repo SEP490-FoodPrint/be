@@ -582,6 +582,7 @@ function retainedSampleFixture(
   const aliases = new Map([
     ["hop", { symbol: "hộp", group: "COUNT" }],
     ["hộp", { symbol: "hộp", group: "COUNT" }],
+    ["quả", { symbol: "quả", group: "COUNT" }],
     ["gam", { symbol: "g", group: "MASS" }],
     ["kg", { symbol: "kg", group: "MASS" }],
     ["ml", { symbol: "ml", group: "VOLUME" }],
@@ -638,7 +639,13 @@ function retainedSampleFixture(
           countMinimum === null
             ? null
             : {
-                sampleCountUnits: new Prisma.Decimal(countMinimum),
+                // TASK-35: fixture chỉ cấu hình riêng mức của "hộp".
+                countUnits: [
+                  {
+                    sampleQuantity: new Prisma.Decimal(countMinimum),
+                    measurementUnit: { symbol: "hộp" },
+                  },
+                ],
               },
         );
       },
@@ -746,6 +753,17 @@ for (const [quantity, minimum] of [
     assert.equal(fixture.saved(), null);
   });
 }
+
+void test("TASK-35: tối thiểu theo đúng đơn vị đếm; đơn vị chưa cấu hình dùng 1", async () => {
+  const fixture = retainedSampleFixture("2");
+  const fruit = await fixture.create("1", "quả");
+  assert.equal(fruit.unit, "quả");
+  await assert.rejects(retainedSampleFixture("2").create("1", "hộp"), {
+    statusCode: 400,
+    message:
+      "Mẫu theo đơn vị đếm tối thiểu 2 hộp theo cấu hình lưu mẫu của trường",
+  });
+});
 
 void test("TC7 lưu 1.5 hộp với mức 1", async () => {
   const fixture = retainedSampleFixture("1");

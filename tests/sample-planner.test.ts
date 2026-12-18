@@ -46,7 +46,7 @@ void test("TC4: mẫu đếm dùng cấu hình của trường và giữ đơn v
   assert.equal(str(defaults.amount), "1");
   const custom = sampleAmountFor("hộp", "COUNT", {
     ...DEFAULT_SAMPLE_POLICY,
-    sampleCountUnits: "2.5",
+    countUnits: [{ sampleQuantity: "2.5", measurementUnit: { symbol: "hộp" } }],
   });
   assert.equal(custom.unit, "hộp");
   assert.equal(str(custom.amount), "2.5");
@@ -64,19 +64,45 @@ void test("TC4: mẫu đếm dùng cấu hình của trường và giữ đơn v
     () =>
       sampleAmountFor("cái", "COUNT", {
         ...DEFAULT_SAMPLE_POLICY,
-        sampleCountUnits: 0,
+        countUnits: [
+          { sampleQuantity: "0", measurementUnit: { symbol: "cái" } },
+        ],
       }),
     { statusCode: 409 },
   );
 });
 
+void test("TASK-35: mỗi đơn vị đếm dùng mức riêng; đơn vị chưa cấu hình dùng 1", () => {
+  const policy = {
+    ...DEFAULT_SAMPLE_POLICY,
+    countUnits: [
+      { sampleQuantity: "2", measurementUnit: { symbol: "hộp" } },
+      { sampleQuantity: "3", measurementUnit: { symbol: "cái" } },
+    ],
+  };
+  assert.equal(str(sampleAmountFor("hộp", "COUNT", policy).amount), "2");
+  assert.equal(str(sampleAmountFor(" Cái ", "COUNT", policy).amount), "3");
+  assert.equal(str(sampleAmountFor("quả", "COUNT", policy).amount), "1");
+  assert.equal(str(sampleAmountFor("g", "MASS", policy).amount), "100");
+});
+
 void test("TC6: chỉ cảnh báo mức mẫu đếm thấp hơn 1", () => {
   assert.deepEqual(
-    samplePolicyWarnings({ ...DEFAULT_SAMPLE_POLICY, sampleCountUnits: "0.5" }),
-    ["Thấp hơn 1 đơn vị (nguyên một quả/hộp/cái)"],
+    samplePolicyWarnings({
+      ...DEFAULT_SAMPLE_POLICY,
+      countUnits: [
+        { sampleQuantity: "0.5", measurementUnit: { symbol: "quả" } },
+        { sampleQuantity: "1", measurementUnit: { symbol: "hộp" } },
+        { sampleQuantity: "0.25", measurementUnit: { symbol: "cái" } },
+      ],
+    }),
+    ["Thấp hơn 1 đơn vị (nguyên một quả/hộp/cái): quả, cái"],
   );
   assert.deepEqual(
-    samplePolicyWarnings({ ...DEFAULT_SAMPLE_POLICY, sampleCountUnits: "1" }),
+    samplePolicyWarnings({
+      ...DEFAULT_SAMPLE_POLICY,
+      countUnits: [{ sampleQuantity: "1", measurementUnit: { symbol: "hộp" } }],
+    }),
     [],
   );
 });

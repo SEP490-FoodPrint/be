@@ -4686,15 +4686,23 @@ void test("authorization with real PostgreSQL, scoped HTTP APIs and concurrent a
 
       const defaults = await request(route, board.id);
       assert.equal(defaults.status, 200);
-      assert.deepEqual(record(defaults.body).data, {
+      const { countUnits: defaultCountUnits, ...defaultValues } = record(
+        record(defaults.body).data,
+      );
+      assert.deepEqual(defaultValues, {
         sampleGrams: "100",
         sampleMilliliters: "150",
-        sampleCountUnits: "1",
         isDefault: true,
         updatedAt: null,
         updatedBy: null,
         warnings: [],
       });
+      // TASK-35: mọi đơn vị đếm đang dùng có mặc định 1.
+      assert.ok(
+        (defaultCountUnits as Array<{ quantity: string }>).every(
+          (item) => item.quantity === "1",
+        ),
+      );
 
       const values = { sampleGrams: "80.5", sampleMilliliters: "175" };
       assert.equal(
@@ -4716,7 +4724,10 @@ void test("authorization with real PostgreSQL, scoped HTTP APIs and concurrent a
       assert.equal(policy.isDefault, false);
       assert.equal(policy.sampleGrams, values.sampleGrams);
       assert.equal(policy.sampleMilliliters, values.sampleMilliliters);
-      assert.equal(policy.sampleCountUnits, "1");
+      // TASK-35: mọi đơn vị đếm đang dùng có mức mặc định 1 khi chưa cấu hình riêng.
+      const countUnits = policy.countUnits as Array<{ quantity: string }>;
+      assert.ok(countUnits.length > 0);
+      assert.ok(countUnits.every((item) => item.quantity === "1"));
       assert.deepEqual(policy.warnings, [
         "Thấp hơn mức tối thiểu 100 g theo QĐ 1246/QĐ-BYT",
       ]);
