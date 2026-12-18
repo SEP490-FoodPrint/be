@@ -5,6 +5,7 @@ import type {
   sourceFacilityCreateSchema,
   sourceFacilityUpdateSchema,
   sourceFacilityDeactivateSchema,
+  sourceFacilityActivateSchema,
 } from "./source-facility.validation";
 
 export type SourceFacilityQueryRequest = z.infer<
@@ -21,4 +22,7 @@ export type SourceFacilityUpdateRequest = z.infer<
 >;
 export type SourceFacilityDeactivateRequest = z.infer<
   typeof sourceFacilityDeactivateSchema
+>;
+export type SourceFacilityActivateRequest = z.infer<
+  typeof sourceFacilityActivateSchema
 >;

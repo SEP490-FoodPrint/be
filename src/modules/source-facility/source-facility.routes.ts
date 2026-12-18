@@ -28,6 +28,7 @@ export function createSourceFacilityRouter(
   router.get("/:sourceFacilityId", controller.getDetail);
   router.patch("/:sourceFacilityId", controller.update);
   router.post("/:sourceFacilityId/deactivate", controller.deactivate);
+  router.post("/:sourceFacilityId/activate", controller.activate);
   return router;
 }
 

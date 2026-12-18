@@ -4,6 +4,7 @@ import { getPrisma } from "../../utils/database";
 import { loadPrincipal } from "../../utils/authorization";
 import { HttpError } from "../../utils/http-error";
 import { listWindow, type ListQuery } from "../../utils/list-query";
+import { findSuspendedSourceFacilityIds } from "../../utils/source-facility-guard";
 
 type Tx = Prisma.TransactionClient;
 
@@ -144,6 +145,9 @@ export function createSourceFacilityRepository(connect = getPrisma) {
         select: sourceFacilityDetailSelect,
       });
     },
+    async suspendedIds(ids: readonly string[], tx?: Tx) {
+      return findSuspendedSourceFacilityIds(tx ?? (await connect()), ids);
+    },
     async nameExists(
       scope: SourceFacilityManagementScope,
       name: string,
@@ -251,6 +255,18 @@ export function createSourceFacilityRepository(connect = getPrisma) {
       await tx.sourceFacility.updateMany({
         where: { id, supplierId: scope.supplierId, status: "ACTIVE" },
         data: { status: "INACTIVE", updatedByUserId: actorId },
+      });
+      return this.find(scope, id, tx);
+    },
+    async activate(
+      scope: SourceFacilityManagementScope,
+      id: string,
+      actorId: string,
+      tx: Tx,
+    ): Promise<SourceFacilityRow | null> {
+      await tx.sourceFacility.updateMany({
+        where: { id, supplierId: scope.supplierId, status: "INACTIVE" },
+        data: { status: "ACTIVE", updatedByUserId: actorId },
       });
       return this.find(scope, id, tx);
     },

@@ -77,6 +77,7 @@ export const sourceFacilityUpdateSchema = z
   );
 
 export const sourceFacilityDeactivateSchema = z.strictObject({});
+export const sourceFacilityActivateSchema = z.strictObject({});
 
 export const validateSourceFacilityQuery = (value: unknown) =>
   parseRequest(sourceFacilityQuerySchema, value);
@@ -92,3 +93,5 @@ export const validateSourceFacilityDeactivate = (value: unknown) =>
     value === undefined ? {} : value,
   );
 export const validateSourceFacilityListQuery = validateSourceFacilityQuery;
+export const validateSourceFacilityActivate = (value: unknown) =>
+  parseRequest(sourceFacilityActivateSchema, value === undefined ? {} : value);

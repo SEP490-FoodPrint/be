@@ -17,6 +17,7 @@ import type {
   SourceFacilityParamsRequest,
   SourceFacilityUpdateRequest,
   SourceFacilityDeactivateRequest,
+  SourceFacilityActivateRequest,
 } from "./source-facility.request.dto";
 import type {
   SourceFacilityListResponse,
@@ -31,22 +32,29 @@ import {
   type SourceFacilityRow,
 } from "./source-facility.repository";
 
-function listDto(row: SourceFacilityListRow): SourceFacilityListResponse {
+function listDto(
+  row: SourceFacilityListRow,
+  suspendedByAuthority: boolean,
+): SourceFacilityListResponse {
   return {
     id: row.id,
     supplierId: row.supplierId,
     facilityCode: row.facilityCode,
     name: row.name,
     status: row.status,
+    suspendedByAuthority,
     isVisible: row.isVisible,
     createdAt: row.createdAt.toISOString(),
     updatedAt: row.updatedAt.toISOString(),
   };
 }
 
-function detailDto(row: SourceFacilityRow): SourceFacilityDetailResponse {
+function detailDto(
+  row: SourceFacilityRow,
+  suspendedByAuthority: boolean,
+): SourceFacilityDetailResponse {
   return {
-    ...listDto(row),
+    ...listDto(row, suspendedByAuthority),
     address: row.address,
     contactName: row.contactName,
     contactPhone: row.contactPhone,
@@ -95,6 +103,21 @@ export function createSourceFacilityService(
     );
   }
 
+  async function lockEditableTarget(
+    access: SourceFacilityManagementScope,
+    id: string,
+    tx: Prisma.TransactionClient,
+  ): Promise<SourceFacilityRow> {
+    await repo.lockTarget(access, id, tx);
+    const current = found(await repo.find(access, id, tx));
+    if ((await repo.suspendedIds([current.id], tx)).has(current.id))
+      throw new HttpError(
+        409,
+        "Cơ sở nguồn cung đang bị cơ quan an toàn thực phẩm đình chỉ, không thể chỉnh sửa",
+      );
+    return current;
+  }
+
   return {
     async getAll(
       query: SourceFacilityQueryRequest,
@@ -102,8 +125,10 @@ export function createSourceFacilityService(
     ): Promise<SourceFacilityPageResponse> {
       return databaseOperation(async () => {
         const rows = await repo.list(await scope(principal), query);
+        const page = rows.slice(0, query.limit);
+        const suspended = await repo.suspendedIds(page.map((row) => row.id));
         return {
-          items: rows.slice(0, query.limit).map(listDto),
+          items: page.map((row) => listDto(row, suspended.has(row.id))),
           pagination: { ...query, hasNext: rows.length > query.limit },
         };
       });
@@ -112,13 +137,13 @@ export function createSourceFacilityService(
       params: SourceFacilityParamsRequest,
       principal: AuthPrincipal,
     ): Promise<SourceFacilityDetailResponse> {
-      return databaseOperation(async () =>
-        detailDto(
-          found(
-            await repo.find(await scope(principal), params.sourceFacilityId),
-          ),
-        ),
-      );
+      return databaseOperation(async () => {
+        const row = found(
+          await repo.find(await scope(principal), params.sourceFacilityId),
+        );
+        const suspended = await repo.suspendedIds([row.id]);
+        return detailDto(row, suspended.has(row.id));
+      });
     },
     create(
       input: SourceFacilityCreateRequest,
@@ -139,7 +164,7 @@ export function createSourceFacilityService(
             503,
             "Không thể cấp mã cơ sở cung cấp. Vui lòng thử lại sau.",
           );
-        return { ...detailDto(row), facilityCode: row.facilityCode };
+        return { ...detailDto(row, false), facilityCode: row.facilityCode };
       });
     },
     update(
@@ -148,8 +173,7 @@ export function createSourceFacilityService(
       principal: AuthPrincipal,
     ): Promise<SourceFacilityDetailResponse> {
       return write(principal, async (tx, access, actor) => {
-        await repo.lockTarget(access, params.sourceFacilityId, tx);
-        found(await repo.find(access, params.sourceFacilityId, tx));
+        await lockEditableTarget(access, params.sourceFacilityId, tx);
         if (
           input.name !== undefined &&
           (await repo.nameExists(
@@ -173,6 +197,7 @@ export function createSourceFacilityService(
               tx,
             ),
           ),
+          false,
         );
       });
     },
@@ -182,11 +207,12 @@ export function createSourceFacilityService(
       principal: AuthPrincipal,
     ): Promise<SourceFacilityDetailResponse> {
       return write(principal, async (tx, access, actor) => {
-        await repo.lockTarget(access, params.sourceFacilityId, tx);
-        const current = found(
-          await repo.find(access, params.sourceFacilityId, tx),
+        const current = await lockEditableTarget(
+          access,
+          params.sourceFacilityId,
+          tx,
         );
-        if (current.status === "INACTIVE") return detailDto(current);
+        if (current.status === "INACTIVE") return detailDto(current, false);
         return detailDto(
           found(
             await repo.deactivate(
@@ -196,6 +222,25 @@ export function createSourceFacilityService(
               tx,
             ),
           ),
+          false,
+        );
+      });
+    },
+    activate(
+      params: SourceFacilityParamsRequest,
+      _input: SourceFacilityActivateRequest,
+      principal: AuthPrincipal,
+    ): Promise<SourceFacilityDetailResponse> {
+      return write(principal, async (tx, access, actor) => {
+        const current = await lockEditableTarget(
+          access,
+          params.sourceFacilityId,
+          tx,
+        );
+        if (current.status === "ACTIVE") return detailDto(current, false);
+        return detailDto(
+          found(await repo.activate(access, current.id, actor.id, tx)),
+          false,
         );
       });
     },

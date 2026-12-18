@@ -18,6 +18,7 @@ import {
   validateSourceFacilityQuery,
   validateSourceFacilityUpdate,
   validateSourceFacilityDeactivate,
+  validateSourceFacilityActivate,
 } from "../src/modules/source-facility/source-facility.validation";
 import {
   formatSourceFacilityCode,
@@ -87,6 +88,8 @@ function facility(overrides: Partial<FixtureRow> = {}): FixtureRow {
 }
 function fixture(initialRows: FixtureRow[] = []) {
   const rows = [...initialRows];
+  const suspended = new Set<string>();
+  const suspensionReads: (readonly string[])[] = [];
   let actor = principal;
   let supplierStatus: "ACTIVE" | "INACTIVE" = "ACTIVE";
   let activeTx: Prisma.TransactionClient | undefined;
@@ -162,6 +165,15 @@ function fixture(initialRows: FixtureRow[] = []) {
       if (client) inTransaction(client);
       calls.push({ operation: "find", scope });
       return Promise.resolve(find(scope, id));
+    },
+    suspendedIds: (
+      ids: readonly string[],
+      client?: Prisma.TransactionClient,
+    ) => {
+      if (activeTx) assert.equal(client, activeTx);
+      calls.push({ operation: "suspendedIds" });
+      suspensionReads.push(ids);
+      return Promise.resolve(new Set(ids.filter((id) => suspended.has(id))));
     },
     nameExists: (
       scope: { supplierId: string },
@@ -256,6 +268,22 @@ function fixture(initialRows: FixtureRow[] = []) {
       }
       return Promise.resolve(row);
     },
+    activate: (
+      scope: { supplierId: string },
+      id: string,
+      actorId: string,
+      client: Prisma.TransactionClient,
+    ) => {
+      inTransaction(client);
+      calls.push({ operation: "activate", scope });
+      const row = find(scope, id);
+      if (row?.status === "INACTIVE") {
+        row.status = "ACTIVE";
+        row.updatedByUserId = actorId;
+        row.updatedAt = new Date(timestamp.getTime() + 1000);
+      }
+      return Promise.resolve(row);
+    },
   };
   const connect = () =>
     Promise.resolve({
@@ -288,6 +316,8 @@ function fixture(initialRows: FixtureRow[] = []) {
     connect,
     rows,
     calls,
+    suspended,
+    suspensionReads,
     attempts: () => attempts,
     setActor: (value: AuthPrincipal) => {
       actor = value;
@@ -775,6 +805,7 @@ void test("source facility read pages 45 own records without excluding inactive 
       "facilityCode",
       "name",
       "status",
+      "suspendedByAuthority",
       "isVisible",
       "createdAt",
       "updatedAt",
@@ -808,6 +839,7 @@ void test("source facility detail uses own UUID, safe output and indistinguishab
       "contactPhone",
       "contactEmail",
       "status",
+      "suspendedByAuthority",
       "isVisible",
       "createdAt",
       "updatedAt",
@@ -1128,7 +1160,159 @@ void test("source facility deactivate checks target and live authority and does 
   assert.equal(f.rows.find((row) => row.id === next.id)?.status, "ACTIVE");
 });
 
-void test("source facility HTTP guards all five endpoints even when staff and system possess manage permission", async (context) => {
+void test("source facility activate HTTP sets audit fields and writes only once", async (context) => {
+  const initial = facility({
+    status: "INACTIVE",
+    isVisible: false,
+    updatedByUserId: otherSupplierId,
+  });
+  const f = await httpFixture(context, fixture([initial]));
+  const url = `/api/source-facilities/${sourceFacilityId}/activate`;
+  const first = await f.http.request(url, { method: "POST" });
+  assert.equal(first.status, 200);
+  const data = object(object(first.body).data);
+  assert.equal(data.status, "ACTIVE");
+  assert.equal(data.suspendedByAuthority, false);
+  assert.equal(data.facilityCode, initial.facilityCode);
+  assert.equal(data.isVisible, false);
+  assert.equal(f.rows[0].updatedByUserId, principal.id);
+
+  const repeat = await f.http.request(url, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: "{}",
+  });
+  assert.equal(repeat.status, 200);
+  assert.deepEqual(object(repeat.body).data, data);
+  assert.equal(
+    f.calls.filter(({ operation }) => operation === "activate").length,
+    1,
+  );
+});
+
+void test("source facility activate validates strictly and returns the same 404 for a foreign or missing facility", async (context) => {
+  assert.deepEqual(validateSourceFacilityActivate(undefined), {});
+  assert.deepEqual(validateSourceFacilityActivate({}), {});
+  for (const value of [null, [], "", 1, { status: "ACTIVE" }]) {
+    assert.throws(
+      () => validateSourceFacilityActivate(value),
+      RequestValidationError,
+    );
+  }
+
+  const f = await httpFixture(context, fixture([facility()]));
+  const url = `/api/source-facilities/${sourceFacilityId}/activate`;
+  const invalid = await f.http.request(url, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ status: "ACTIVE" }),
+  });
+  assert.equal(invalid.status, 400);
+  assert.equal(f.attempts(), 0);
+
+  const foreign = { ...principal, supplierId: otherSupplierId };
+  f.setHttpActor(foreign);
+  f.setActor(foreign);
+  const denied = await f.http.request(url, { method: "POST" });
+  const missing = await f.http.request(
+    `/api/source-facilities/${otherSupplierId}/activate`,
+    { method: "POST" },
+  );
+  assert.equal(denied.status, 404);
+  assert.equal(missing.status, 404);
+  assert.deepEqual(denied.body, missing.body);
+  assert.equal(f.suspensionReads.length, 0);
+  assert(!f.calls.some(({ operation }) => operation === "activate"));
+});
+
+void test("source facility suspension blocks all supplier writes before idempotent status handling", async (context) => {
+  const inactiveId = "44444444-4444-4444-8444-444444444444";
+  const initial = [
+    facility(),
+    facility({ id: inactiveId, status: "INACTIVE" }),
+  ];
+  const f = await httpFixture(context, fixture(initial));
+  for (const id of [sourceFacilityId, inactiveId]) {
+    f.suspended.add(id);
+    const url = `/api/source-facilities/${id}`;
+    const update = await f.http.request(url, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ name: "Không được lưu" }),
+    });
+    const deactivate = await f.http.request(`${url}/deactivate`, {
+      method: "POST",
+    });
+    const activate = await f.http.request(`${url}/activate`, {
+      method: "POST",
+    });
+    for (const result of [update, deactivate, activate]) {
+      assert.equal(result.status, 409);
+      assert.equal(
+        object(result.body).message,
+        "Cơ sở nguồn cung đang bị cơ quan an toàn thực phẩm đình chỉ, không thể chỉnh sửa",
+      );
+    }
+  }
+  assert.deepEqual(f.rows, initial);
+  assert(
+    !f.calls.some(({ operation }) =>
+      ["nameExists", "update", "deactivate", "activate"].includes(operation),
+    ),
+  );
+  assert.deepEqual(
+    f.calls
+      .filter(({ operation }) =>
+        ["lockTarget", "find", "suspendedIds"].includes(operation),
+      )
+      .map(({ operation }) => operation),
+    Array.from({ length: 6 }, () => [
+      "lockTarget",
+      "find",
+      "suspendedIds",
+    ]).flat(),
+  );
+});
+
+void test("source facility list batches suspension flags for the returned page and detail reports either flag", async (context) => {
+  const clearId = "44444444-4444-4444-8444-444444444444";
+  const nextId = "55555555-5555-4555-8555-555555555555";
+  const f = await httpFixture(
+    context,
+    fixture([
+      facility({ status: "INACTIVE" }),
+      facility({ id: clearId }),
+      facility({ id: nextId }),
+    ]),
+  );
+  f.suspended.add(sourceFacilityId);
+  const base = "/api/source-facilities";
+  const list = await f.http.request(`${base}?limit=2`);
+  assert.equal(list.status, 200);
+  const page = object(object(list.body).data);
+  assert(Array.isArray(page.items));
+  assert.deepEqual(
+    page.items.map((item: unknown) => {
+      const row = object(item);
+      return [row.id, row.status, row.suspendedByAuthority];
+    }),
+    [
+      [sourceFacilityId, "INACTIVE", true],
+      [clearId, "ACTIVE", false],
+    ],
+  );
+  assert.deepEqual(f.suspensionReads, [[sourceFacilityId, clearId]]);
+  for (const id of [sourceFacilityId, clearId]) {
+    const detail = await f.http.request(`${base}/${id}`);
+    assert.equal(detail.status, 200);
+    assert.equal(
+      object(object(detail.body).data).suspendedByAuthority,
+      id === sourceFacilityId,
+    );
+  }
+});
+
+void test("source facility HTTP guards all endpoints even when staff and system possess manage permission", async (context) => {
   const f = await httpFixture(context, fixture([facility()]));
   const endpoints = [
     ["GET", ""],
@@ -1136,6 +1320,7 @@ void test("source facility HTTP guards all five endpoints even when staff and sy
     ["POST", ""],
     ["PATCH", "/" + sourceFacilityId],
     ["POST", "/" + sourceFacilityId + "/deactivate"],
+    ["POST", "/" + sourceFacilityId + "/activate"],
   ];
   const deniedActors: AuthPrincipal[] = [
     { ...principal, role: "INGREDIENT_SUPPLIER_STAFF" },
@@ -1181,7 +1366,7 @@ void test("source facility HTTP guards all five endpoints even when staff and sy
   assert.equal(f.rows[0].status, "ACTIVE");
 });
 
-void test("source facility repositories allowlist writes, bind ownership and preserve generated code on update or stop", async () => {
+void test("source facility repositories allowlist writes, bind ownership and preserve generated code on update or status change", async () => {
   const writes: { operation: string; args: Record<string, unknown> }[] = [];
   const tx = {
     sourceFacility: {
@@ -1245,6 +1430,16 @@ void test("source facility repositories allowlist writes, bind ownership and pre
   });
   assert.deepEqual(writes[2].args.data, {
     status: "INACTIVE",
+    updatedByUserId: principal.id,
+  });
+  await repo.activate({ supplierId }, sourceFacilityId, principal.id, tx);
+  assert.deepEqual(writes[3].args.where, {
+    id: sourceFacilityId,
+    supplierId,
+    status: "INACTIVE",
+  });
+  assert.deepEqual(writes[3].args.data, {
+    status: "ACTIVE",
     updatedByUserId: principal.id,
   });
 });
