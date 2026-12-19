@@ -37,7 +37,15 @@ export const schoolMealUpdateSchema = schoolMealCreateSchema.partial().extend({
 });
 
 const schoolMealParamsSchema = z.strictObject({ id: requestUuidSchema });
-const emptyQuerySchema = z.strictObject({});
+/** `includeDeleted=true`: trả cả bữa đã xóa (cờ `isDeleted`) để hiển thị tên bữa của dữ liệu cũ. */
+export const schoolMealListQuerySchema = z.strictObject({
+  includeDeleted: z
+    .enum(["true", "false"], {
+      error: "includeDeleted chỉ nhận true hoặc false",
+    })
+    .optional()
+    .transform((value) => value === "true"),
+});
 const dateMessage = "Ngày phải hợp lệ và có định dạng YYYY-MM-DD";
 
 export const schoolMealOverdueQuerySchema = z.strictObject({
@@ -54,6 +62,6 @@ export const validateSchoolMealUpdate = (body: unknown) =>
 export const validateSchoolMealParams = (params: unknown) =>
   parseRequest(schoolMealParamsSchema, params);
 export const validateSchoolMealQuery = (query: unknown) =>
-  parseRequest(emptyQuerySchema, query);
+  parseRequest(schoolMealListQuerySchema, query);
 export const validateSchoolMealOverdueQuery = (query: unknown) =>
   parseRequest(schoolMealOverdueQuerySchema, query);

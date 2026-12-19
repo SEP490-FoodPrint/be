@@ -32,6 +32,7 @@ import {
 } from "./school-meal.repository";
 import type {
   SchoolMealCreateRequestDTO,
+  SchoolMealListQueryDTO,
   SchoolMealOverdueQueryDTO,
   SchoolMealUpdateRequestDTO,
 } from "./school-meal.request.dto";
@@ -57,7 +58,11 @@ function earliestUnfinishedWeekStart(): Date {
   return date;
 }
 
-function toResponse(row: SchoolMealRow, inUse: boolean): SchoolMealResponseDTO {
+function toResponse(
+  row: SchoolMealRow,
+  inUse: boolean,
+  isDeleted = false,
+): SchoolMealResponseDTO {
   return {
     id: row.id,
     code: row.code,
@@ -67,6 +72,7 @@ function toResponse(row: SchoolMealRow, inUse: boolean): SchoolMealResponseDTO {
     sortOrder: row.sortOrder,
     isActive: row.isActive,
     inUse,
+    isDeleted,
   };
 }
 
@@ -253,7 +259,10 @@ export function createSchoolMealService(
       }, connect);
     },
 
-    async list(principal: AuthPrincipal): Promise<SchoolMealResponseDTO[]> {
+    async list(
+      principal: AuthPrincipal,
+      query: SchoolMealListQueryDTO = { includeDeleted: false },
+    ): Promise<SchoolMealResponseDTO[]> {
       const schoolId = schoolMealReadScope(principal);
       return withReadTransaction(async (tx) => {
         const school = await repository.findSchoolStatus(tx, schoolId);
@@ -263,13 +272,16 @@ export function createSchoolMealService(
           tx,
           schoolId,
           earliestUnfinishedWeekStart(),
+          query.includeDeleted,
         );
         return rows.map((meal) =>
-          toResponse(
-            meal,
-            meal.menuDayDishs.length > 0 ||
-              meal.weeklyMenuOptionalMeals.length > 0,
-          ),
+          meal.deletedAt
+            ? toResponse(meal, false, true)
+            : toResponse(
+                meal,
+                meal.menuDayDishs.length > 0 ||
+                  meal.weeklyMenuOptionalMeals.length > 0,
+              ),
         );
       }, connect);
     },

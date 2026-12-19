@@ -9,6 +9,8 @@ export interface SchoolMealResponseDTO {
   sortOrder: number;
   isActive: boolean;
   inUse: boolean;
+  /** Chỉ `true` khi gọi `includeDeleted=true`: bữa đã xóa, giữ để hiển thị tên của dữ liệu cũ. */
+  isDeleted: boolean;
 }
 
 export type SchoolMealOverdueResponseDTO = {

@@ -159,11 +159,15 @@ export const schoolMealRepository = {
     tx: Prisma.TransactionClient,
     schoolId: string,
     earliestWeekStart: Date,
+    includeDeleted = false,
   ) {
     return tx.schoolMeal.findMany({
-      where: { schoolId, deletedAt: null },
+      where: includeDeleted ? { schoolId } : { schoolId, deletedAt: null },
       orderBy: [{ sortOrder: "asc" }, { code: "asc" }],
-      select: selectWithUsage(schoolId, earliestWeekStart),
+      select: {
+        ...selectWithUsage(schoolId, earliestWeekStart),
+        deletedAt: true,
+      },
     });
   },
   find(
