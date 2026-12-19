@@ -16,6 +16,23 @@ export interface MyClassMealResponseDTO {
   submission: unknown;
 }
 
+export interface MyMealScheduleResponseDTO {
+  today: string;
+  meals: Array<{
+    mealType: string;
+    name: string;
+    group: "A" | "B";
+    nextDay: boolean;
+    date: string | null;
+    deadline: string | null;
+    opened: boolean;
+    opensAt: string | null;
+    lastMealName: string | null;
+    closed: boolean;
+    configured: boolean;
+  }>;
+}
+
 export interface MealAttendanceClassDetailDTO {
   classId: string;
   className: string;

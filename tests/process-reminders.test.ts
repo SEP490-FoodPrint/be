@@ -309,7 +309,7 @@ void test("người nhận: bỏ email trống/sai định dạng và trùng kh�
   assert.equal(formatLeadTime(1440), "1 ngày");
 });
 
-void test("email tiếng Việt: tên quy trình, giờ bắt đầu, tên trường; thực đơn ghi hạn mong muốn và hạn khoá", () => {
+void test("Email tiếng Việt: hạn điểm danh nhóm B, tên trường và các hạn thực đơn", () => {
   const attendance: DueProcessReminder = {
     schoolId: SCHOOL_ID,
     schoolName: SCHOOL_NAME,
@@ -322,11 +322,14 @@ void test("email tiếng Việt: tên quy trình, giờ bắt đầu, tên trư�
   };
   const daily = buildProcessReminderEmail(attendance, "Nguyễn Thị Lan");
   const dailyText = renderLetterEmail(daily.letter, { logoUrl: null }).text;
-  assert.match(daily.subject, /Điểm danh bắt đầu lúc 07:30 ngày 07\/12\/2026/);
+  assert.match(
+    daily.subject,
+    /điểm danh các bữa nhóm B.*hạn 07:30 Thứ Hai 07\/12\/2026/,
+  );
   for (const part of [
     "Kính gửi Nguyễn Thị Lan,",
     "Điểm danh",
-    "bắt đầu lúc 07:30",
+    "Hạn điểm danh",
     SCHOOL_NAME,
     "15 phút",
   ])
@@ -398,7 +401,7 @@ void test("US3-1: điểm danh 07:30, nhắc 15 phút → GVCN nhận một emai
   assert.equal(job.outbox.length, 1);
   const [email] = job.outbox;
   assert.equal(email.recipientEmail, "gvcn.lan@example.com");
-  assert.match(email.subject, /Điểm danh bắt đầu lúc 07:30/);
+  assert.match(email.subject, /điểm danh các bữa nhóm B.*hạn 07:30/);
   assert.ok(
     email.menuEventKey.startsWith(
       `process-reminder/${SCHOOL_ID}/MEAL_ATTENDANCE/${MONDAY}/15/`,
@@ -1006,7 +1009,7 @@ void test("specs/batch1-meal-attendance: nhắc GVCN điểm danh trước hạn
   const email = buildProcessReminderEmail(due[0], "Cô Lan");
   assert.match(
     email.subject,
-    /Nhắc điểm danh các bữa Thứ Ba 08\/12\/2026: hạn 05:00 Thứ Ba/,
+    /Nhắc điểm danh Bữa sáng Thứ Ba 08\/12\/2026: hạn 05:00 Thứ Ba/,
   );
   // Ăn Thứ Hai 14/12: nhắc 04:30 chính Thứ Hai, Chủ nhật không nhắc.
   assert.equal(
@@ -1018,4 +1021,47 @@ void test("specs/batch1-meal-attendance: nhắc GVCN điểm danh trước hạn
     dueProcessReminders(withBreakfast, rules, vn("2026-12-09", "04:30")).length,
     0,
   );
+});
+
+void test("Mốc Điểm danh chỉ nhắc khi có thực đơn nhóm B và nhắc chung một lần", () => {
+  const breakfast = {
+    ...lunch,
+    id: "meal-breakfast",
+    name: "Bữa sáng",
+    servingStart: time("07:00"),
+  };
+  const base = school();
+  const processWindows = [
+    ...base.processWindows,
+    {
+      process: "DELIVERY_RECEIPT_BATCH_2" as const,
+      dayOfWeek: null,
+      timeOfDay: time("09:00"),
+    },
+  ];
+  const rules = [{ process: "MEAL_ATTENDANCE" as const, minutesBefore: 15 }];
+  const now = vn(MONDAY, "07:15");
+  assert.deepEqual(
+    dueProcessReminders(
+      school({ schoolMeals: [breakfast], processWindows }),
+      rules,
+      now,
+    ),
+    [],
+  );
+  const due = dueProcessReminders(
+    school({
+      schoolMeals: [
+        breakfast,
+        lunch,
+        { ...lunch, id: "meal-afternoon", servingStart: time("14:00") },
+      ],
+      processWindows,
+    }),
+    rules,
+    now,
+  );
+  assert.equal(due.length, 1);
+  assert.equal(due[0].minuteOfDay, 7 * 60 + 30);
+  assert.equal(due[0].schoolMealId, null);
 });

@@ -15,6 +15,15 @@ function submissionWhere({ classId, mealDate, mealType }: SubmissionKey) {
   return { classId, mealDate, ...mealCodeWhere(mealType) };
 }
 
+function activeFreshRequests(schoolId: string, date: Date) {
+  return {
+    schoolId,
+    requestedDeliveryDate: date,
+    orderType: "DIRECT_USE",
+    status: { notIn: ["DRAFT", "CANCELLED"] },
+  } satisfies Prisma.SupplyRequestWhereInput;
+}
+
 export const assignedClassSelect = {
   Class: {
     select: {
@@ -179,21 +188,29 @@ export function createMealAttendanceRepository() {
     ) {
       return tx.schoolMeal.findUnique({
         where: { schoolId_code: { schoolId, code }, deletedAt: null },
-        select: { id: true, name: true, servingStart: true },
+        select: { id: true, name: true, servingStart: true, isActive: true },
       });
     },
-    /** Trường `ACTIVE` có đủ mốc tạo yêu cầu Đợt 1 và nhận hàng Đợt 1, Đợt 2 (có thể có bữa sáng). */
-    findBatch1Schools(db: Prisma.TransactionClient) {
+    lockSchool(db: Prisma.TransactionClient, schoolId: string) {
+      return db.$queryRaw`SELECT id FROM foodprint.schools WHERE id = ${schoolId}::uuid FOR UPDATE`;
+    },
+    /** Trường đang hoạt động có mốc điểm danh B hoặc có thể có bữa A với hạn Đợt 1. */
+    findSchoolsWithAttendanceDeadlines(db: Prisma.TransactionClient) {
       const has = (process: SchoolProcess) => ({
         processWindows: { some: { process } },
       });
       return db.school.findMany({
         where: {
           status: "ACTIVE",
-          AND: [
-            has("SUPPLY_REQUEST_BATCH_1"),
-            has("DELIVERY_RECEIPT_BATCH_1"),
-            has("DELIVERY_RECEIPT_BATCH_2"),
+          OR: [
+            has("MEAL_ATTENDANCE"),
+            {
+              AND: [
+                has("SUPPLY_REQUEST_BATCH_1"),
+                has("DELIVERY_RECEIPT_BATCH_1"),
+                has("DELIVERY_RECEIPT_BATCH_2"),
+              ],
+            },
           ],
         },
         select: { id: true },
@@ -281,8 +298,10 @@ export function createMealAttendanceRepository() {
         orderBy: [{ sortOrder: "asc" }, { code: "asc" }],
       });
     },
-    /** Mốc "Tạo yêu cầu đợt 1", "Nhận đơn hàng đợt 1/2" của trường (specs/batch1-meal-attendance). */
-    async findBatch1Milestones(db: Prisma.TransactionClient, schoolId: string) {
+    async findAttendanceMilestones(
+      db: Prisma.TransactionClient,
+      schoolId: string,
+    ) {
       const rows = await db.schoolProcessWindow.findMany({
         where: {
           schoolId,
@@ -291,6 +310,7 @@ export function createMealAttendanceRepository() {
               "SUPPLY_REQUEST_BATCH_1",
               "DELIVERY_RECEIPT_BATCH_1",
               "DELIVERY_RECEIPT_BATCH_2",
+              "MEAL_ATTENDANCE",
             ],
           },
         },
@@ -302,6 +322,7 @@ export function createMealAttendanceRepository() {
         supplyRequestBatch1: time("SUPPLY_REQUEST_BATCH_1"),
         deliveryReceiptBatch1: time("DELIVERY_RECEIPT_BATCH_1"),
         deliveryReceiptBatch2: time("DELIVERY_RECEIPT_BATCH_2"),
+        mealAttendance: time("MEAL_ATTENDANCE"),
       };
     },
     findSubmission(tx: Prisma.TransactionClient, key: SubmissionKey) {
@@ -341,14 +362,7 @@ export function createMealAttendanceRepository() {
       date: Date,
     ) {
       const [requests, rounds, batches] = await Promise.all([
-        db.supplyRequest.count({
-          where: {
-            schoolId,
-            requestedDeliveryDate: date,
-            orderType: "DIRECT_USE",
-            status: { notIn: ["DRAFT", "CANCELLED"] },
-          },
-        }),
+        db.supplyRequest.count({ where: activeFreshRequests(schoolId, date) }),
         db.supplyRound.findMany({
           where: { schoolId, deliveryDate: date },
           select: { batchNo: true, status: true },
@@ -362,6 +376,71 @@ export function createMealAttendanceRepository() {
         }),
       ]);
       return { requests, rounds, batches };
+    },
+    async hasActiveFreshRequests(
+      db: Prisma.TransactionClient,
+      schoolId: string,
+      date: Date,
+    ) {
+      return (
+        (await db.supplyRequest.count({
+          where: activeFreshRequests(schoolId, date),
+        })) > 0
+      );
+    },
+    async findGroupBPipeline(
+      db: Prisma.TransactionClient,
+      schoolId: string,
+      date: Date,
+      mealType: string,
+    ) {
+      const [requests, secondRound] = await Promise.all([
+        db.supplyRequest.findMany({
+          where: activeFreshRequests(schoolId, date),
+          distinct: ["batchNo"],
+          select: { batchNo: true },
+        }),
+        db.supplyRound.findUnique({
+          where: {
+            schoolId_deliveryDate_batchNo: {
+              schoolId,
+              deliveryDate: date,
+              batchNo: 2,
+            },
+          },
+          select: { id: true },
+        }),
+      ]);
+      const mealBatch =
+        requests.length === 0
+          ? await db.cookingBatch.findFirst({
+              where: {
+                schoolId,
+                status: { not: "CANCELLED" },
+                OR: [
+                  { ...mealCodeWhere(mealType), MenuDay: { menuDate: date } },
+                  {
+                    dishes: {
+                      some: {
+                        menuDishes: {
+                          some: {
+                            ...mealCodeWhere(mealType),
+                            MenuDayDish: { MenuDay: { menuDate: date } },
+                          },
+                        },
+                      },
+                    },
+                  },
+                ],
+              },
+              select: { id: true },
+            })
+          : null;
+      return Boolean(
+        secondRound ||
+        mealBatch ||
+        requests.some(({ batchNo }) => batchNo === 2),
+      );
     },
     /** Một người đã chốt điểm danh ngày `date` (ghi làm người chạy bước sau điểm danh). */
     async findDayConfirmer(

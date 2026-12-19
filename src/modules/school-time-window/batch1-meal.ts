@@ -1,13 +1,12 @@
-// Bữa giữa Đợt 1 và Đợt 2 ("bữa sáng", specs/batch1-meal-attendance). File thuần: không truy cập DB.
+// Bữa nhóm A dùng hàng Đợt 1. Các bữa đang hoạt động còn lại thuộc nhóm B.
 //
 // Bữa đang hoạt động có giờ bắt đầu phát sau mốc "Nhận đơn hàng đợt 1" và trước mốc "Nhận đơn hàng đợt 2"
 // của trường chỉ nấu được bằng hàng Đợt 1: Đợt 1 đặt đủ suất cho bữa này. Đợt 1 của ngày D tạo vào chính
-// ngày D theo mốc BGH. Trường có bữa này thì GVCN điểm danh cả ngày D: mở khi ngày học trước D phân bổ xong,
-// đóng đúng mốc "Tạo yêu cầu nhập hàng đợt 1" của ngày D (specs/batch1-order-finalize-breakfast FR-005).
+// ngày D theo mốc BGH. Hạn điểm danh của từng nhóm tính trên chính ngày ăn.
 
 /**
  * Điểm danh ngày học kế tiếp đóng trước mốc "Tạo yêu cầu nhập hàng đợt 1" bao nhiêu phút: 0, đóng đúng mốc.
- * Tạo Đợt 1 trước mốc đã tự chốt bữa sáng của lớp chưa điểm danh (specs/batch1-order-finalize-breakfast).
+ * Tạo Đợt 1 trước mốc đã tự chốt bữa nhóm A của lớp chưa điểm danh (specs/batch1-order-finalize-breakfast).
  */
 export const BATCH1_ATTENDANCE_LEAD_MINUTES = 0;
 
@@ -31,6 +30,12 @@ export interface Batch1Milestones {
   deliveryReceiptBatch1: Date | null;
   deliveryReceiptBatch2: Date | null;
 }
+
+export interface MealAttendanceMilestones extends Batch1Milestones {
+  mealAttendance: Date | null;
+}
+
+export type AttendanceMealGroup = "A" | "B";
 
 /** Bữa nằm giữa giờ nhận hàng Đợt 1 và giờ nhận hàng Đợt 2 (thiếu một trong hai mốc thì không phải). */
 export function isBatch1Meal(
@@ -60,6 +65,27 @@ export function batch1AttendanceDeadline(
     BATCH1_ATTENDANCE_LEAD_MINUTES -
     VIETNAM_OFFSET_MINUTES;
   return new Date(mealDate.getTime() + minutes * 60 * 1000);
+}
+
+export function attendanceMealGroup(
+  servingStart: Date | null,
+  milestones: Batch1Milestones,
+): AttendanceMealGroup {
+  return isBatch1Meal(servingStart, milestones) ? "A" : "B";
+}
+
+export function mealAttendanceDeadline(
+  mealDate: Date,
+  group: AttendanceMealGroup,
+  milestones: MealAttendanceMilestones,
+): Date | null {
+  if (group === "A")
+    return milestones.supplyRequestBatch1
+      ? batch1AttendanceDeadline(mealDate, milestones.supplyRequestBatch1)
+      : null;
+  return milestones.mealAttendance
+    ? deliveryDueAt(mealDate, milestones.mealAttendance)
+    : null;
 }
 
 /** Ngày Việt Nam (00:00 UTC) của thời điểm `at`. */

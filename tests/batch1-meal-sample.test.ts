@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { ORG_TYPES, ROLES } from "../src/constants/roles";
-import { Prisma } from "../src/generated/prisma/client";
+import { Prisma, type PrismaClient } from "../src/generated/prisma/client";
 import {
   batch1MealDishIds,
   batch1MealIngredientIds,
@@ -379,6 +379,7 @@ void test("T24-1 supplier-order creation: Đợt 1 có nguyên liệu bữa Đ�
 function createRoundFlowHarness(input: {
   hasBatch1Meal: boolean;
   cookingMode?: "SEPARATE_BY_LOT" | "COMBINE_LOTS";
+  drySharedDish?: boolean;
 }) {
   const cookingMode = input.cookingMode ?? "SEPARATE_BY_LOT";
   const round1 = {
@@ -387,6 +388,9 @@ function createRoundFlowHarness(input: {
     deliveryDate: DELIVERY_DATE,
     batchNo: 1,
   };
+  let firstStatus: string | null = input.drySharedDish ? null : "READY";
+  let secondStatus: string | null = null;
+  let lunchFinalized = !input.drySharedDish;
   const breakfastDish = {
     name: "Phở bò",
     standardQuantity: D(100),
@@ -464,6 +468,11 @@ function createRoundFlowHarness(input: {
       Dish: lunchDish,
     },
   ];
+  if (input.drySharedDish) {
+    breakfastDish.dishIngredientEntries.shift();
+    occurrences[1].dishId = occurrences[0].dishId;
+    occurrences[1].Dish = breakfastDish;
+  }
 
   // Thịt bò: 40 suất sáng * 50 g = 2 kg, 40 suất trưa * 60 g = 2.4 kg → lô Đợt 1 đặt 3.2 kg (2 kg sáng + 1.2 kg nửa trưa).
   const beefLot = {
@@ -613,10 +622,13 @@ function createRoundFlowHarness(input: {
       WeeklyMenu: { isSchoolWide: false, grades: [{ gradeId: "grade-1" }] },
       menuDate: DELIVERY_DATE,
       approvalStatus: "APPROVED",
-      mealSeasonings: [{ ingredientEntryId: "salt" }],
+      mealSeasonings: input.drySharedDish
+        ? []
+        : [{ ingredientEntryId: "salt" }],
       menuDayDishes: dayOccs.map((occ) => ({
         dishId: occ.dishId,
         mealType: occ.mealType,
+        schoolMealId: occ.schoolMeal.id,
         schoolMeal: occ.schoolMeal,
         Dish: { schoolId: SCHOOL_ID, status: "ACTIVE", name: occ.Dish.name },
         ingredients: occ.Dish.dishIngredientEntries.map((line) => ({
@@ -643,6 +655,7 @@ function createRoundFlowHarness(input: {
     return {
       ...b,
       schoolMeal: { code: b.mealType },
+      BatchGroup: { supplyRoundId: round1.id },
       MenuDay: { menuDate: DELIVERY_DATE },
       dishes: [
         {
@@ -734,7 +747,22 @@ function createRoundFlowHarness(input: {
         ]),
     },
     schoolProcessWindow: {
-      findMany: () => ok(batch1TimeWindows(input.hasBatch1Meal).windows),
+      findMany: () =>
+        ok([
+          ...batch1TimeWindows(input.hasBatch1Meal).windows,
+          ...(input.drySharedDish
+            ? [
+                {
+                  process: "SUPPLY_REQUEST_BATCH_1",
+                  timeOfDay: new Date("1970-01-01T05:00:00Z"),
+                },
+                {
+                  process: "MEAL_ATTENDANCE",
+                  timeOfDay: new Date("1970-01-01T06:30:00Z"),
+                },
+              ]
+            : []),
+        ]),
     },
     supplyRound: {
       findUnique: ({
@@ -744,12 +772,57 @@ function createRoundFlowHarness(input: {
       }) =>
         ok(
           where.schoolId_deliveryDate_batchNo?.batchNo === 1
-            ? { ...round1, status: "READY" }
-            : null,
+            ? firstStatus && { ...round1, status: firstStatus }
+            : secondStatus && {
+                ...round1,
+                id: "round-2",
+                batchNo: 2,
+                status: secondStatus,
+              },
         ),
+      findFirst: () => ok({ ...round1, status: firstStatus }),
+      create: () => {
+        firstStatus = "COLLECTING";
+        return ok({ ...round1, status: firstStatus });
+      },
+      update: ({ data }: { data: { status: string } }) => {
+        firstStatus = data.status;
+        return ok({ ...round1, status: firstStatus });
+      },
+      upsert: ({ create }: { create: { status: string } }) => {
+        secondStatus = create.status;
+        return ok({ ...round1, batchNo: 2, status: secondStatus });
+      },
     },
     supplyRoundDishPlan: {
       findMany: () => ok(dishPlans),
+      createMany: ({
+        data,
+      }: {
+        data: Pick<(typeof dishPlans)[number], "supplyRoundId" | "dishId">[];
+      }) => {
+        for (const plan of data)
+          if (!dishPlans.some(({ dishId }) => dishId === plan.dishId))
+            dishPlans.push({
+              ...plan,
+              status: "WAITING_SUPPLIERS",
+              planVersion: null,
+              failureMessage: null,
+            });
+        return ok({ count: dishPlans.length });
+      },
+      update: ({
+        where,
+        data,
+      }: {
+        where: { supplyRoundId_dishId: { dishId: string } };
+        data: Partial<(typeof dishPlans)[number]>;
+      }) => {
+        const plan = dishPlans.find(
+          ({ dishId }) => dishId === where.supplyRoundId_dishId.dishId,
+        )!;
+        return ok(Object.assign(plan, data));
+      },
     },
     supplyBatch1GradePortion: {
       findMany: () => ok([{ gradeId: "grade-1", portions: 40 }]),
@@ -769,11 +842,15 @@ function createRoundFlowHarness(input: {
                 mealType: "BREAKFAST",
                 schoolMeal: { code: "BREAKFAST" },
               },
-              {
-                totalPortions: 40,
-                mealType: "LUNCH",
-                schoolMeal: { code: "LUNCH" },
-              },
+              ...(lunchFinalized
+                ? [
+                    {
+                      totalPortions: 40,
+                      mealType: "LUNCH",
+                      schoolMeal: { code: "LUNCH" },
+                    },
+                  ]
+                : []),
             ],
           },
         ]),
@@ -789,8 +866,24 @@ function createRoundFlowHarness(input: {
         ]),
     },
     menuDay: {
-      findFirst: ({ where }: { where: { id: string } }) =>
-        ok(where.id === "menu-1" ? buildMenuDay("menu-1") : null),
+      findFirst: ({
+        where,
+        select,
+      }: {
+        where: { id: string };
+        select?: {
+          menuDayDishes?: { where?: { schoolMeal?: { code: string } } };
+        };
+      }) => {
+        if (where.id !== "menu-1") return ok(null);
+        const menu = buildMenuDay("menu-1");
+        const code = select?.menuDayDishes?.where?.schoolMeal?.code;
+        if (input.drySharedDish && code)
+          menu.menuDayDishes = menu.menuDayDishes.filter(
+            ({ mealType }) => mealType === code,
+          );
+        return ok(menu);
+      },
       findUniqueOrThrow: () => ok({ menuDate: DELIVERY_DATE }),
       findMany: () => ok([buildMenuDay("menu-1")]),
     },
@@ -839,6 +932,7 @@ function createRoundFlowHarness(input: {
     },
     menuMealSeasoningLot: {
       findMany: ({ where }: { where: Record<string, unknown> }) => {
+        if (input.drySharedDish) return ok([]);
         if ("OR" in where) {
           return ok(
             seasoningSamples.map((s) => ({
@@ -887,24 +981,29 @@ function createRoundFlowHarness(input: {
       },
     },
     supplyRequest: {
+      count: () => ok(input.drySharedDish ? 0 : 1),
       findMany: () =>
-        ok([
-          {
-            id: "req-1",
-            supplierId: SUPPLIER_ID,
-            orderType: "DIRECT_USE",
-            Supplier: { id: SUPPLIER_ID, name: "NCC Bò" },
-            items: [{ id: "ri-1", ingredientEntryId: "beef" }],
-            deliveries: [
-              {
-                id: "del-1",
-                status: beefLot.DeliveryItem.Delivery.status,
-                preparationStage: "LOTS_DECLARED",
-                createdByUserId: "user-sup-1",
-              },
-            ],
-          },
-        ]),
+        ok(
+          input.drySharedDish
+            ? []
+            : [
+                {
+                  id: "req-1",
+                  supplierId: SUPPLIER_ID,
+                  orderType: "DIRECT_USE",
+                  Supplier: { id: SUPPLIER_ID, name: "NCC Bò" },
+                  items: [{ id: "ri-1", ingredientEntryId: "beef" }],
+                  deliveries: [
+                    {
+                      id: "del-1",
+                      status: beefLot.DeliveryItem.Delivery.status,
+                      preparationStage: "LOTS_DECLARED",
+                      createdByUserId: "user-sup-1",
+                    },
+                  ],
+                },
+              ],
+        ),
     },
     delivery: {
       findUnique: () =>
@@ -952,11 +1051,18 @@ function createRoundFlowHarness(input: {
           status?: string | { in?: string[]; notIn?: string[] };
           dishId?: string;
           BatchGroup?: unknown;
+          AND?: { schoolMeal: { code: string } }[];
         };
       }) => {
         const statusFilter = where?.status;
         const filtered = batches.filter((b) => {
           if (where.dishId && b.dishId !== where.dishId) return false;
+          if (
+            input.drySharedDish &&
+            where.AND?.[0] &&
+            b.mealType !== where.AND[0].schoolMeal.code
+          )
+            return false;
           if (typeof statusFilter === "string")
             return b.status === statusFilter;
           if (statusFilter && "in" in statusFilter && statusFilter.in) {
@@ -1216,6 +1322,10 @@ function createRoundFlowHarness(input: {
     occurrences,
     batches,
     dishPlans,
+    getRoundStatuses: () => [firstStatus, secondStatus],
+    finalizeLunch: () => {
+      lunchFinalized = true;
+    },
     beefLot,
     dryLot,
     getCompensations: () => compensations,
@@ -1241,6 +1351,74 @@ function createRoundFlowHarness(input: {
     },
   };
 }
+
+void test("Ngày không đồ tươi lập mẻ A trước, rồi lập thêm mẻ B của cùng món đã duyệt", async () => {
+  const flow = createRoundFlowHarness({
+    hasBatch1Meal: true,
+    drySharedDish: true,
+  });
+  const database = {
+    $transaction: (
+      operation: (tx: Prisma.TransactionClient) => Promise<unknown>,
+    ) => operation(flow.tx),
+  } as unknown as PrismaClient;
+  const progressAt = (time: string) =>
+    supplyRoundService.afterDayProgress(
+      {
+        schoolId: SCHOOL_ID,
+        deliveryDate: DELIVERY_DATE,
+        actorId: "teacher",
+      },
+      () => ok(database),
+      () => new Date(`2026-12-15T${time}:00+07:00`),
+    );
+  await progressAt("04:59");
+  assert.deepEqual(flow.getRoundStatuses(), [null, null]);
+  assert.equal(flow.batches.length, 0);
+
+  await progressAt("05:01");
+  assert.deepEqual(
+    flow.dishPlans.map(({ dishId, status, failureMessage }) => [
+      dishId,
+      status,
+      failureMessage,
+    ]),
+    [["dish-pho", "APPROVED", null]],
+  );
+  assert.deepEqual(
+    flow.batches.map(({ dishId, mealType, status, sampleStrategy }) => [
+      dishId,
+      mealType,
+      status,
+      sampleStrategy,
+    ]),
+    [["dish-pho", "BREAKFAST", "CONFIRMED", "STOCK"]],
+  );
+  assert.deepEqual(flow.getRoundStatuses(), ["IN_REVIEW", null]);
+  const batchA = flow.batches[0].id;
+  await progressAt("05:30");
+  assert.equal(flow.batches.length, 1);
+
+  flow.finalizeLunch();
+  await progressAt("06:00");
+  assert.deepEqual(
+    flow.batches.map(({ dishId, mealType, status }) => [
+      dishId,
+      mealType,
+      status,
+    ]),
+    [
+      ["dish-pho", "BREAKFAST", "CONFIRMED"],
+      ["dish-pho", "LUNCH", "CONFIRMED"],
+    ],
+  );
+  assert.equal(flow.batches[0].id, batchA);
+  assert.deepEqual(flow.getRoundStatuses(), ["IN_REVIEW", null]);
+  await progressAt("06:31");
+  assert.deepEqual(flow.getRoundStatuses(), ["READY", "NOT_NEEDED"]);
+  await progressAt("06:36");
+  assert.equal(flow.batches.length, 2);
+});
 
 void test("T24-1 planning & early confirm: bữa Đợt 1 nấu riêng dùng TOP_UP + giữ đồ kho, Đợt 1 thường bỏ qua và vẫn CUT cho bữa trưa, chốt CONFIRMED sớm trước Đợt 2", async () => {
   const harness = createRoundFlowHarness({ hasBatch1Meal: true });

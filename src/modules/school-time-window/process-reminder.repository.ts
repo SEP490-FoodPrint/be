@@ -174,8 +174,8 @@ export function createProcessReminderRepository(): ProcessReminderRepository {
         endDate: { gte: filter.from },
       } satisfies Prisma.SchoolAcademicYearWhereInput;
       const mealEnabled = processes.includes("MEAL");
-      // Điểm danh bữa sáng hôm sau: cần mốc tạo yêu cầu Đợt 1, hai mốc nhận hàng và thực đơn tới hai ngày sau.
       const batch1Attendance = processes.includes("BATCH1_MEAL_ATTENDANCE");
+      const groupBAttendance = processes.includes("MEAL_ATTENDANCE");
       const menuDishesInRange = {
         MenuDay: {
           menuDate: {
@@ -187,20 +187,19 @@ export function createProcessReminderRepository(): ProcessReminderRepository {
           approvalStatus: "APPROVED",
         },
       } satisfies Prisma.MenuDayDishWhereInput;
-      const windowProcesses: SchoolProcess[] = batch1Attendance
-        ? [
-            ...processes,
-            "SUPPLY_REQUEST_BATCH_1",
-            "DELIVERY_RECEIPT_BATCH_1",
-            "DELIVERY_RECEIPT_BATCH_2",
-          ]
-        : processes;
+      const windowProcesses: SchoolProcess[] = [
+        ...processes,
+        ...(batch1Attendance ? (["SUPPLY_REQUEST_BATCH_1"] as const) : []),
+        ...(batch1Attendance || groupBAttendance
+          ? (["DELIVERY_RECEIPT_BATCH_1", "DELIVERY_RECEIPT_BATCH_2"] as const)
+          : []),
+      ];
       const mealInRange = {
         isActive: true,
         deletedAt: null,
-        servingStart: { not: null },
         menuDayDishs: { some: menuDishesInRange },
       } satisfies Prisma.SchoolMealWhereInput;
+      const timedMealInRange = { ...mealInRange, servingStart: { not: null } };
       const hasMilestone: Prisma.SchoolWhereInput[] = [
         { processWindows: { some: { process: { in: processes } } } },
         ...(batch1Attendance
@@ -212,7 +211,7 @@ export function createProcessReminderRepository(): ProcessReminderRepository {
               },
             ]
           : []),
-        ...(mealEnabled ? [{ schoolMeals: { some: mealInRange } }] : []),
+        ...(mealEnabled ? [{ schoolMeals: { some: timedMealInRange } }] : []),
       ];
       return db.school.findMany({
         where: {
@@ -225,9 +224,10 @@ export function createProcessReminderRepository(): ProcessReminderRepository {
           name: true,
           batch1OrderMode: true,
           schoolMeals: {
-            where:
-              mealEnabled || batch1Attendance
-                ? mealInRange
+            where: groupBAttendance
+              ? mealInRange
+              : mealEnabled || batch1Attendance
+                ? timedMealInRange
                 : { id: { in: [] } },
             select: {
               id: true,

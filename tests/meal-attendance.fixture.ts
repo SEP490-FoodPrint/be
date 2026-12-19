@@ -9,6 +9,7 @@ export const DEMAND_ID = "10000000-0000-4000-8000-000000000004";
 const ENTRY_ID = "10000000-0000-4000-8000-000000000005";
 export const LUNCH_ID = "10000000-0000-4000-8000-000000000006";
 export const THIRD_MEAL_ID = "10000000-0000-4000-8000-000000000007";
+export const FOURTH_MEAL_ID = "10000000-0000-4000-8000-000000000008";
 export const DATE = new Date("2026-11-04T00:00:00.000Z");
 
 export const teacher: AuthPrincipal = {
@@ -58,6 +59,7 @@ export interface CalendarFixture {
   windows?: { process: string; timeOfDay: Date }[];
   /** Giờ bắt đầu phát của MEAL_3. */
   thirdMealServingStart?: Date;
+  fourthMealServingStart?: Date;
   /** Giờ hoàn thành phân bổ bữa cuối có thực đơn của ngày học trước (mặc định 16:00). */
   afternoonServingEnd?: Date;
   /** Có bữa chiều trong thực đơn ngày học trước hay chỉ có bữa trưa. */
@@ -67,8 +69,11 @@ export interface CalendarFixture {
    * "none" không có thực đơn, "pending" chưa phân bổ xong, "allocated" / "served" đã phân bổ. Mặc định "none".
    */
   today?: "none" | "pending" | "allocated" | "served";
-  /** Ngày điểm danh đã có đơn đồ tươi gửi NCC (specs/next-day-attendance). */
-  orderSent?: boolean;
+  orders?: { batchNo: number; status: string }[];
+  rounds?: { batchNo: number; status: string }[];
+  mealWithBatch?: string;
+  allocated?: boolean;
+  groupBComplete?: boolean;
 }
 
 export function database(
@@ -90,6 +95,33 @@ export function database(
       },
     ],
   };
+  const meals = [
+    {
+      id: LUNCH_ID,
+      code: "LUNCH",
+      name: "Bữa trưa",
+      servingStart: time("11:00"),
+      isActive: true,
+    },
+    {
+      id: THIRD_MEAL_ID,
+      code: "MEAL_3",
+      name: "Bữa sáng",
+      servingStart: calendar.thirdMealServingStart ?? null,
+      isActive: true,
+    },
+    ...(calendar.fourthMealServingStart
+      ? [
+          {
+            id: FOURTH_MEAL_ID,
+            code: "MEAL_4",
+            name: "Bữa phụ sáng",
+            servingStart: calendar.fourthMealServingStart,
+            isActive: true,
+          },
+        ]
+      : []),
+  ];
   const demand = {
     id: DEMAND_ID,
     classId: CLASS_ID,
@@ -109,17 +141,17 @@ export function database(
   };
   const tx = {
     $queryRaw: () => Promise.resolve([]),
-    school: { findUnique: () => Promise.resolve({ status: "ACTIVE" }) },
+    school: {
+      findUnique: () => Promise.resolve({ status: "ACTIVE" }),
+      findMany: ({ where }: { where: { OR: unknown[] } }) => {
+        assert.deepEqual(where.OR[0], {
+          processWindows: { some: { process: "MEAL_ATTENDANCE" } },
+        });
+        return Promise.resolve([{ id: SCHOOL_ID }]);
+      },
+    },
     schoolMeal: {
-      findMany: () =>
-        Promise.resolve([
-          { code: "LUNCH", name: "Bữa trưa", servingStart: time("11:00") },
-          {
-            code: "MEAL_3",
-            name: "Bữa sáng",
-            servingStart: calendar.thirdMealServingStart ?? null,
-          },
-        ]),
+      findMany: () => Promise.resolve(meals),
       findUnique: ({
         where,
       }: {
@@ -128,13 +160,7 @@ export function database(
         assert.equal(where.schoolId_code.schoolId, SCHOOL_ID);
         if (calendar.missingSchoolMeal) return Promise.resolve(null);
         return Promise.resolve(
-          where.schoolId_code.code === "MEAL_3"
-            ? {
-                id: THIRD_MEAL_ID,
-                name: "Bữa sáng",
-                servingStart: calendar.thirdMealServingStart ?? null,
-              }
-            : { id: LUNCH_ID, name: "Bữa trưa", servingStart: null },
+          meals.find(({ code }) => code === where.schoolId_code.code) ?? null,
         );
       },
     },
@@ -190,23 +216,32 @@ export function database(
         ),
     },
     class: {
-      findMany: () =>
-        Promise.resolve([
-          {
-            gradeId: null,
-            dailyMealPortions: ["LUNCH", "AFTERNOON"].map((code) => ({
-              schoolMeal: { code },
-              status: "FINALIZED",
-              totalPortions: 25,
-              MealAllocation:
-                calendar.today === "served"
-                  ? { status: "DISTRIBUTED" }
-                  : calendar.today === "allocated" || code === "LUNCH"
-                    ? { status: "ALLOCATED" }
-                    : null,
-            })),
-          },
-        ]),
+      findMany: (args: { select: { homeroomAssignments?: unknown } }) =>
+        Promise.resolve(
+          args.select.homeroomAssignments
+            ? [
+                {
+                  ...assignedClass,
+                  homeroomAssignments: [{ teacherUserId: TEACHER_ID }],
+                },
+              ]
+            : [
+                {
+                  gradeId: null,
+                  dailyMealPortions: ["LUNCH", "AFTERNOON"].map((code) => ({
+                    schoolMeal: { code },
+                    status: "FINALIZED",
+                    totalPortions: 25,
+                    MealAllocation:
+                      calendar.today === "served"
+                        ? { status: "DISTRIBUTED" }
+                        : calendar.today === "allocated" || code === "LUNCH"
+                          ? { status: "ALLOCATED" }
+                          : null,
+                  })),
+                },
+              ],
+        ),
     },
     // Gửi lại suất đã chốt (specs/next-day-attendance): chia lại nhóm suất, đếm lớp còn chưa chốt.
     dailyMealPortionGroup: {
@@ -217,10 +252,46 @@ export function database(
     },
     menuMealPortionGroup: { findMany: () => Promise.resolve([]) },
     supplyRequest: {
-      count: () => Promise.resolve(calendar.orderSent ? 1 : 0),
+      count: () =>
+        Promise.resolve(
+          calendar.orders?.filter(
+            ({ status }) => !["DRAFT", "CANCELLED"].includes(status),
+          ).length ?? 0,
+        ),
+      findMany: ({ where }: { where: { status: { notIn: string[] } } }) =>
+        Promise.resolve(
+          calendar.orders?.filter(
+            ({ status }) => !where.status.notIn.includes(status),
+          ) ?? [],
+        ),
     },
-    supplyRound: { findMany: () => Promise.resolve([]) },
-    cookingBatch: { count: () => Promise.resolve(0) },
+    supplyRound: {
+      findMany: () => Promise.resolve(calendar.rounds ?? []),
+      findUnique: ({
+        where,
+      }: {
+        where: { schoolId_deliveryDate_batchNo: { batchNo: number } };
+      }) =>
+        Promise.resolve(
+          calendar.rounds?.find(
+            ({ batchNo }) =>
+              batchNo === where.schoolId_deliveryDate_batchNo.batchNo,
+          ) ?? null,
+        ),
+    },
+    cookingBatch: {
+      count: () => Promise.resolve(calendar.mealWithBatch ? 1 : 0),
+      findFirst: ({
+        where,
+      }: {
+        where: { OR: [{ schoolMeal: { code: string } }] };
+      }) =>
+        Promise.resolve(
+          calendar.mealWithBatch === where.OR[0].schoolMeal.code
+            ? { id: "batch" }
+            : null,
+        ),
+    },
     // Ngày có bữa tối chưa lớp nào chốt: chưa đủ để chạy bước sau điểm danh.
     weeklyMenu: {
       findMany: () =>
@@ -228,7 +299,17 @@ export function database(
           {
             isSchoolWide: true,
             grades: [],
-            menuDays: [{ menuDayDishes: [{ schoolMeal: { code: "DINNER" } }] }],
+            menuDays: [
+              {
+                menuDayDishes: [
+                  {
+                    schoolMeal: {
+                      code: calendar.groupBComplete ? "LUNCH" : "DINNER",
+                    },
+                  },
+                ],
+              },
+            ],
           },
         ]),
     },
@@ -239,13 +320,28 @@ export function database(
         ),
     },
     dailyMealPortion: {
-      findFirst: ({ where }: { where: { id?: string; classId?: string } }) =>
+      findFirst: ({
+        where,
+      }: {
+        where: { id?: string; classId?: string; Class?: unknown };
+      }) =>
         Promise.resolve(
-          where.id
-            ? demand
+          where.id || where.Class
+            ? {
+                ...demand,
+                MealAllocation: calendar.allocated
+                  ? { id: "allocation" }
+                  : null,
+              }
             : status === "NONE"
               ? null
-              : { id: DEMAND_ID, status },
+              : {
+                  id: DEMAND_ID,
+                  status,
+                  MealAllocation: calendar.allocated
+                    ? { id: "allocation" }
+                    : null,
+                },
         ),
       upsert: (args: unknown) => {
         writes.push({ operation: "upsert", args });

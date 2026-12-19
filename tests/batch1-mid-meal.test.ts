@@ -18,8 +18,19 @@ function fixture(options: {
   received: boolean;
   milestones?: boolean;
   batchStatus?: string;
+  secondMealBatchStatus?: string;
 }) {
   const confirmed: string[][] = [];
+  const schoolMeals = options.secondMealBatchStatus
+    ? [
+        ...meals,
+        {
+          id: "meal-morning-snack",
+          code: "MEAL_2",
+          servingStart: time("08:00"),
+        },
+      ]
+    : meals;
   const tx = {
     schoolProcessWindow: {
       findMany: () =>
@@ -41,7 +52,7 @@ function fixture(options: {
     schoolMeal: {
       findMany: ({ where }: { where: { code?: { in: string[] } } }) =>
         Promise.resolve(
-          meals.filter(
+          schoolMeals.filter(
             (meal) => !where.code || where.code.in.includes(meal.code),
           ),
         ),
@@ -77,6 +88,19 @@ function fixture(options: {
               plannedPortions: 10,
               cookingBatchLots: [{ ingredientLotId: "lot" }],
             },
+            ...(options.secondMealBatchStatus
+              ? [
+                  {
+                    id: "snack-batch",
+                    menuDayId: "menu",
+                    schoolMealId: "meal-morning-snack",
+                    schoolMeal: { code: "MEAL_2" },
+                    status: options.secondMealBatchStatus,
+                    plannedPortions: 10,
+                    cookingBatchLots: [{ ingredientLotId: "lot" }],
+                  },
+                ]
+              : []),
           ].filter(
             (batch) =>
               !where.schoolMealId ||
@@ -155,4 +179,19 @@ void test("Trường không có bữa sáng hoặc mẻ chưa duyệt: không đ
   const pending = fixture({ received: true, batchStatus: "PENDING_APPROVAL" });
   await pending.run();
   assert.deepEqual(pending.confirmed, []);
+});
+
+void test("Hai bữa A trên cùng thực đơn chốt độc lập theo bữa", async () => {
+  const waiting = fixture({
+    received: true,
+    secondMealBatchStatus: "PENDING_APPROVAL",
+  });
+  await waiting.run();
+  assert.deepEqual(waiting.confirmed, [["breakfast-batch"]]);
+  const ready = fixture({
+    received: true,
+    secondMealBatchStatus: "ROUND1_APPROVED",
+  });
+  await ready.run();
+  assert.deepEqual(ready.confirmed, [["breakfast-batch", "snack-batch"]]);
 });

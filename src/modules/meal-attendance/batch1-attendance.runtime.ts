@@ -3,7 +3,7 @@ import {
   type MealAttendanceService,
 } from "./meal-attendance.service";
 
-/** Chu kỳ kiểm tra hạn điểm danh bữa giữa Đợt 1 và Đợt 2. */
+/** Chu kỳ kiểm tra hạn điểm danh của các nhóm bữa. */
 export const BATCH1_ATTENDANCE_INTERVAL_MS = 5 * 60 * 1000;
 
 export interface Batch1AttendanceRuntimeDependencies {
@@ -19,8 +19,8 @@ function scheduleEveryInterval(tick: () => void): () => void {
 }
 
 /**
- * Quá hạn điểm danh bữa sáng hôm sau: lớp chưa chốt thì tự chốt đủ sĩ số bán trú
- * (specs/batch1-meal-attendance). Không chạy chồng; `stop()` chờ lượt đang chạy.
+ * Quá hạn điểm danh: lớp chưa chốt thì tự chốt đủ sĩ số bán trú.
+ * Không chạy chồng; `stop()` chờ lượt đang chạy.
  */
 export function startBatch1AttendanceRuntime(
   service: Pick<
@@ -41,11 +41,7 @@ export function startBatch1AttendanceRuntime(
     active = Promise.resolve()
       .then(run)
       .then(() => undefined)
-      .catch(() =>
-        logError(
-          "Job tự chốt điểm danh bữa sáng hôm sau tạm thời không hoạt động.",
-        ),
-      )
+      .catch(() => logError("Job tự chốt điểm danh tạm thời không hoạt động."))
       .finally(() => {
         active = undefined;
       });

@@ -42,7 +42,9 @@ export interface ProcessMilestone {
   dayOfWeek: number | null;
   minuteOfDay: number;
   meal?: { id: string; name: string; menuDates: ReadonlySet<number> };
-  /** Điểm danh bữa sáng hôm sau: ngày ăn = ngày của mốc + số ngày này. */
+  /** Ngày có thực đơn nhóm B, dùng chung một lời nhắc cho cả nhóm. */
+  groupBMenuDates?: ReadonlySet<number>;
+  /** Điểm danh nhóm A: ngày ăn = ngày của mốc + số ngày này. */
   mealDateOffsetDays?: number;
 }
 
@@ -94,7 +96,7 @@ export interface DueProcessReminder {
   minuteOfDay: number;
   /** Trường tự động theo tuần: mốc "Tạo yêu cầu nhập hàng đợt 1" nhắc tạo yêu cầu của tuần này (FR-009). */
   weeklyRequestWeekStart?: Date;
-  /** Điểm danh bữa sáng hôm sau: ngày ăn của bữa cần điểm danh (specs/batch1-meal-attendance). */
+  /** Ngày ăn của bữa nhóm A cần điểm danh. */
   attendanceMealDate?: Date;
 }
 
@@ -233,7 +235,11 @@ export function isReminderDay(
 export function schoolMilestones(school: ReminderSchool): ProcessMilestone[] {
   const milestones: ProcessMilestone[] = [];
   for (const window of school.processWindows) {
-    if (!isSchoolProcess(window.process) || isMealTimeProcess(window.process))
+    if (
+      !isSchoolProcess(window.process) ||
+      isMealTimeProcess(window.process) ||
+      window.process === "MEAL_ATTENDANCE"
+    )
       continue;
     const weekly = window.process === WEEKLY_SCHOOL_PROCESS;
     if (
@@ -258,6 +264,20 @@ export function schoolMilestones(school: ReminderSchool): ProcessMilestone[] {
     deliveryReceiptBatch1: windowTime("DELIVERY_RECEIPT_BATCH_1"),
     deliveryReceiptBatch2: windowTime("DELIVERY_RECEIPT_BATCH_2"),
   };
+  const groupBDeadline = windowTime("MEAL_ATTENDANCE");
+  if (groupBDeadline)
+    milestones.push({
+      process: "MEAL_ATTENDANCE",
+      dayOfWeek: null,
+      minuteOfDay: timeOfDayMinutes(groupBDeadline),
+      groupBMenuDates: new Set(
+        school.schoolMeals
+          .filter((meal) => !isBatch1Meal(meal.servingStart, receipts))
+          .flatMap((meal) =>
+            meal.menuDayDishs.map(({ MenuDay }) => MenuDay.menuDate.getTime()),
+          ),
+      ),
+    });
   if (supplyRequest)
     for (const meal of school.schoolMeals) {
       if (
@@ -326,7 +346,9 @@ export function dueProcessReminders(
         !occurrenceDate ||
         (milestone.meal &&
           !milestone.meal.menuDates.has(occurrenceDate.getTime())) ||
-        // Điểm danh trường có bữa sáng: đã lọc theo thực đơn của ngày ăn.
+        (milestone.groupBMenuDates &&
+          !milestone.groupBMenuDates.has(occurrenceDate.getTime())) ||
+        // Điểm danh nhóm A đã lọc theo thực đơn của ngày ăn.
         (milestone.mealDateOffsetDays === undefined &&
           !isReminderDay(
             milestone.process,
@@ -529,25 +551,31 @@ export function buildProcessReminderEmail(
   const lead = formatLeadTime(reminder.minutesBefore);
   const greeting = `Kính gửi ${fullName},`;
 
-  if (reminder.attendanceMealDate) {
-    const mealDay = `${getDayOfWeekName(reminder.attendanceMealDate)} ${formatDateDMY(reminder.attendanceMealDate)}`;
-    const meal = reminder.schoolMealName ?? "bữa sáng";
-    // specs/next-day-attendance: trường có bữa sáng điểm danh mọi bữa của ngày ăn trước mốc tạo Đợt 1.
+  if (
+    reminder.process === "BATCH1_MEAL_ATTENDANCE" ||
+    reminder.process === "MEAL_ATTENDANCE"
+  ) {
+    const mealDate = reminder.attendanceMealDate ?? reminder.occurrenceDate;
+    const mealDay = `${getDayOfWeekName(mealDate)} ${formatDateDMY(mealDate)}`;
+    const meal =
+      reminder.process === "MEAL_ATTENDANCE"
+        ? "các bữa nhóm B"
+        : (reminder.schoolMealName ?? "các bữa nhóm A");
     const subject = truncateSubject(
-      `[FoodPrint] Nhắc điểm danh các bữa ${mealDay}: hạn ${time} ${day}`,
+      `[FoodPrint] Nhắc điểm danh ${meal} ${mealDay}: hạn ${time} ${day}`,
     );
     return {
       subject,
       letter: {
         title: subject,
-        preheader: `Điểm danh các bữa ${mealDay} trước ${time} ${day}.`,
+        preheader: `Điểm danh ${meal} ${mealDay} trước ${time} ${day}.`,
         greeting,
         action: appAction(
           "Mở màn điểm danh",
           "/school/daily-meal-confirmation",
         ),
         intro: [
-          `Vui lòng điểm danh các bữa ${mealDay} của lớp (gồm ${meal}) trước ${time} ${day}. Điểm danh mở sau giờ hoàn thành phân bổ của bữa cuối có thực đơn ngày học trước đó. Quá hạn, hệ thống tự lấy đủ sĩ số bán trú cho các bữa chưa chốt để đặt hàng Đợt 1.`,
+          `Vui lòng điểm danh ${meal} ${mealDay} của lớp trước ${time} ${day}. Điểm danh mở sau giờ hoàn thành phân bổ của bữa cuối có thực đơn ngày học trước đó. Quá hạn, hệ thống tự lấy đủ sĩ số bán trú cho các bữa chưa chốt.`,
           `Đây là lời nhắc trước hạn ${lead}.`,
         ],
         fields: [

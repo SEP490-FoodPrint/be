@@ -8,14 +8,19 @@ import {
 } from "../src/modules/meal-attendance/meal-attendance.validation";
 import { summarizeAttendance } from "../src/utils/meal-attendance-day";
 import {
+  attendanceMealGroup,
   batch1AttendanceDeadline,
   isBatch1Meal,
+  mealAttendanceDeadline,
 } from "../src/modules/school-time-window/batch1-meal";
+import { supplyRoundService } from "../src/modules/supply-round/supply-round.service";
 import {
   clock,
   database,
   DATE,
+  DEMAND_ID,
   draftInput,
+  FOURTH_MEAL_ID,
   LUNCH_ID,
   THIRD_MEAL_ID,
   teacher,
@@ -189,14 +194,18 @@ void test("TC19-25: điểm danh xếp bữa theo thứ tự của trường và
 // specs/batch1-meal-attendance + specs/next-day-attendance: trường có bữa sáng
 // ---------------------------------------------------------------------------
 const time = (hhmm: string) => new Date(`1970-01-01T${hhmm}:00.000Z`);
-// Thứ tự mốc trong ngày: tạo Đợt 1 05:00 → nhận Đợt 1 06:00 → bữa sáng 07:00 → nhận Đợt 2 09:00.
+const attendanceMilestone = {
+  process: "MEAL_ATTENDANCE",
+  timeOfDay: time("07:45"),
+};
 const batch1Calendar = {
   mealType: "MEAL_3" as const,
   thirdMealServingStart: time("07:00"),
   windows: [
-    { process: "SUPPLY_REQUEST_BATCH_1", timeOfDay: time("05:00") },
+    { process: "SUPPLY_REQUEST_BATCH_1", timeOfDay: time("05:30") },
     { process: "DELIVERY_RECEIPT_BATCH_1", timeOfDay: time("06:00") },
     { process: "DELIVERY_RECEIPT_BATCH_2", timeOfDay: time("09:00") },
+    attendanceMilestone,
   ],
 };
 const THURSDAY = new Date("2026-11-05T00:00:00.000Z");
@@ -260,7 +269,7 @@ void test("bữa giữa Đợt 1 và Đợt 2: hạn điểm danh là mốc tạ
   );
 });
 
-void test("specs/next-day-attendance: điểm danh Thứ Năm mở sau giờ hoàn thành phân bổ của bữa cuối có thực đơn Thứ Tư, sửa được tới 05:00 Thứ Năm", async () => {
+void test("Điểm danh Thứ Năm mở sau giờ bữa cuối có thực đơn Thứ Tư và dùng hạn riêng từng nhóm", async () => {
   // Trước 16:00 (08:00 Thứ Tư): dù Thứ Tư đã bàn giao xong vẫn chưa mở điểm danh Thứ Năm vì chưa qua 16:00 (Bữa chiều).
   const beforeEnd = serviceAt(clock, "served");
   await assert.rejects(
@@ -298,23 +307,25 @@ void test("specs/next-day-attendance: điểm danh Thứ Năm mở sau giờ ho�
     teacher,
   );
   assert.equal(afterEnd.writes.length > 0, true);
-  // Thứ Tư đã qua hạn 05:00 Thứ Tư.
+  // Bữa trưa Thứ Tư đã qua hạn 07:45.
   await assert.rejects(afterEnd.service.saveDraft(draftInput(), teacher), {
     statusCode: 422,
-    message: /quá hạn điểm danh ngày 04\/11\/2026 \(05:00 04\/11\/2026\)/,
+    message:
+      /quá hạn điểm danh Bữa trưa ngày 04\/11\/2026 \(07:45 04\/11\/2026\)/,
   });
   const schedule = await afterEnd.service.getMySchedule(teacher);
   assert.deepEqual(
     schedule.meals.map((meal) => [
       meal.mealType,
+      meal.group,
       meal.nextDay,
       meal.date,
       meal.opened,
       meal.deadline,
     ]),
     [
-      ["LUNCH", true, "2026-11-05", true, "2026-11-04T22:00:00.000Z"],
-      ["MEAL_3", true, "2026-11-05", true, "2026-11-04T22:00:00.000Z"],
+      ["LUNCH", "B", true, "2026-11-05", true, "2026-11-05T00:45:00.000Z"],
+      ["MEAL_3", "A", true, "2026-11-05", true, "2026-11-04T22:30:00.000Z"],
     ],
   );
 
@@ -323,17 +334,24 @@ void test("specs/next-day-attendance: điểm danh Thứ Năm mở sau giờ ho�
   await early.service.saveDraft(draftInput({ date: THURSDAY }), teacher);
   assert.equal(early.writes[0].operation, "upsert");
 
-  // 05:01 Thứ Năm: đã quá hạn 05:00, chuyển sang điểm danh Thứ Sáu.
-  const late = serviceAt(() => new Date("2026-11-04T22:01:00.000Z"), "served");
+  // 05:31 Thứ Năm: bữa sáng chuyển sang Thứ Sáu, bữa trưa vẫn là Thứ Năm.
+  const late = serviceAt(() => new Date("2026-11-04T22:31:00.000Z"), "served");
   await assert.rejects(
-    late.service.saveDraft(draftInput({ date: THURSDAY }), teacher),
+    late.service.saveDraft(
+      draftInput({ date: THURSDAY, mealType: "MEAL_3" }),
+      teacher,
+    ),
     {
       statusCode: 422,
-      message: /quá hạn điểm danh ngày 05\/11\/2026 \(05:00 05\/11\/2026\)/,
+      message:
+        /quá hạn điểm danh Bữa sáng ngày 05\/11\/2026 \(05:30 05\/11\/2026\)/,
     },
   );
   const next = await late.service.getMySchedule(teacher);
-  assert.equal(next.meals[0].date, "2026-11-06");
+  assert.deepEqual(
+    next.meals.map(({ date }) => date),
+    ["2026-11-05", "2026-11-06"],
+  );
 });
 
 void test("specs/next-day-attendance: đã gửi bếp vẫn gửi lại được trước hạn, hệ thống chốt lại và chia lại nhóm suất", async () => {
@@ -357,14 +375,14 @@ void test("specs/next-day-attendance: đã gửi bếp vẫn gửi lại đượ
     ["clearPortionGroups", "upsert", "deleteAllergies", "update"],
   );
 
-  // Quá hạn 05:00 Thứ Năm: không gửi lại được.
+  // Quá hạn 07:45 Thứ Năm: bữa trưa không gửi lại được.
   const late = database("FINALIZED", { ...batch1Calendar, today: "served" });
   await assert.rejects(
     createMealAttendanceService(
       undefined,
       () => Promise.resolve(late.db),
       undefined,
-      () => new Date("2026-11-04T22:01:00.000Z"),
+      () => new Date("2026-11-05T00:46:00.000Z"),
     ).saveDraft(draftInput({ date: THURSDAY }), teacher),
     { statusCode: 422, message: /quá hạn/ },
   );
@@ -374,7 +392,7 @@ void test("specs/next-day-attendance: đã gửi bếp vẫn gửi lại đượ
   const ordered = database("FINALIZED", {
     ...batch1Calendar,
     today: "served",
-    orderSent: true,
+    orders: [{ batchNo: 1, status: "SENT" }],
   });
   await assert.rejects(
     createMealAttendanceService(
@@ -382,10 +400,334 @@ void test("specs/next-day-attendance: đã gửi bếp vẫn gửi lại đượ
       () => Promise.resolve(ordered.db),
       undefined,
       afterAfternoonEnd,
-    ).saveDraft(draftInput({ date: THURSDAY }), teacher),
+    ).saveDraft(draftInput({ date: THURSDAY, mealType: "MEAL_3" }), teacher),
     { statusCode: 409, message: /đã đặt hàng hoặc lập mẻ/ },
   );
   assert.equal(ordered.writes.length, 0);
+});
+
+void test("Cửa sổ nhóm A và B lúc 04:00, 06:00, 08:00 và 16:00 theo giờ Việt Nam", async () => {
+  const day = "2026-11-04";
+  const next = "2026-11-05";
+  for (const { now, expected } of [
+    {
+      now: "04:00",
+      expected: [
+        [day, true],
+        [day, true],
+      ],
+    },
+    {
+      now: "06:00",
+      expected: [
+        [day, true],
+        [next, false],
+      ],
+    },
+    {
+      now: "08:00",
+      expected: [
+        [next, false],
+        [next, false],
+      ],
+    },
+    {
+      now: "16:00",
+      expected: [
+        [next, true],
+        [next, true],
+      ],
+    },
+  ]) {
+    const { service } = serviceAt(
+      () => new Date(`${day}T${now}:00+07:00`),
+      "pending",
+      {
+        afternoonServingEnd: time("15:00"),
+      },
+    );
+    const { meals } = await service.getMySchedule(teacher);
+    assert.deepEqual(
+      meals.map(({ date, opened }) => [date, opened]),
+      expected,
+      now,
+    );
+    assert.deepEqual(
+      meals.map(({ group, closed, configured }) => [group, closed, configured]),
+      [
+        ["B", false, true],
+        ["A", false, true],
+      ],
+    );
+    for (const meal of meals.filter(({ date }) => date === next)) {
+      assert.equal(meal.opensAt, "2026-11-04T08:00:00.000Z");
+      assert.equal(meal.lastMealName, "Bữa chiều");
+    }
+    if (now === "06:00") {
+      const draft = await service.saveDraft(draftInput(), teacher);
+      assert.equal(draft.status, "DRAFT");
+      await assert.rejects(
+        service.saveDraft(draftInput({ mealType: "MEAL_3" }), teacher),
+        { statusCode: 422, message: /Bữa sáng.*05:30/ },
+      );
+    }
+  }
+});
+
+void test("Bữa B gửi lại sau Đợt 1 và bị khóa theo đơn, đợt, mẻ hoặc phân bổ của bữa", async () => {
+  const batch1 = { batchNo: 1, status: "SENT" };
+  const batch2 = { batchNo: 2, status: "SENT" };
+  const now = () => new Date("2026-11-04T06:00:00+07:00");
+  for (const { label, expected, ...pipeline } of [
+    {
+      label: "đơn, đợt và mẻ Đợt 1",
+      orders: [batch1],
+      rounds: [batch1],
+      mealWithBatch: "MEAL_3",
+      expected: null,
+    },
+    {
+      label: "đơn Đợt 2 nháp và hủy",
+      orders: [
+        { ...batch2, status: "DRAFT" },
+        { ...batch2, status: "CANCELLED" },
+      ],
+      expected: null,
+    },
+    {
+      label: "đơn Đợt 2",
+      orders: [batch1, batch2],
+      expected: /đã đặt hàng hoặc lập mẻ/,
+    },
+    {
+      label: "Đợt 2 không cần",
+      rounds: [{ ...batch2, status: "NOT_NEEDED" }],
+      expected: /đã đặt hàng hoặc lập mẻ/,
+    },
+    {
+      label: "mẻ bữa A ngày không có đồ tươi",
+      mealWithBatch: "MEAL_3",
+      expected: null,
+    },
+    {
+      label: "mẻ bữa B ngày không có đồ tươi",
+      mealWithBatch: "LUNCH",
+      expected: /đã đặt hàng hoặc lập mẻ/,
+    },
+    { label: "bữa đã phân bổ", allocated: true, expected: /đã phân bổ/ },
+  ]) {
+    const { db, writes } = database("FINALIZED", {
+      ...batch1Calendar,
+      ...pipeline,
+    });
+    const service = createMealAttendanceService(
+      undefined,
+      () => Promise.resolve(db),
+      undefined,
+      now,
+    );
+    const result = service.saveDraft(draftInput(), teacher);
+    if (expected) {
+      await assert.rejects(
+        result,
+        { statusCode: 409, message: expected },
+        label,
+      );
+      assert.deepEqual(writes, [], label);
+    } else {
+      assert.equal((await result).status, "FINALIZED", label);
+      assert.equal(writes[0].operation, "clearPortionGroups", label);
+    }
+  }
+});
+
+void test("G1: bữa B chỉ khai hôm nay và không gửi lại, kể cả trường có bữa A", async () => {
+  const { db } = database("FINALIZED", {
+    ...batch1Calendar,
+    windows: batch1Calendar.windows.slice(0, 3),
+  });
+  const service = createMealAttendanceService(
+    undefined,
+    () => Promise.resolve(db),
+    undefined,
+    clock,
+  );
+  const { meals } = await service.getMySchedule(teacher);
+  assert.deepEqual(meals[0], {
+    mealType: "LUNCH",
+    name: "Bữa trưa",
+    group: "B",
+    nextDay: false,
+    date: "2026-11-04",
+    deadline: null,
+    opened: true,
+    opensAt: null,
+    lastMealName: null,
+    closed: false,
+    configured: true,
+  });
+  assert.equal(meals[1].nextDay, true);
+  await assert.rejects(
+    service.saveDraft(draftInput({ date: THURSDAY }), teacher),
+    { statusCode: 422, message: /Chỉ được khai và chốt suất ăn cho hôm nay/ },
+  );
+  await assert.rejects(service.saveDraft(draftInput(), teacher), {
+    statusCode: 409,
+    message: /Suất ăn đã chốt/,
+  });
+});
+
+void test("Trường chỉ có bữa B: áp hạn Điểm danh và gửi lại sau khi có đơn Đợt 1", async () => {
+  const { db } = database("FINALIZED", {
+    windows: [attendanceMilestone],
+    orders: [{ batchNo: 1, status: "SENT" }],
+  });
+  const before = createMealAttendanceService(
+    undefined,
+    () => Promise.resolve(db),
+    undefined,
+    () => new Date("2026-11-04T07:45:00+07:00"),
+  );
+  const { meals } = await before.getMySchedule(teacher);
+  assert.ok(
+    meals.every(
+      (meal) =>
+        meal.group === "B" && meal.deadline === "2026-11-04T00:45:00.000Z",
+    ),
+  );
+  assert.equal(
+    (await before.saveDraft(draftInput(), teacher)).status,
+    "FINALIZED",
+  );
+  const after = createMealAttendanceService(
+    undefined,
+    () => Promise.resolve(db),
+    undefined,
+    clock,
+  );
+  await assert.rejects(after.saveDraft(draftInput(), teacher), {
+    statusCode: 422,
+    message: /Bữa trưa.*07:45/,
+  });
+});
+
+void test("Phân loại và tính hạn riêng khi có hai bữa A", () => {
+  const milestones = {
+    supplyRequestBatch1: time("05:30"),
+    deliveryReceiptBatch1: time("06:00"),
+    deliveryReceiptBatch2: time("09:00"),
+    mealAttendance: attendanceMilestone.timeOfDay,
+  };
+  for (const [start, group, deadline] of [
+    ["07:00", "A", "2026-11-03T22:30:00.000Z"],
+    ["08:30", "A", "2026-11-03T22:30:00.000Z"],
+    ["09:00", "B", "2026-11-04T00:45:00.000Z"],
+    ["11:00", "B", "2026-11-04T00:45:00.000Z"],
+  ]) {
+    const actual = attendanceMealGroup(time(start), milestones);
+    assert.equal(actual, group);
+    assert.equal(
+      mealAttendanceDeadline(DATE, actual, milestones)?.toISOString(),
+      deadline,
+    );
+  }
+  assert.equal(
+    mealAttendanceDeadline(DATE, "B", { ...milestones, mealAttendance: null }),
+    null,
+  );
+});
+
+void test("Job tự chốt cả hai bữa A khi qua hạn Đợt 1 và các bữa B khi qua hạn Điểm danh", async (t) => {
+  const after = t.mock.method(supplyRoundService, "afterDayProgress", () =>
+    Promise.resolve(),
+  );
+  for (const { at, calendar, expected } of [
+    {
+      at: "05:30",
+      calendar: { ...batch1Calendar, fourthMealServingStart: time("08:30") },
+      expected: [],
+    },
+    {
+      at: "05:31",
+      calendar: { ...batch1Calendar, fourthMealServingStart: time("08:30") },
+      expected: [THIRD_MEAL_ID, FOURTH_MEAL_ID],
+    },
+    {
+      at: "07:46",
+      calendar: batch1Calendar,
+      expected: [LUNCH_ID, THIRD_MEAL_ID],
+    },
+    {
+      at: "07:46",
+      calendar: { windows: [attendanceMilestone] },
+      expected: [LUNCH_ID, THIRD_MEAL_ID],
+    },
+    {
+      at: "07:46",
+      calendar: {
+        ...batch1Calendar,
+        windows: batch1Calendar.windows.slice(0, 3),
+      },
+      expected: [THIRD_MEAL_ID],
+    },
+  ]) {
+    const { db, writes } = database("NONE", calendar);
+    const service = createMealAttendanceService(
+      undefined,
+      () => Promise.resolve(db),
+      undefined,
+      () => new Date(`2026-11-04T${at}:00+07:00`),
+    );
+    const errors: string[] = [];
+    assert.equal(
+      await service.autoFinalizeBatch1Meals((message) => errors.push(message)),
+      expected.length,
+    );
+    assert.deepEqual(errors, []);
+    const upserts = writes
+      .filter(({ operation }) => operation === "upsert")
+      .map(({ args }) => (args as Prisma.DailyMealPortionUpsertArgs).create);
+    assert.deepEqual(
+      upserts.map(({ schoolMealId }) => schoolMealId),
+      expected,
+    );
+    assert.ok(upserts.every(({ totalPortions }) => totalPortions === 30));
+  }
+  assert.equal(after.mock.callCount(), 4);
+});
+
+void test("Chốt và gửi lại bữa B trong hạn chạy bước lập mẻ riêng cho ngày không đồ tươi", async (t) => {
+  const after = t.mock.method(supplyRoundService, "afterDayProgress", () =>
+    Promise.resolve(),
+  );
+  for (const status of ["DRAFT", "FINALIZED"] as const) {
+    const { db } = database(status, {
+      windows: [attendanceMilestone],
+      groupBComplete: true,
+    });
+    const service = createMealAttendanceService(
+      undefined,
+      () => Promise.resolve(db),
+      undefined,
+      () => new Date("2026-11-04T07:00:00+07:00"),
+    );
+    const response =
+      status === "DRAFT"
+        ? await service.finalize(DEMAND_ID, teacher)
+        : await service.saveDraft(draftInput(), teacher);
+    assert.equal(response.status, "FINALIZED");
+  }
+  assert.deepEqual(
+    after.mock.calls.map(({ arguments: args }) => args),
+    Array.from({ length: 2 }, () => [
+      {
+        schoolId: teacher.schoolId,
+        deliveryDate: DATE,
+        actorId: teacher.id,
+        noFreshOnly: true,
+      },
+    ]),
+  );
 });
 
 void test("T21-5: điểm danh chỉ đòi a, b, c cho khối 1 và a, b, d cho khối 2", () => {

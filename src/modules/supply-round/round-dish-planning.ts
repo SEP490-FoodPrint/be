@@ -1345,13 +1345,20 @@ export async function planRoundDish(
     };
     if (round.batchNo === 1) {
       const previous = await kitchenRepository.listMealBatches(tx, meal);
-      if (
-        previous.some(
-          (batch) =>
-            batch.status !== "CANCELLED" &&
-            batch.dishes.some(({ dishId }) => dishId === occurrence.dishId),
+      const existing = previous.filter(
+        (batch) =>
+          batch.status !== "CANCELLED" &&
+          batch.dishes.some(({ dishId }) => dishId === occurrence.dishId),
+      );
+      if (existing.length) {
+        // Món dùng chung A/B có thể đã có mẻ của đợt này ở một phần thực đơn.
+        if (
+          phase === "ROUND1_NO_FRESH" &&
+          existing.every(
+            (batch) => batch.BatchGroup?.supplyRoundId === round.id,
+          )
         )
-      ) {
+          continue;
         if (
           phase === "ROUND1" &&
           mode === "SEPARATE_BY_LOT" &&
@@ -1482,6 +1489,7 @@ export async function planRoundDish(
       plan.members.length > 1 ? weightedRecipe(plan.members) : primary.recipe;
   }
   if (!plans.length) {
+    if (phase === "ROUND1_NO_FRESH") return null;
     if (skippedBatch1Planned || coveredByBatch1)
       return randomUUID().replaceAll("-", "");
     throw new HttpError(409, "Chưa có số suất của đợt cho món trong thực đơn");
