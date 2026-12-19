@@ -166,6 +166,11 @@ export type CalcInput = {
   groupSplits?: ReadonlyMap<string, MealGroupSplit>;
   /** Đợt 1: lượng sống của phần mẫu theo món (đơn vị công thức), chỉ dòng đồ tươi; thiếu = không đặt thêm mẫu. */
   dishSamples?: ReadonlyMap<string, readonly DishSampleLine[]>;
+  /**
+   * Đợt 1: bữa không đặt thêm mẫu cho mẻ nhỏ — bữa giữa Đợt 1 và Đợt 2 của trường nấu riêng theo lô,
+   * NCC đã lấy thêm phần mẫu trên từng lô (TOP_UP, specs/batch1-meal-sample-topup).
+   */
+  noSampleExtraMeals?: ReadonlySet<string>;
   menus: {
     id: string;
     title: string | null;
@@ -194,6 +199,9 @@ export type CalcInput = {
 };
 
 const recipeKey = (dishId: string, gradeId: string) => `${dishId}:${gradeId}`;
+
+/** Đợt 1 bỏ qua dị ứng (specs/allergy-batch2-only): món riêng 0 suất, món thường đủ suất. */
+const NO_ALLERGY_COUNTS: ReadonlyMap<string, number> = new Map();
 
 export type { DishSampleLine };
 
@@ -474,12 +482,26 @@ export function computeFreshDemand(
                         split,
                         dish.dishId,
                         g.batch1Portions,
-                        split.planned,
+                        NO_ALLERGY_COUNTS,
                       ),
                   )
-              : dishPortionsOf(split, dish.dishId, mealTotal, split.planned);
+              : isFull(mealType)
+                ? // Bữa sáng không có Đợt 2: tính dị ứng theo điểm danh (dự trù chưa điểm danh dùng số khai).
+                  dishPortionsOf(
+                    split,
+                    dish.dishId,
+                    mealTotal,
+                    split.actual ?? split.planned,
+                  )
+                : // Đợt 1 không tính dị ứng: dị ứng chỉ lấy từ điểm danh, đặt ở Đợt 2.
+                  dishPortionsOf(
+                    split,
+                    dish.dishId,
+                    mealTotal,
+                    NO_ALLERGY_COUNTS,
+                  );
           const quantity = mul(perPortion, portions);
-          if (input.batchNo === 1) {
+          if (input.batchNo === 1 && !input.noSampleExtraMeals?.has(mealType)) {
             const key = `${dish.dishId}|${mealType}|${line.ingredientEntryId}`;
             const total = dishTotals.get(key) ?? {
               dishId: dish.dishId,
@@ -949,8 +971,16 @@ async function loadDemandCalculation(
     }
   const dishSamples =
     batchNo === 1 ? await loadDishSamples(tx, schoolId, dishIds) : undefined;
+  // Nấu riêng theo lô: bữa giữa Đợt 1 và Đợt 2 lấy mẫu trên lô (TOP_UP), Đợt 1 không đặt thêm mẫu.
+  const separate =
+    batchNo === 1 &&
+    fullBatch1Meals.size > 0 &&
+    (await tx.school
+      ?.findUnique({ where: { id: schoolId }, select: { cookingMode: true } })
+      .then((row) => row?.cookingMode)) === "SEPARATE_BY_LOT";
   return {
     batchNo,
+    ...(separate ? { noSampleExtraMeals: fullBatch1Meals } : {}),
     fullBatch1Meals,
     fullMealPortions,
     groupSplits,
