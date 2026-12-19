@@ -284,3 +284,228 @@ Giai đoạn 3 và 4 cùng thêm kiểm tra vào điểm nhận yêu cầu cung 
 5. Xử lý lô tồn và bữa ăn đã lên kế hoạch khi nguồn bị đình chỉ (giai đoạn 3).
 6. Có cho BGH gỡ nguồn khỏi hợp đồng, và xử lý đơn dở dang khi bật ràng buộc (giai đoạn 4).
 7. Chữ viết tắt mã nghiệp vụ cho yêu cầu đăng ký nguồn và, nếu áp dụng, cảnh báo trường (giai đoạn 2, 4).
+
+---
+
+# v2.1: Xác nhận mẫu lưu, lỗi bếp, truy xuất theo kết quả, thông báo nhà cung cấp
+
+Ngày lập: 2026-12-15. Trạng thái: kế hoạch, chưa có spec và chưa sửa code.
+
+Các mục 1-11 ở trên mô tả v2, đã triển khai ở commit `2d9299d` (spec `specs/food-safety-incident-v2/`) và được giữ nguyên làm lịch sử. Phần này bổ sung trên nền v2. Nơi nào khác với v2 thì phần này thay thế, cụ thể là D10, D15 (một phần), D17 (một phần) và cách tô đỏ trên cây.
+
+## 12. Hiện trạng v2 liên quan
+
+| Chủ đề                   | Hiện trạng                                                                                                                                         | Vị trí                                                             |
+| ------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------ |
+| Mẫu lưu                  | `RetainedFoodSample`, duy nhất theo (mẻ nấu, món); trạng thái `STORED` hoặc `DISPOSED`; mẻ nấu cũ hoặc thủ công có thể không có mẫu                | `prisma/schema.prisma:1580`                                        |
+| Nguyên liệu của mẫu      | Các dòng `CookingBatchLot` của (mẻ nấu, món), khóa chính (mẻ nấu, món, lô)                                                                         | `prisma/schema.prisma`, model `CookingBatchLot`                    |
+| Mẫu trong snapshot       | `TracePayloadV1DTO.retainedSamples[]` gồm `cookingBatchId`, `dishId`, `status`; snapshot đã ghi lý do `COOKING_BATCH_DISH_WITHOUT_RETAINED_SAMPLE` | `food-safety-incident.response.dto.ts:270`, `service.ts:381`       |
+| Form ghi kết quả         | Multipart: `resultSummary`, `files` (1-5), `atFaultSupplierIds` (chọn tay), `culprits[]` (đánh dấu tay lô, nhà cung cấp, nguồn cung)               | `food-safety-inspection.validation.ts:90-133`                      |
+| Đánh dấu nguyên nhân     | Bảng `FoodSafetyIncidentCulprit` theo đối tượng; sửa qua `PUT /:id/culprits`                                                                       | `prisma/schema.prisma:704`, `food-safety-incident.routes.ts:56`    |
+| Tô đỏ trên cây           | Theo đối tượng: tập `flaggedLots`, `flaggedSuppliers`, `flaggedSources`; nút cha đỏ nếu có con đỏ                                                  | `food-safety-incident.service.ts:553-780`                          |
+| Điều kiện chế tài        | Đình chỉ nguồn cần dòng `SOURCE_FACILITY` trong culprit; tạm dừng nhận đơn và khóa tài khoản cần dòng `SUPPLIER`                                   | `supplier-enforcement.service.ts:592, 758`                         |
+| Email cho nhà cung cấp   | Chỉ khi đình chỉ hoặc gỡ đình chỉ nguồn cung, gửi quản trị nhà cung cấp đang `ACTIVE`                                                              | `supplier-enforcement.service.ts:441-478`, `repository.ts:265-287` |
+| Nấc 2, 3                 | Không gửi email nào cho nhà cung cấp khi áp dụng hoặc gỡ                                                                                           | `supplier-enforcement.service.ts` (`finish`, `restore`)            |
+| Nhà cung cấp xem chế tài | Không được, `listScopes["supplier-enforcement"]` trả 403 cho tổ chức SUPPLIER                                                                      | `src/utils/resource-access.ts:565-586`                             |
+| Email kết quả kiểm tra   | Chỉ gửi BGH và người báo                                                                                                                           | `food-safety-inspection.repository.ts:~309-345`                    |
+
+## 13. Quyết định đã thống nhất (v2.1)
+
+| #   | Quyết định                                                                                                                                                                                                                                                                                                                           | Thay thế                             |
+| --- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------ |
+| E1  | Nguyên nhân được xác định bằng cách xác nhận mẫu lưu. Phạm vi là mọi "món trong mẻ nấu" của những mẻ nấu đã phục vụ các lớp trong phiếu, gộp qua mọi bữa đã chọn.                                                                                                                                                                    | D10                                  |
+| E2  | Mỗi món trong mẻ nấu chỉ có hai trạng thái: "Không có vấn đề" và "Có vấn đề". Mẫu đã hủy vẫn phải chọn một trong hai. Phải xác nhận đủ mọi mục mới gửi được kết quả.                                                                                                                                                                 |                                      |
+| E3  | Món không có mẫu lưu vẫn nằm trong danh sách xác nhận, có nhãn "Không có mẫu lưu"; ATTP vẫn chọn một trong hai trạng thái.                                                                                                                                                                                                           |                                      |
+| E4  | Chọn "Có vấn đề" thì mở ra một dropdown chọn nhiều nguyên liệu (bắt buộc ít nhất một) và một ô mô tả (bắt buộc, 10-2000 ký tự). Mỗi mục trong dropdown là "Tên nguyên liệu - mã lô", gồm các lô của món đó trong mẻ nấu đó; một nguyên liệu dùng nhiều lô thì mỗi lô một mục. Không có nút chọn tất cả, không hiện tên nhà cung cấp. |                                      |
+| E5  | Chọn "Không có vấn đề" thì không mở gì thêm, không có mô tả.                                                                                                                                                                                                                                                                         |                                      |
+| E6  | "Lỗi do chế biến hoặc bảo quản tại bếp" là mục riêng theo từng bữa, đặt dưới danh sách mẫu của bữa đó, ngang hàng với phần xác nhận mẫu. Chọn thì mở ô mô tả bắt buộc 10-2000 ký tự. Khi có lỗi bếp, vẫn phải xác nhận đủ mọi mẫu của bữa.                                                                                           |                                      |
+| E7  | Kết luận theo từng bữa: "Bữa ăn có vấn đề" nếu có ít nhất một mục "Có vấn đề" hoặc có lỗi bếp; ngược lại là "Bữa ăn không có vấn đề".                                                                                                                                                                                                |                                      |
+| E8  | Bỏ chọn tay nhà cung cấp vi phạm (`atFaultSupplierIds`) và đánh dấu tay (`culprits[]`, `PUT /:id/culprits`). Nhà cung cấp và nguồn cung vi phạm được suy ra từ các lô đã chọn; hệ thống tự ghi finding `AT_FAULT` để luồng chế tài cũ chạy như trước. File biên bản và tóm tắt kết luận vẫn bắt buộc.                                | D10, `simplified-inspection-result`  |
+| E9  | Chỉ ra chế tài lên nhà cung cấp hoặc nguồn cung của các lô bị chọn. Lỗi bếp không sinh finding nên không dẫn tới chế tài.                                                                                                                                                                                                            | D15                                  |
+| E10 | Cây: lớp → bữa → món → mẻ nấu → mẫu lưu → lô nguyên liệu → nhà cung cấp → nguồn cung. Món không có mẫu thì nút mẫu xám, nhãn "Không có mẫu lưu", các lô treo dưới nó. Nút mẫu có nhãn chữ trạng thái; chỉ nhánh "Có vấn đề" đỏ.                                                                                                      | D9                                   |
+| E11 | Tô đỏ theo đường đi, không theo đối tượng. Lô dùng ở mẫu A (không có vấn đề) và mẫu B (có vấn đề, có chọn lô đó) thì chỉ nhánh dưới mẫu B đỏ.                                                                                                                                                                                        | quy tắc tô đồng bộ theo `id` ở mục 6 |
+| E12 | Lỗi bếp tô đỏ nút bữa và nút lớp phía trên, hiện mô tả ở nút bữa. Món, mẻ nấu, lô, nhà cung cấp chỉ đỏ khi có mẫu tương ứng có vấn đề.                                                                                                                                                                                               |                                      |
+| E13 | ATTP xác nhận ngay trong form ghi kết quả, sửa được tới khi đóng phiếu. Mỗi lần sửa ghi người và thời điểm. Kết luận của bữa đổi thì gửi lại email cho BGH và người tạo phiếu.                                                                                                                                                       |                                      |
+| E14 | Sau khi có kết quả, BGH, giáo viên, phụ huynh thấy trạng thái từng mẫu, nguyên liệu bị chọn, mô tả vấn đề và lỗi bếp. Trước khi có kết quả họ thấy nút mẫu nhưng không có trạng thái.                                                                                                                                                | giữ D11                              |
+| E15 | Trường liên đới vẫn tính trên toàn cây. Sau khi có kết quả, mục liên quan tới lô bị chọn được đánh dấu và xếp lên đầu.                                                                                                                                                                                                               | bổ sung D12                          |
+| E16 | Phần truy xuất ở trang chi tiết là phần riêng, khác cây. Trước khi có kết quả: hiện thực phẩm của các món và lô trong phạm vi E1. Sau khi có kết quả: chỉ hiện nguyên liệu bị chọn có vấn đề. Cây vẫn hiện toàn bộ.                                                                                                                  |                                      |
+| E17 | Mỗi dòng truy xuất sau kết quả: tên nguyên liệu, mã lô, món và mẻ nấu đã dùng, phiếu giao, nhà cung cấp, nguồn cung.                                                                                                                                                                                                                 |                                      |
+| E18 | Bữa "không có vấn đề" chỉ hiện dòng "Bữa ăn không có vấn đề". Bữa chỉ có lỗi bếp chỉ hiện dòng "Bữa ăn có vấn đề do chế biến hoặc bảo quản tại bếp" kèm mô tả, không có truy xuất. Bữa có cả hai thì hiện dòng lỗi bếp cộng danh sách nguyên liệu có vấn đề.                                                                         |                                      |
+| E19 | Quy tắc lọc phần truy xuất áp dụng giống nhau cho ATTP, BGH, giáo viên, phụ huynh.                                                                                                                                                                                                                                                   |                                      |
+| E20 | Cây có nút xem toàn màn hình: phóng to, thu nhỏ, kéo, thu gọn và mở rộng nhánh, thoát bằng nút hoặc Esc. Chỉ làm ở frontend.                                                                                                                                                                                                         |                                      |
+| E21 | Email cho quản trị nhà cung cấp khi tạm dừng nhận đơn hoặc khóa tài khoản được áp dụng sau khi System Admin duyệt, và khi gỡ. Nội dung: loại quyết định, thời điểm hiệu lực, lý do, những thao tác bị chặn. Không có mã phiếu, tên trường.                                                                                           | bổ sung D17                          |
+| E22 | Khi có kết quả, nhà cung cấp có ít nhất một lô bị chọn nhận email "Kết quả kiểm tra ATTP". Mỗi lô gồm tên nguyên liệu, mã lô, ngày giao, tên trường nhận lô, mô tả vấn đề của mẫu. Không có mã phiếu, số học sinh, triệu chứng. Nhà cung cấp không có lô bị chọn không nhận gì; bữa chỉ có lỗi bếp không báo nhà cung cấp nào.       | nới D17                              |
+| E23 | Tài khoản nhà cung cấp có trang chỉ đọc liệt kê quyết định chế tài và hạn chế đang hiệu lực của chính họ: loại, đối tượng (nhà cung cấp hoặc cơ sở nguồn cung), lý do, thời điểm hiệu lực, trạng thái. Không lộ mã phiếu sự cố.                                                                                                      |                                      |
+
+## 14. Giai đoạn 5: Xác nhận mẫu lưu và kết quả theo bữa
+
+Spec dự kiến: `specs/incident-sample-assessment/`. Nhánh: `feat/incident-sample-assessment`. Gồm E1-E20 và E22.
+
+### Schema
+
+- Enum mới `FoodSafetySampleAssessmentStatus`: `NO_ISSUE`, `HAS_ISSUE`.
+- Bảng mới `FoodSafetyIncidentSampleAssessment`:
+  - Cột: `id`, `incidentId`, `cookingBatchId`, `dishId`, `retainedFoodSampleId?`, `status`, `description?`, `assessedByUserId`, `assessedAt`, `inspectionId`.
+  - UNIQUE (`incidentId`, `cookingBatchId`, `dishId`).
+  - FK kép (`cookingBatchId`, `dishId`) tới `cooking_batch_dishes`.
+  - CHECK: `HAS_ISSUE` thì `description` khác null; `NO_ISSUE` thì `description` null.
+- Bảng mới `FoodSafetyIncidentSampleAssessmentLot(assessmentId, cookingBatchId, dishId, ingredientLotId)`:
+  - Khóa chính (`assessmentId`, `ingredientLotId`).
+  - FK kép (`cookingBatchId`, `dishId`, `ingredientLotId`) tới khóa chính của `cooking_batch_lots`, để database bảo đảm lô thuộc đúng món trong mẻ nấu đó.
+  - Việc `cookingBatchId`, `dishId` trùng với dòng cha do service kiểm tra (hoặc thêm FK kép tới `(id, cooking_batch_id, dish_id)` của bảng cha với một UNIQUE phụ; quyết trong spec).
+- Bảng mới `FoodSafetyIncidentMealAssessment` cho lỗi bếp theo bữa:
+  - Cột: `incidentId`, `mealDate`, `schoolMealId`, `kitchenFault` (boolean), `kitchenFaultDescription?`, `assessedByUserId`, `assessedAt`.
+  - Khóa chính (`incidentId`, `mealDate`, `schoolMealId`). "Bữa" là cặp (ngày, bữa của trường) như ở `DailyMealPortion`.
+  - CHECK: `kitchenFault = true` thì mô tả khác null, ngược lại null.
+- Kết luận theo bữa (E7) không lưu, tính khi đọc.
+- Giữ bảng `FoodSafetyIncidentCulprit`. Từ v2.1 chỉ hệ thống ghi vào đó: mỗi lần lưu xác nhận, xóa và ghi lại các dòng `INGREDIENT_LOT`, `SUPPLIER`, `SOURCE_FACILITY` suy từ các lô bị chọn. Nhờ vậy điều kiện chế tài ở `supplier-enforcement.service.ts:592, 758` chạy không cần sửa.
+
+### API
+
+| Thay đổi                                                        | Chi tiết                                                                                                                                                                                                                                                                                                                                    |
+| --------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Mới: `GET /food-safety-incidents/:id/sample-assessment-options` | Cán bộ ATTP. Dựng từ snapshot mới nhất: theo từng bữa → từng món trong mẻ nấu, kèm thông tin mẫu (có hay không, `STORED` hay `DISPOSED`) và danh sách lô (`ingredientLotId`, tên nguyên liệu, mã lô). Kèm xác nhận hiện có nếu đã ghi.                                                                                                      |
+| Sửa: `POST /:id/inspections/:inspectionId/result`               | Multipart. Bỏ `atFaultSupplierIds` và `culprits` (gửi lên thì 400). Thêm `sampleAssessments` (chuỗi JSON mảng `{cookingBatchId, dishId, status, ingredientLotIds?, description?}`) và `mealAssessments` (chuỗi JSON mảng `{mealDate, schoolMealId, kitchenFaultDescription?}`; có mô tả nghĩa là có lỗi bếp). Giữ `resultSummary`, `files`. |
+| Mới: `PUT /food-safety-incidents/:id/sample-assessments`        | Cán bộ ATTP đơn vị nhận, khi phiếu `INSPECTION_COMPLETED` (chưa `CLOSED`). Body JSON gồm `sampleAssessments`, `mealAssessments`, thay toàn bộ tập xác nhận.                                                                                                                                                                                 |
+| Xóa: `PUT /food-safety-incidents/:id/culprits`                  | Thay bằng endpoint trên.                                                                                                                                                                                                                                                                                                                    |
+| Sửa: `GET /:id/trace-tree`                                      | Thêm nút `RETAINED_SAMPLE`; tô đỏ theo đường đi; lỗi bếp trên nút `MEAL` (chi tiết ở dưới).                                                                                                                                                                                                                                                 |
+| Mới: `GET /:id/food-trace`                                      | Phần truy xuất ở trang chi tiết (E16-E19). Cùng quyền xem với `trace-tree`.                                                                                                                                                                                                                                                                 |
+| Sửa: `GET /:id/related-schools`                                 | Thêm `linkedToIssue` cho từng trường và sắp xếp mục liên quan lên đầu (E15).                                                                                                                                                                                                                                                                |
+
+### Kiểm tra khi lưu xác nhận (service)
+
+- Tập (`cookingBatchId`, `dishId`) gửi lên phải bằng đúng tập trong phạm vi E1 tính từ snapshot: thiếu hay thừa đều trả 400, kèm đường dẫn trường.
+- Mục `HAS_ISSUE`: `ingredientLotIds` có ít nhất một phần tử, không trùng, đều thuộc `CookingBatchLot` của món trong mẻ nấu đó; mô tả 10-2000 ký tự.
+- Mục `NO_ISSUE`: không được có `ingredientLotIds` hay `description` (400).
+- Tập (`mealDate`, `schoolMealId`) trong `mealAssessments` phải là tập con các bữa của phiếu; bữa không có trong mảng nghĩa là không có lỗi bếp. Mô tả 10-2000 ký tự.
+- Trong cùng transaction:
+  - Ghi ba bảng xác nhận.
+  - Ghi lại các dòng `FoodSafetyIncidentCulprit` suy ra.
+  - Ghi lại finding `AT_FAULT` của đợt kiểm tra cho các nhà cung cấp suy ra.
+  - Xếp hàng email kết quả.
+- Khi sửa (E13), so kết luận từng bữa trước và sau. Bữa nào đổi kết luận thì gửi lại email cho BGH và người tạo phiếu.
+
+### Cây truy xuất
+
+- Thêm `TraceTreeNodeTypeDTO` giá trị `RETAINED_SAMPLE`, nằm giữa `COOKING_BATCH` và `INGREDIENT_LOT`. Mỗi (mẻ nấu, món) có đúng một nút mẫu.
+- Nút mẫu có thêm:
+  - `hasRetainedSample`, `retainedSampleStatus` (`STORED`/`DISPOSED`).
+  - `assessmentStatus` (`NO_ISSUE`/`HAS_ISSUE`/null) và `assessmentDescription`.
+  - Trường xác nhận chỉ trả cho người không phải ATTP khi phiếu đã có kết quả (E14).
+- Nút `MEAL` có thêm `kitchenFault` và `kitchenFaultDescription`, cùng quy tắc hiển thị.
+- Tô đỏ theo đường đi (E11), thay cho các tập theo đối tượng ở `service.ts:562-571`:
+  - Nút lô đỏ khi cặp (assessment `HAS_ISSUE` của nút mẫu cha, `ingredientLotId`) có trong bảng lô bị chọn.
+  - Nút nhà cung cấp và nguồn cung dưới lô đó đỏ theo.
+  - Nút mẫu đỏ khi `HAS_ISSUE`.
+  - Nút mẻ nấu, món, bữa, lớp đỏ nếu có con đỏ. Nút bữa còn đỏ khi có lỗi bếp (E12).
+- Phiếu cũ chưa có dòng xác nhận nào thì giữ cách tô theo đối tượng từ `FoodSafetyIncidentCulprit` hiện có, để không mất đánh dấu đã ghi trước v2.1.
+
+### Phần truy xuất ở trang chi tiết (`GET /:id/food-trace`)
+
+```
+{
+  hasResult: boolean,
+  meals: [{
+    mealDate, schoolMealId, mealName,
+    conclusion: "HAS_ISSUE" | "NO_ISSUE" | null,   // null khi chưa có kết quả
+    kitchenFault: { description } | null,
+    items: [{
+      ingredientName, lotCode, dishName, cookingBatchCode,
+      delivery: { code, deliveredAt } | null,
+      supplier: { id, name },
+      sourceFacility: { id, name, facilityCode } | null
+    }]
+  }]
+}
+```
+
+- Chưa có kết quả: `items` gồm mọi lô của các món trong mẻ nấu thuộc phạm vi E1.
+- Có kết quả, bữa `NO_ISSUE`: `items = []`; frontend hiện "Bữa ăn không có vấn đề".
+- Có kết quả, bữa `HAS_ISSUE`: `items` chỉ gồm các lô bị chọn ở mục `HAS_ISSUE`, gộp trùng theo (lô, món, mẻ nấu); kèm `kitchenFault` nếu có.
+- Dữ liệu lấy từ snapshot, không truy vấn dữ liệu sống.
+
+### Email kết quả cho nhà cung cấp (E22)
+
+- Lấy người nhận bằng `findSupplierAdminRecipients` (quản trị nhà cung cấp đang `ACTIVE`).
+- Gom theo nhà cung cấp, mỗi nhà cung cấp một email liệt kê các lô của họ bị chọn: tên nguyên liệu, mã lô, ngày giao, tên trường nhận lô, mô tả vấn đề của mẫu.
+- Không có mã phiếu, số học sinh, mô tả triệu chứng, tên người báo.
+- Khóa chống trùng ở outbox: `inspection-result-supplier/<inspectionId>/<supplierId>/<hash email>/<số lần lưu>`.
+
+### Frontend (repo riêng)
+
+- Form ghi kết quả nhóm theo bữa. Mỗi bữa có danh sách món trong mẻ nấu, mỗi mục có nhãn mẫu ("Đã lưu", "Đã hủy", "Không có mẫu lưu") và hai lựa chọn "Không có vấn đề" / "Có vấn đề".
+- Chọn "Có vấn đề" thì mở dropdown chọn nhiều "Tên nguyên liệu - mã lô" và ô mô tả.
+- Dưới mỗi bữa có mục "Lỗi do chế biến hoặc bảo quản tại bếp"; chọn thì mở ô mô tả.
+- Bỏ ô chọn nhà cung cấp vi phạm và phần đánh dấu nguyên nhân cũ.
+- Cây: nút mẫu, cách tô đỏ mới, nút toàn màn hình (E20).
+- Trang chi tiết: phần truy xuất dùng `food-trace` (E16-E19).
+
+### Kiểm thử
+
+- Unit:
+  - Validation `sampleAssessments` và `mealAssessments` (thiếu, thừa, trùng, lô không thuộc món trong mẻ nấu, mô tả sai độ dài, `NO_ISSUE` có kèm lô).
+  - Tính kết luận theo bữa.
+  - Tô đỏ theo đường đi: lô dùng ở hai mẫu với hai trạng thái khác nhau.
+  - Lỗi bếp chỉ tô bữa và lớp.
+  - Lọc `food-trace` theo ba trường hợp của E18.
+  - Ẩn trạng thái xác nhận với người báo trước khi có kết quả.
+- Integration (`test:local:lifecycle`):
+  - Ghi kết quả có xác nhận, kiểm tra culprit và finding `AT_FAULT` được suy ra.
+  - Đình chỉ nguồn cung thành công với nguồn của lô bị chọn; bị từ chối với nguồn không bị chọn.
+  - Sửa xác nhận làm đổi kết luận thì có email gửi lại.
+  - Email cho nhà cung cấp chỉ tới nhà cung cấp có lô bị chọn.
+- Migration test cho ba bảng mới và các CHECK.
+
+### Điểm mở cần chốt khi viết spec
+
+1. Sửa xác nhận làm một lô thôi bị chọn trong khi nhà cung cấp hoặc nguồn cung của lô đó đang có chế tài từ chính phiếu này. Khuyến nghị: trả 409 và yêu cầu gỡ chế tài trước.
+2. Gửi email cho nhà cung cấp khi sửa xác nhận. Khuyến nghị: gửi cho nhà cung cấp có tập lô bị chọn thay đổi; nhà cung cấp không còn lô nào bị chọn thì nhận email báo kết quả đã được điều chỉnh.
+3. Phiếu cũ có nhiều đợt kiểm tra: xác nhận gắn với phiếu, cột `inspectionId` ghi đợt đã tạo ra lần ghi đầu tiên; finding suy ra ghi vào đợt `COMPLETED` mới nhất.
+4. `overallConclusion` của đợt kiểm tra vẫn để null hay suy ra từ kết luận các bữa.
+5. Có cần cấp mã nghiệp vụ cho xác nhận mẫu không. Khuyến nghị: không, vì đây là chi tiết của phiếu chứ không phải danh sách nghiệp vụ độc lập.
+
+## 15. Giai đoạn 6: Thông báo chế tài cho nhà cung cấp
+
+Spec dự kiến: `specs/supplier-enforcement-notifications/`. Nhánh: `feat/supplier-enforcement-notifications`. Gồm E21 và E23. Độc lập với giai đoạn 5 về code.
+
+### Email nấc 2 và 3 (E21)
+
+- Thêm `renderSupplierEnforcementEmail` cạnh `renderSourceEnforcementEmail` (`supplier-enforcement.service.ts:186`), cho `PAUSE_INTAKE`, `LOCK_ACCOUNT`, `RESTORE`.
+- Xếp hàng email trong cùng transaction với lúc áp dụng thành công, trong luồng approve và retry (`finish`), và khi gỡ (`restore`). Không gửi khi bị từ chối hay áp dụng thất bại.
+- Khi khóa tài khoản phải lấy danh sách người nhận trước khi khóa, vì `findSupplierAdminRecipients` chỉ lấy tài khoản `ACTIVE` (`supplier-enforcement.repository.ts:265-287`). Email gửi tới địa chỉ nên vẫn tới được dù tài khoản đã bị khóa.
+- Nội dung theo loại:
+  - Tạm dừng nhận đơn: chặn lập và nhận đơn mới.
+  - Khóa tài khoản: mọi tài khoản của nhà cung cấp bị khóa và đăng xuất.
+  - Gỡ: hoạt động trở lại.
+  - Đều có lý do, thời điểm hiệu lực; không có mã phiếu, tên trường.
+- Khóa chống trùng: `supplier-enforcement/<actionId>/<hash email>`.
+
+### Trang chế tài cho nhà cung cấp (E23)
+
+- Quyền mới `supplier_enforcement.view_own`, cấp cho `INGREDIENT_SUPPLIER_ADMIN` và `INGREDIENT_SUPPLIER_STAFF` trong `src/constants/permission-catalog.ts`.
+- Endpoint mới `GET /supplier-enforcement-actions/mine`, chỉ cho tổ chức SUPPLIER, phạm vi `supplierId` lấy từ principal.
+- Trả các quyết định đã áp dụng (`APPLIED`) và hạn chế đang hiệu lực của nhà cung cấp, qua một Response DTO riêng chỉ gồm loại, đối tượng (nhà cung cấp hoặc cơ sở nguồn cung, có tên), lý do, thời điểm hiệu lực, thời điểm gỡ, trạng thái.
+- Không trả `incidentId`, mã phiếu, `evidenceInspectionId`, người đề nghị hay người duyệt.
+- Danh sách có phân trang như các list endpoint khác, kèm bộ lọc "đang hiệu lực" và "đã gỡ".
+- Cập nhật `docs/AUTHORIZATION.md`, `src/modules/README.md`.
+- Sau khi merge cần chạy `npm run auth:bootstrap -- --permission-code=supplier_enforcement.view_own` (local). Trên Azure dev phải có ủy quyền vận hành riêng.
+
+### Kiểm thử
+
+- Unit:
+  - Nội dung email ba loại, không chứa mã phiếu và tên trường.
+  - DTO của trang nhà cung cấp không có trường cấm.
+  - 403 cho tổ chức không phải SUPPLIER.
+- Integration:
+  - Duyệt khóa tài khoản thì có email tới quản trị dù tài khoản đã bị khóa.
+  - Từ chối thì không có email.
+  - Nhà cung cấp A không thấy chế tài của nhà cung cấp B.
+
+## 16. Thứ tự
+
+```
+Giai đoạn 5 (xác nhận mẫu lưu) ──► frontend form kết quả, cây, phần truy xuất
+Giai đoạn 6 (thông báo chế tài): độc lập, làm song song được
+```
+
+Cả hai giai đoạn thay đổi API theo kiểu phá vỡ với frontend: bỏ `atFaultSupplierIds`, `culprits`, `PUT /:id/culprits`, và thêm nút `RETAINED_SAMPLE` vào cây. Cần phát hành cùng frontend.
