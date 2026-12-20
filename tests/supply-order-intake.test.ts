@@ -1237,14 +1237,12 @@ void test("T111 accept preserves 4-field receipt without creating delivery and p
   assert.equal(pickNextAction(auditReceive.items[0]), "VIEW_DELIVERY");
 });
 
-void test("đơn ngày của yêu cầu tuần không tiếp nhận lẻ được (specs/weekly-batch1-order)", async () => {
+void test("đơn ngày của yêu cầu tuần tiếp nhận theo ngày như đơn thường (specs/supplier-daily-batch1-accept)", async () => {
   const f = setup();
   f.setOrder({ ...f.order, weekId: "00000000-0000-4000-8000-0000000000e1" });
-  await assert.rejects(() => f.service.accept({ id }, supplier), {
-    statusCode: 409,
-    message: /theo tuần/,
-  });
-  assert.equal(f.changed, 0);
+  const accepted = await f.service.accept({ id }, supplier);
+  assert.equal(accepted.status, "ACCEPTED");
+  assert.equal(f.changed, 1);
 });
 
 void test("đơn IN_PROGRESS có chuyến REJECTED trả về pendingRedeliveryId; sau khi tạo chuyến thay thế thì cập nhật orderProgress mới nhất", async () => {

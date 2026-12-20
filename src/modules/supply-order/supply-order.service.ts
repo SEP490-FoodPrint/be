@@ -387,12 +387,8 @@ export function createSupplyOrderService(
           throw new HttpError(404, "Không tìm thấy đơn đặt hàng");
         if (order.status === "ACCEPTED" || order.status === "IN_PROGRESS")
           return mapAccepted(order);
-        // Đơn ngày của yêu cầu tuần chỉ tiếp nhận cả tuần (specs/weekly-batch1-order FR-006).
-        if (order.weekId)
-          throw new HttpError(
-            409,
-            'Đơn thuộc yêu cầu Đợt 1 theo tuần: tiếp nhận ở mục "Đợt 1 theo tuần".',
-          );
+        // Đơn ngày của yêu cầu tuần cũng tiếp nhận theo ngày như đơn thường; cổng NCC không còn mục
+        // tiếp nhận cả tuần (specs/supplier-daily-batch1-accept).
         if (order.status !== "SENT")
           throw new HttpError(409, "Đơn hàng không ở trạng thái chờ nhận");
         const count = await repository.accept(
