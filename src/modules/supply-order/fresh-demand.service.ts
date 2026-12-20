@@ -137,6 +137,12 @@ export type FreshDemandResult = {
   items: DemandItem[];
 };
 
+export type ForecastDemandResult =
+  | ({ status: "OK" } & FreshDemandResult)
+  | { status: "NO_MENU" }
+  | { status: "PARTIAL_MENU"; approvedGrades: number; totalGrades: number }
+  | { status: "DATA_INCOMPLETE" };
+
 // ---------- Thuần tính toán (test được không cần DB) ----------
 
 export type CalcInput = {
@@ -742,13 +748,7 @@ async function loadFullMealPortions(
   return result;
 }
 
-export async function loadFreshDemand(
-  tx: Tx,
-  schoolId: string,
-  date: string,
-  batchNo: 1 | 2,
-): Promise<FreshDemandResult> {
-  const day = dateOnly(date);
+async function loadDemandContext(tx: Tx, schoolId: string, day: Date) {
   const [schoolMeals, classes, gradeRows, menus, saved] = await Promise.all([
     kitchenRepository.findSchoolMeals(tx, schoolId),
     tx.class.findMany({
@@ -797,78 +797,37 @@ export async function loadFreshDemand(
       select: { gradeId: true, portions: true },
     }),
   ]);
-  const legacyBatch1 =
-    batchNo === 2 &&
-    saved.length === 0 &&
-    (await tx.supplyRequest.count({
-      where: {
-        schoolId,
-        requestedDeliveryDate: day,
-        orderType: "DIRECT_USE",
-        batchNo: 1,
-        status: { not: "CANCELLED" },
-      },
-    })) > 0;
+  return { schoolMeals, classes, gradeRows, menus, saved };
+}
 
+type DemandContext = Awaited<ReturnType<typeof loadDemandContext>>;
+
+function assertClassesHaveGrades(classes: DemandContext["classes"]) {
   const noGrade = classes.filter((c) => !c.gradeId);
   if (noGrade.length)
     throw new HttpError(
       422,
       `Còn ${noGrade.length} lớp chưa xếp khối: ${shortList(noGrade.map((c) => c.name))}`,
     );
-  if (menus.length === 0)
-    throw new HttpError(
-      422,
-      `Chưa có thực đơn duyệt ngày ${date.split("-").reverse().join("/")}.`,
-    );
+}
 
+function plannedPortionsByGrade(classes: DemandContext["classes"]) {
   const planned = new Map<string, number>();
   for (const c of classes) {
     const g = c.gradeId!;
     planned.set(g, (planned.get(g) ?? 0) + c.registeredMealPortions);
   }
-  // Đợt 2: mỗi lớp chốt mọi bữa có thực đơn cho khối; sĩ số tính riêng từng bữa (UC 22).
-  const attendance =
-    batchNo === 2
-      ? await roundSampleRepository.attendanceByMeal(tx, schoolId, day)
-      : null;
-  const notFinalized = attendance?.pending ?? [];
-  if (batchNo === 2 && notFinalized.length)
-    throw new HttpError(
-      409,
-      `Còn ${notFinalized.length} lớp chưa chốt: ${shortList(notFinalized.sort())}`,
-    );
-  if (batchNo === 2 && tx.supplyRound?.findUnique) {
-    // V6: phần bù lưu mẫu chỉ biết khi mẻ Đợt 1 đã tạo (Đợt 1 nhận đủ hàng).
-    const round1 = await tx.supplyRound.findUnique({
-      where: {
-        schoolId_deliveryDate_batchNo: {
-          schoolId,
-          deliveryDate: day,
-          batchNo: 1,
-        },
-      },
-      select: { status: true },
-    });
-    if (
-      (await tx.supplyRequest.count({
-        where: {
-          schoolId,
-          requestedDeliveryDate: day,
-          orderType: "DIRECT_USE",
-          batchNo: 1,
-          status: { notIn: ["DRAFT", "CANCELLED"] },
-        },
-      })) > 0 &&
-      round1?.status !== "READY" &&
-      round1?.status !== "CLOSED"
-    )
-      throw new HttpError(
-        409,
-        "Đợt 1 chưa nhận đủ hàng và lập mẻ, chưa tạo được đơn Đợt 2",
-      );
-  }
+  return planned;
+}
 
+async function loadDemandCalculation(
+  tx: Tx,
+  schoolId: string,
+  day: Date,
+  batchNo: 1 | 2,
+  { classes, gradeRows, menus, saved, schoolMeals }: DemandContext,
+  planned: Map<string, number>,
+) {
   const menuInputs = menus.map((m) => ({
     id: m.id,
     title: m.title,
@@ -990,7 +949,7 @@ export async function loadFreshDemand(
     }
   const dishSamples =
     batchNo === 1 ? await loadDishSamples(tx, schoolId, dishIds) : undefined;
-  const result = computeFreshDemand({
+  return {
     batchNo,
     fullBatch1Meals,
     fullMealPortions,
@@ -1001,35 +960,162 @@ export async function loadFreshDemand(
     savedBatch1: saved.length
       ? new Map(saved.map((s) => [s.gradeId, s.portions]))
       : null,
-    legacyBatch1,
-    actual: null,
-    actualByMeal: attendance?.actualByMeal ?? null,
     menus: menuInputs,
     schoolMeals,
     recipes,
-  });
-  if (batchNo === 2) {
-    const [carryRows, round2, decision] = await Promise.all([
-      tx.supplyBatch1Carryover.findMany({
-        where: { schoolId, deliveryDate: day },
+  };
+}
+
+async function loadBatch1Carryover(
+  tx: Tx,
+  schoolId: string,
+  day: Date,
+): Promise<CarryOverRow[]> {
+  const carryRows = await tx.supplyBatch1Carryover.findMany({
+    where: { schoolId, deliveryDate: day },
+    select: {
+      ingredientEntryId: true,
+      quantity: true,
+      unit: true,
+      entry: {
         select: {
-          ingredientEntryId: true,
-          quantity: true,
-          unit: true,
-          entry: {
+          Ingredient: {
             select: {
-              Ingredient: {
-                select: {
-                  id: true,
-                  name: true,
-                  supplierId: true,
-                  Supplier: { select: { name: true } },
-                },
-              },
+              id: true,
+              name: true,
+              supplierId: true,
+              Supplier: { select: { name: true } },
             },
           },
         },
-      }),
+      },
+    },
+  });
+  return carryRows.map((r) => ({
+    ingredientEntryId: r.ingredientEntryId,
+    ingredientId: r.entry.Ingredient.id,
+    name: r.entry.Ingredient.name,
+    unit: r.unit,
+    supplierId: r.entry.Ingredient.supplierId,
+    supplierName: r.entry.Ingredient.Supplier.name,
+    quantity: Number(r.quantity),
+  }));
+}
+
+async function addBatch2SampleCompensation(
+  tx: Tx,
+  schoolId: string,
+  day: Date,
+  items: DemandItem[],
+  batch1Only: ReadonlySet<string>,
+) {
+  return applySampleCompensation(
+    items,
+    (await freshCompensations(tx, schoolId, day)).map((row) => ({
+      ingredientEntryId: row.ingredientEntryId,
+      ingredientId: row.ingredientEntry.Ingredient.id,
+      name: row.ingredientEntry.Ingredient.name,
+      unit:
+        items.find((i) => i.ingredientEntryId === row.ingredientEntryId)
+          ?.unit ?? row.ingredientEntry.Ingredient.defaultUnit,
+      sourceUnit: row.unit,
+      supplierId: row.ingredientEntry.Ingredient.supplierId,
+      supplierName: row.ingredientEntry.Ingredient.Supplier.name,
+      quantity: Number(row.sampleQuantity),
+    })),
+    batch1Only,
+  );
+}
+
+export async function loadFreshDemand(
+  tx: Tx,
+  schoolId: string,
+  date: string,
+  batchNo: 1 | 2,
+): Promise<FreshDemandResult> {
+  const day = dateOnly(date);
+  const context = await loadDemandContext(tx, schoolId, day);
+  const { menus, saved, classes, schoolMeals } = context;
+  const legacyBatch1 =
+    batchNo === 2 &&
+    saved.length === 0 &&
+    (await tx.supplyRequest.count({
+      where: {
+        schoolId,
+        requestedDeliveryDate: day,
+        orderType: "DIRECT_USE",
+        batchNo: 1,
+        status: { not: "CANCELLED" },
+      },
+    })) > 0;
+
+  assertClassesHaveGrades(classes);
+  if (menus.length === 0)
+    throw new HttpError(
+      422,
+      `Chưa có thực đơn duyệt ngày ${date.split("-").reverse().join("/")}.`,
+    );
+
+  const planned = plannedPortionsByGrade(classes);
+  const attendance =
+    batchNo === 2
+      ? await roundSampleRepository.attendanceByMeal(tx, schoolId, day)
+      : null;
+  const notFinalized = attendance?.pending ?? [];
+  if (batchNo === 2 && notFinalized.length)
+    throw new HttpError(
+      409,
+      `Còn ${notFinalized.length} lớp chưa chốt: ${shortList(notFinalized.sort())}`,
+    );
+  if (batchNo === 2 && tx.supplyRound?.findUnique) {
+    // V6: phần bù lưu mẫu chỉ biết khi mẻ Đợt 1 đã tạo (Đợt 1 nhận đủ hàng).
+    const round1 = await tx.supplyRound.findUnique({
+      where: {
+        schoolId_deliveryDate_batchNo: {
+          schoolId,
+          deliveryDate: day,
+          batchNo: 1,
+        },
+      },
+      select: { status: true },
+    });
+    if (
+      (await tx.supplyRequest.count({
+        where: {
+          schoolId,
+          requestedDeliveryDate: day,
+          orderType: "DIRECT_USE",
+          batchNo: 1,
+          status: { notIn: ["DRAFT", "CANCELLED"] },
+        },
+      })) > 0 &&
+      round1?.status !== "READY" &&
+      round1?.status !== "CLOSED"
+    )
+      throw new HttpError(
+        409,
+        "Đợt 1 chưa nhận đủ hàng và lập mẻ, chưa tạo được đơn Đợt 2",
+      );
+  }
+
+  const input = await loadDemandCalculation(
+    tx,
+    schoolId,
+    day,
+    batchNo,
+    context,
+    planned,
+  );
+  const { menus: menuInputs, recipes, fullBatch1Meals } = input;
+  const result = computeFreshDemand({
+    ...input,
+    legacyBatch1,
+    actual: null,
+    actualByMeal: attendance?.actualByMeal ?? null,
+  });
+  if (batchNo === 2) {
+    const [carryRows, round2, decision] = await Promise.all([
+      loadBatch1Carryover(tx, schoolId, day),
       tx.supplyRound.findUnique({
         where: {
           schoolId_deliveryDate_batchNo: {
@@ -1052,39 +1138,12 @@ export async function loadFreshDemand(
         fullBatch1Meals,
       ),
     ]);
-    result.items = applyCarryOver(
-      result.items,
-      carryRows.map((r) => ({
-        ingredientEntryId: r.ingredientEntryId,
-        ingredientId: r.entry.Ingredient.id,
-        name: r.entry.Ingredient.name,
-        unit: r.unit,
-        supplierId: r.entry.Ingredient.supplierId,
-        supplierName: r.entry.Ingredient.Supplier.name,
-        quantity: Number(r.quantity),
-      })),
-    );
-    const batch1Only = batch1OnlyFreshIngredients(
-      menuInputs,
-      recipes,
-      fullBatch1Meals,
-    );
-    result.items = applySampleCompensation(
-      result.items,
-      (await freshCompensations(tx, schoolId, day)).map((row) => ({
-        ingredientEntryId: row.ingredientEntryId,
-        ingredientId: row.ingredientEntry.Ingredient.id,
-        name: row.ingredientEntry.Ingredient.name,
-        unit:
-          result.items.find(
-            (i) => i.ingredientEntryId === row.ingredientEntryId,
-          )?.unit ?? row.ingredientEntry.Ingredient.defaultUnit,
-        sourceUnit: row.unit,
-        supplierId: row.ingredientEntry.Ingredient.supplierId,
-        supplierName: row.ingredientEntry.Ingredient.Supplier.name,
-        quantity: Number(row.sampleQuantity),
-      })),
-      batch1Only,
+    result.items = await addBatch2SampleCompensation(
+      tx,
+      schoolId,
+      day,
+      applyCarryOver(result.items, carryRows),
+      batch1OnlyFreshIngredients(menuInputs, recipes, fullBatch1Meals),
     );
     result.items = applyCountRounding(result.items, 2);
     return {
@@ -1106,6 +1165,102 @@ export async function loadFreshDemand(
     schoolWide: menus.every((m) => m.isSchoolWide),
     ...result,
   };
+}
+
+export async function loadForecastDemand(
+  tx: Tx,
+  schoolId: string,
+  date: string,
+  batchNo: 1 | 2,
+): Promise<ForecastDemandResult> {
+  const day = dateOnly(date);
+  try {
+    const context = await loadDemandContext(tx, schoolId, day);
+    if (!context.menus.length) return { status: "NO_MENU" };
+
+    assertClassesHaveGrades(context.classes);
+    const planned = plannedPortionsByGrade(context.classes);
+    const schoolWide = context.menus.every((menu) => menu.isSchoolWide);
+    const totalGrades = planned.size;
+    const approvedGrades = [...planned.keys()].filter((gradeId) =>
+      context.menus.some(
+        (menu) =>
+          menu.isSchoolWide || menu.grades.some((g) => g.gradeId === gradeId),
+      ),
+    ).length;
+    if (approvedGrades < totalGrades)
+      return { status: "PARTIAL_MENU", approvedGrades, totalGrades };
+
+    const input = await loadDemandCalculation(
+      tx,
+      schoolId,
+      day,
+      batchNo,
+      context,
+      planned,
+    );
+    if (batchNo === 2)
+      for (const [key, split] of input.groupSplits)
+        input.groupSplits.set(key, { ...split, actual: null });
+
+    const result = computeFreshDemand({
+      ...input,
+      actual: batchNo === 2 ? planned : null,
+      // Mốc đã lưu vẫn ưu tiên. Dự trù được dùng mốc tính từ sĩ số khi chưa lưu.
+      legacyBatch1: batchNo === 2,
+    });
+    if (batchNo === 2) {
+      const batch1Only = batch1OnlyFreshIngredients(
+        input.menus,
+        input.recipes,
+        input.fullBatch1Meals,
+      );
+      const savedCarry = await loadBatch1Carryover(tx, schoolId, day);
+      // Khi chưa có bản chụp, dự trù cả phần lẻ từ phép tính Đợt 1.
+      const carry =
+        result.batch1Saved || savedCarry.length
+          ? savedCarry
+          : computeFreshDemand({ ...input, batchNo: 1, actual: null })
+              .items.filter((item) => item.carryOverQuantity > 0)
+              .map((item) => ({ ...item, quantity: item.carryOverQuantity }));
+      const items = result.items
+        .filter((item) => !batch1Only.has(item.ingredientEntryId))
+        .map((item) => ({
+          ...item,
+          details: item.details.filter(
+            (detail) => !input.fullBatch1Meals.has(detail.mealType),
+          ),
+        }));
+      for (const grade of result.grades)
+        grade.meals = grade.meals?.filter(
+          (meal) => !input.fullBatch1Meals.has(meal.mealType),
+        );
+      result.items = applyCountRounding(
+        await addBatch2SampleCompensation(
+          tx,
+          schoolId,
+          day,
+          applyCarryOver(
+            items,
+            carry.filter((row) => !batch1Only.has(row.ingredientEntryId)),
+          ),
+          batch1Only,
+        ),
+        batchNo,
+      );
+    }
+    return { status: "OK", date, schoolWide, ...result };
+  } catch (error) {
+    if (!(error instanceof HttpError || error instanceof RangeError))
+      throw error;
+    console.warn("Không thể tính dự trù nguyên liệu", {
+      schoolId,
+      date,
+      batchNo,
+      reason: error.message,
+    });
+    return { status: "DATA_INCOMPLETE" };
+  }
 }
 
 async function evaluateBatch2DecisionFromLoaded(
