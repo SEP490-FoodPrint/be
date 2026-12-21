@@ -5,6 +5,8 @@ import {
   applyCountRounding,
   computeFreshDemand,
   isCountUnit,
+  loadForecastDemand,
+  loadFreshDemand,
   unitFactor,
   type CalcInput,
 } from "../src/modules/supply-order/fresh-demand.service";
@@ -70,6 +72,200 @@ const base = (over: Partial<CalcInput> = {}): CalcInput => ({
 });
 const qty = (r: ReturnType<typeof computeFreshDemand>, id: string) =>
   r.items.find((i) => i.ingredientEntryId === id)?.quantity;
+
+const forecastDate = "2026-12-21";
+const menuFor = (gradeId: string) => ({
+  ...base().menus[0],
+  id: gradeId,
+  isSchoolWide: false,
+  gradeIds: [gradeId],
+});
+
+function forecastTx(
+  menus: CalcInput["menus"] = base().menus,
+  saved: { gradeId: string; portions: number }[] = [],
+) {
+  const time = (hour: string) => new Date(`1970-01-01T${hour}:00:00Z`);
+  const breakfast = {
+    code: "MEAL_3",
+    name: "Bữa sáng",
+    sortOrder: 0,
+    servingStart: time("08"),
+  };
+  const allMeals = [
+    breakfast,
+    { ...schoolMeals[0], servingStart: time("11") },
+    { ...schoolMeals[1], servingStart: time("14") },
+  ];
+  const allRecipes = recipes();
+  allRecipes
+    .get(`ga:${G1}`)!
+    .push(line("salt", "Muối", 2, { handlingType: "DRY_STOCK" }));
+  for (const g of [G1, G2])
+    allRecipes.set(`breakfast:${g}`, [line("bread", "Bánh", 100)]);
+
+  return {
+    class: {
+      findMany: () => [
+        { id: "c1", gradeId: G1, name: "1A", registeredMealPortions: 101 },
+        { id: "c2", gradeId: G2, name: "2A", registeredMealPortions: 81 },
+      ],
+    },
+    schoolGrade: {
+      findMany: () => [...base().grades, { id: "g3", name: "Khối 3" }],
+    },
+    weeklyMenu: {
+      findMany: () =>
+        menus.map((menu) => ({
+          ...menu,
+          grades: menu.gradeIds.map((gradeId) => ({ gradeId })),
+          menuDays: [
+            {
+              id: `day-${menu.id}`,
+              menuDayDishes: [
+                ...menu.dishes,
+                {
+                  dishId: "breakfast",
+                  dishName: "Bánh",
+                  mealType: breakfast.code,
+                },
+              ].map(({ dishId, dishName, mealType }) => ({
+                dishId,
+                Dish: { name: dishName },
+                schoolMeal: { code: mealType },
+              })),
+            },
+          ],
+        })),
+    },
+    schoolMeal: { findMany: () => allMeals },
+    schoolProcessWindow: {
+      findMany: () => [
+        { process: "DELIVERY_RECEIPT_BATCH_1", timeOfDay: time("07") },
+        { process: "DELIVERY_RECEIPT_BATCH_2", timeOfDay: time("10") },
+      ],
+    },
+    dailyMealPortion: { findMany: () => [] },
+    supplyBatch1GradePortion: { findMany: () => saved },
+    supplyBatch1Carryover: { findMany: () => [] },
+    dishGradeRecipe: {
+      findMany: () =>
+        [...allRecipes].map(([key, lines]) => {
+          const [dishId, gradeId] = key.split(":");
+          return {
+            dishId,
+            gradeId,
+            portionQuantity: 100,
+            dish: {
+              standardQuantity: 100,
+              dishIngredientEntries: lines.map((row) => ({
+                ...row,
+                IngredientEntry: {
+                  handlingType: row.handlingType,
+                  status: "ACTIVE",
+                  wasteRate: 0,
+                  Ingredient: {
+                    id: row.ingredientId,
+                    name: row.name,
+                    defaultUnit: row.orderUnit,
+                    supplierId: row.supplierId,
+                    Supplier: { name: row.supplierName },
+                  },
+                },
+              })),
+            },
+          };
+        }),
+    },
+  } as unknown as Parameters<typeof loadForecastDemand>[0];
+}
+
+void test("Dự trù Đợt 1 với thực đơn toàn trường khớp đơn thật", async () => {
+  const tx = forecastTx();
+  const forecast = await loadForecastDemand(tx, "school", forecastDate, 1);
+  const order = await loadFreshDemand(tx, "school", forecastDate, 1);
+  assert.deepEqual(forecast, { ...order, status: "OK" });
+  assert.equal(qty(order, "bread"), 18.2);
+  assert.equal(qty(order, "salt"), undefined);
+  assert.equal(
+    order.items.find((i) => i.ingredientEntryId === "chicken")?.supplierId,
+    "s1",
+  );
+});
+
+void test("Dự trù Đợt 2 dùng đủ sĩ số khi chưa điểm danh, bỏ bữa A", async () => {
+  const result = await loadForecastDemand(
+    forecastTx(),
+    "school",
+    forecastDate,
+    2,
+  );
+  assert.equal(result.status, "OK");
+  assert.deepEqual(
+    result.grades.map((g) => [
+      g.actualPortions,
+      g.batch1Portions,
+      g.batchPortions,
+    ]),
+    [
+      [101, 50, 51],
+      [81, 40, 41],
+    ],
+  );
+  assert.equal(qty(result, "bread"), undefined);
+  assert.ok(
+    result.items.every((i) => i.details.every((d) => d.mealType !== "MEAL_3")),
+  );
+  assert.equal(qty(result, "chicken"), 5.42);
+  assert.equal(
+    result.items.find((i) => i.ingredientEntryId === "chicken")?.orderQuantity,
+    5.72,
+  );
+});
+
+void test("Dự trù Đợt 2 ưu tiên mốc đã lưu và dùng mốc tính cho khối còn thiếu", async () => {
+  const tx = forecastTx(undefined, [{ gradeId: G1, portions: 61 }]);
+  const result = await loadForecastDemand(tx, "school", forecastDate, 2);
+  assert.equal(result.status, "OK");
+  assert.deepEqual(
+    result.grades.map((g) => g.batchPortions),
+    [40, 41],
+  );
+  assert.equal(qty(result, "chicken"), 4.87);
+});
+
+void test("Dự trù trả NO_MENU khi chưa có thực đơn đã duyệt", async () => {
+  assert.deepEqual(
+    await loadForecastDemand(forecastTx([]), "school", forecastDate, 1),
+    {
+      status: "NO_MENU",
+    },
+  );
+});
+
+void test("Dự trù chỉ có số khi đủ 2 khối đăng ký ăn", async () => {
+  const menus = [menuFor(G1)];
+  const tx = forecastTx(menus);
+  assert.deepEqual(await loadForecastDemand(tx, "school", forecastDate, 1), {
+    status: "PARTIAL_MENU",
+    approvedGrades: 1,
+    totalGrades: 2,
+  });
+  menus.push(menuFor(G2));
+  assert.equal(
+    (await loadForecastDemand(tx, "school", forecastDate, 1)).status,
+    "OK",
+  );
+});
+
+void test("Dự trù trả DATA_INCOMPLETE khi thực đơn chồng nhau", async (t) => {
+  const warning = t.mock.method(console, "warn", () => {});
+  const tx = forecastTx([...base().menus, menuFor(G1)]);
+  assert.deepEqual(await loadForecastDemand(tx, "school", forecastDate, 1), {
+    status: "DATA_INCOMPLETE",
+  });
+  assert.equal(warning.mock.callCount(), 1);
+});
 
 void test("Đợt 1 chia floor theo từng khối và cộng cả bữa chính + bữa xế", () => {
   const r = computeFreshDemand(base());
