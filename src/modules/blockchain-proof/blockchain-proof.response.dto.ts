@@ -326,7 +326,7 @@ export type BlockchainProofLookupVerdict =
   "MATCH" | "MISMATCH" | "NOT_ON_CHAIN" | "UNCHECKED";
 
 export interface BlockchainProofLookupCheckDTO {
-  key: "snapshot" | "chain" | "transaction";
+  key: "snapshot" | "chain" | "transaction" | "sealed";
   status: "PASS" | "FAIL" | "SKIPPED";
   message: string;
 }
