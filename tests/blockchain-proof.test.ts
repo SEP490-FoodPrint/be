@@ -51,6 +51,10 @@ import {
   SEALED_CODE,
   SEALED_MESSAGE,
 } from "../src/modules/blockchain-proof/sealed-record";
+import {
+  SNAPSHOT_TAMPERED_REASON,
+  publicVerification,
+} from "../src/modules/blockchain-proof/blockchain-proof.verification";
 import { testStaff } from "./helpers/authorization";
 
 /** Cổng chính sách BC-08 cho test: trường luôn ghi bằng chứng, chưa đổi chính sách lần nào. */
@@ -271,6 +275,14 @@ void test("record id, explorer link and stored errors follow the spec", () => {
 
 type Stored = VersionRow & { snapshot: Prisma.JsonValue };
 
+const SEAL_KEY = Buffer.alloc(32, 7);
+const SEAL_CONFIG = {
+  vaultDeploymentPath: "vault.json",
+  keyId: "k1",
+  key: SEAL_KEY,
+  keys: new Map([["k1", SEAL_KEY]]),
+};
+
 function proofHarness(
   options: {
     enabled?: boolean;
@@ -283,8 +295,11 @@ function proofHarness(
     failAnchor?: boolean;
     /** Broadcast the transaction, then time out before it is mined. */
     timeoutAfterSend?: boolean;
+    /** Snapshot vault on (specs/blockchain-sealed-snapshot). */
+    seal?: { failSeal?: boolean };
   } = {},
 ) {
+  const sealed = new Map<string, string>();
   const versions: Stored[] = [];
   type TxState =
     | {
@@ -832,6 +847,10 @@ function proofHarness(
         query.schoolId === C && query.gradeId === A ? chainSubjects : null,
       ),
     listChain: () => Promise.resolve(versions),
+    listConfirmedForSeal: () =>
+      Promise.resolve(
+        versions.filter((v) => v.transactionStatus === "CONFIRMED"),
+      ),
   };
   const chain: ProofChain = {
     contractAddress: () =>
@@ -863,8 +882,23 @@ function proofHarness(
     },
     lookup: (txHash) =>
       Promise.resolve(txStates.get(txHash) ?? { state: "missing" }),
+    ...(options.seal
+      ? {
+          seal: (recordId: string, blob: string) => {
+            if (options.seal?.failSeal)
+              return Promise.reject(new Error("RPC down"));
+            if (sealed.has(recordId))
+              return Promise.resolve("ALREADY" as const);
+            sealed.set(recordId, blob);
+            return Promise.resolve("SEALED" as const);
+          },
+          readSealed: (recordId: string) =>
+            Promise.resolve(sealed.get(recordId) ?? null),
+        }
+      : {}),
   };
   const service = createBlockchainProofService({
+    sealConfig: () => (options.seal ? SEAL_CONFIG : null),
     policy: options.policy ?? alwaysRecord,
     connect: () => Promise.resolve({} as never),
     repository: repository as never,
@@ -878,6 +912,7 @@ function proofHarness(
     service,
     versions,
     saved,
+    sealed,
     anchored,
     onChain,
     txStates,
@@ -3535,4 +3570,134 @@ void test("correction versions: older versions and the declaration check their o
   assert.equal(asDeclared.verificationStatus, "VERIFIED");
   assert.equal(asDeclared.verification?.basis, "SNAPSHOT");
   h.deliveryRow.vehiclePlate = delivery().vehiclePlate;
+});
+
+// specs/blockchain-sealed-snapshot
+void test("a confirmed proof is sealed encrypted; a sealing failure leaves the proof confirmed", async () => {
+  const h = proofHarness({ seal: {} });
+  const ref = (await h.service.prepareDeliveryInspected(tx, A, B))!;
+  await h.service.anchorVersion(ref);
+  const recordId = proofRecordId(ref.id);
+  const blob = h.sealed.get(recordId);
+  assert.ok(blob);
+  // Ciphertext only: the plate in the snapshot never reaches the chain in clear.
+  assert.ok(
+    !Buffer.from(blob.slice(2), "hex")
+      .toString("utf8")
+      .includes(String(delivery().vehiclePlate)),
+  );
+
+  const failing = proofHarness({ seal: { failSeal: true } });
+  const other = (await failing.service.prepareDeliveryInspected(tx, A, B))!;
+  await failing.service.anchorVersion(other);
+  assert.equal(failing.versions[0].transactionStatus, "CONFIRMED");
+  assert.equal(failing.sealed.size, 0);
+});
+
+void test("the sealed copy names what changed when the stored snapshot was changed too", async () => {
+  const h = proofHarness({ seal: {} });
+  const ref = (await h.service.prepareDeliveryInspected(tx, A, B))!;
+  const params = { kind: "deliveries" as const, versionId: ref.id };
+  await h.service.anchorVersion(ref);
+  const original = delivery().vehiclePlate;
+
+  h.deliveryRow.vehiclePlate = "99Z-999.99";
+  const row = h.versions.find((v) => v.id === ref.id)!;
+  row.snapshot = {
+    ...(row.snapshot as Record<string, unknown>),
+    vehiclePlate: "88A-111.11",
+    approvals: [],
+  };
+
+  const edited = await h.service.verify(params, verifier);
+  assert.equal(edited.verification?.dataResult, "MISMATCH");
+  // The decoy edit to `approvals` in the stored snapshot does not leak into the reason.
+  assert.deepEqual(edited.verification?.changedFields, ["vehiclePlate"]);
+  assert.equal(edited.verification?.differencesSource, "SEALED");
+  const plate = edited.verification?.differences?.find(
+    (d) => d.field === "vehiclePlate",
+  );
+  assert.equal(plate?.after, "99Z-999.99");
+  assert.equal(plate?.before, original ?? null);
+});
+
+void test("without a trustworthy before, a mismatch names no field and says the stored copy was changed", async () => {
+  for (const seal of [undefined, {}]) {
+    const h = proofHarness(seal ? { seal } : {});
+    const ref = (await h.service.prepareDeliveryInspected(tx, A, B))!;
+    await h.service.anchorVersion(ref);
+    if (seal) h.sealed.set(proofRecordId(ref.id), "0x01ff"); // unreadable blob
+    h.deliveryRow.vehiclePlate = "99Z-999.99";
+    const row = h.versions.find((v) => v.id === ref.id)!;
+    row.snapshot = {
+      ...(row.snapshot as Record<string, unknown>),
+      approvals: [],
+    };
+
+    const edited = await h.service.verify(
+      { kind: "deliveries", versionId: ref.id },
+      verifier,
+    );
+    assert.equal(edited.verification?.dataResult, "MISMATCH");
+    assert.deepEqual(edited.verification?.changedFields, []);
+    assert.equal(edited.verification?.differences, null);
+    assert.equal(edited.verificationResult, SNAPSHOT_TAMPERED_REASON);
+    assert.equal(
+      publicVerification(edited.verification).reason,
+      "Dữ liệu hiện tại khác dữ liệu đã neo lên blockchain",
+    );
+  }
+});
+
+void test("an intact stored snapshot is used without reading the vault; public responses drop the source", async () => {
+  const h = proofHarness({ seal: {} });
+  const ref = (await h.service.prepareDeliveryInspected(tx, A, B))!;
+  await h.service.anchorVersion(ref);
+  h.sealed.clear(); // reading the vault would now find nothing
+  h.deliveryRow.vehiclePlate = "99Z-999.99";
+  const edited = await h.service.verify(
+    { kind: "deliveries", versionId: ref.id },
+    verifier,
+  );
+  assert.equal(edited.verification?.differencesSource, "SNAPSHOT");
+  assert.ok(edited.verification?.differences?.length);
+  assert.equal(
+    "differencesSource" in publicVerification(edited.verification),
+    false,
+  );
+});
+
+void test("seal backfill seals only confirmed proofs whose snapshot still matches", async () => {
+  const h = proofHarness({ seal: {} });
+  const first = (await h.service.prepareDeliveryInspected(tx, A, B))!;
+  await h.service.anchorVersion(first);
+  h.sealed.clear();
+  assert.deepEqual(await h.service.sealBackfill(), {
+    SEALED: 1,
+    ALREADY: 0,
+    DRIFTED: 0,
+    FAILED: 0,
+  });
+  assert.deepEqual(await h.service.sealBackfill(), {
+    SEALED: 0,
+    ALREADY: 1,
+    DRIFTED: 0,
+    FAILED: 0,
+  });
+  h.sealed.clear();
+  const row = h.versions.find((v) => v.id === first.id)!;
+  row.snapshot = {
+    ...(row.snapshot as Record<string, unknown>),
+    vehiclePlate: "88A-111.11",
+  };
+  assert.deepEqual(await h.service.sealBackfill(), {
+    SEALED: 0,
+    ALREADY: 0,
+    DRIFTED: 1,
+    FAILED: 0,
+  });
+
+  await assert.rejects(() => proofHarness().service.sealBackfill(), {
+    message: "Chưa cấu hình kho bản chụp hoặc khoá mã hoá.",
+  });
 });

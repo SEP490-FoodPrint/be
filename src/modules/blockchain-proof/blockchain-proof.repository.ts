@@ -1112,6 +1112,17 @@ export function createBlockchainProofRepository() {
         })
       ).id;
     },
+    /** Confirmed proofs of one network, oldest first, for the seal backfill (FR-010). */
+    async listConfirmedForSeal(
+      db: Db,
+      networkName: string,
+    ): Promise<{ id: string; snapshot: Prisma.JsonValue; dataHash: string }[]> {
+      return db.blockchainProof.findMany({
+        where: { transactionStatus: "CONFIRMED", networkName },
+        orderBy: { createdAt: "asc" },
+        select: { id: true, snapshot: true, dataHash: true },
+      });
+    },
     async findVersion(
       db: Db,
       kind: ProofKind,

@@ -63,6 +63,12 @@ export interface DataVerification {
   differences?: DataDifference[] | null;
   /** Set when more changes exist than `differences` lists. */
   differencesTruncated?: boolean;
+  /**
+   * Where the sealed values in `differences` came from (specs/blockchain-sealed-snapshot):
+   * the stored snapshot, or the encrypted copy on the vault when the stored one was
+   * changed too. Internal only; never in a public response.
+   */
+  differencesSource?: "SNAPSHOT" | "SEALED";
 }
 
 const SAME = (a: string | null, b: string | null) =>
@@ -155,6 +161,12 @@ export interface ClassifyInput {
   basis: VerificationBasis;
   /** Fields that differ between the anchored snapshot and the data now. */
   changedFields?: string[];
+  /**
+   * True when no copy of the sealed data the chain vouches for is left (the stored
+   * snapshot was changed too and no sealed copy opens): a MISMATCH then says so
+   * instead of naming fields (specs/blockchain-sealed-snapshot FR-008).
+   */
+  beforeUnknown?: boolean;
   transactionCheck?: TransactionCheck;
   /** Set when reading the chain failed: the pass proves nothing either way. */
   chainUnreachable?: boolean;
@@ -164,6 +176,9 @@ export interface ClassifyInput {
    */
   unapprovedCorrection?: boolean;
 }
+
+export const SNAPSHOT_TAMPERED_REASON =
+  "Dữ liệu hiện tại khác dữ liệu đã neo lên blockchain. Bản lưu gốc trong hệ thống cũng đã bị sửa, không xác định được nội dung thay đổi";
 
 export const UNAPPROVED_CORRECTION_REASON =
   "Phiên bản điều chỉnh không có hồ sơ duyệt của Ban Giám hiệu";
@@ -213,7 +228,9 @@ export function classifyData(input: ClassifyInput): DataVerification {
       changedFields: input.changedFields ?? [],
       reason: input.changedFields?.length
         ? `${REASONS.MISMATCH}: ${input.changedFields.join(", ")}`.slice(0, 500)
-        : REASONS.MISMATCH,
+        : input.beforeUnknown
+          ? SNAPSHOT_TAMPERED_REASON
+          : REASONS.MISMATCH,
     };
 
   // Data is intact. A wrong stored copy is reported, not hidden, but it does not
@@ -262,6 +279,7 @@ export function unreadableResult(
 export class ChainReadCache {
   private hashes = new Map<string, Promise<{ onChainHash: string | null }>>();
   private transactions = new Map<string, Promise<unknown>>();
+  private seals = new Map<string, Promise<string | null>>();
 
   hash<T extends { onChainHash: string | null }>(
     recordId: string,
@@ -271,6 +289,17 @@ export class ChainReadCache {
     if (hit) return hit;
     const pending = read();
     this.hashes.set(recordId, pending);
+    return pending;
+  }
+
+  sealed(
+    recordId: string,
+    read: () => Promise<string | null>,
+  ): Promise<string | null> {
+    const hit = this.seals.get(recordId);
+    if (hit) return hit;
+    const pending = read();
+    this.seals.set(recordId, pending);
     return pending;
   }
 
@@ -519,12 +548,16 @@ export function summariseChain(
 export function publicVerification(
   verification: DataVerification,
 ): DataVerification {
+  const rest = { ...verification };
+  delete rest.differencesSource;
   return {
-    ...verification,
+    ...rest,
     changedFields: [],
-    reason: verification.changedFields.length
-      ? REASONS[verification.dataResult]
-      : verification.reason,
+    reason:
+      verification.changedFields.length ||
+      verification.reason === SNAPSHOT_TAMPERED_REASON
+        ? REASONS[verification.dataResult]
+        : verification.reason,
     ...(verification.differences === undefined
       ? {}
       : {
