@@ -49,6 +49,7 @@ import { createSchoolSupplierRouter } from "../modules/school-supplier/school-su
 import { createIngredientEntryRouter } from "../modules/ingredient-entry/ingredient-entry.routes";
 import { createAllergyRouter } from "../modules/allergy/allergy.routes";
 import { createSupplierOrderRouter } from "../modules/supplier-order/supplier-order.routes";
+import { createSupplierSupplyForecastRouter } from "../modules/supplier-supply-forecast/supplier-supply-forecast.routes";
 import { createDeliveryRouter } from "../modules/delivery/delivery.routes";
 import { createDishRouter } from "../modules/dish/dish.routes";
 import { createInventoryRouter } from "../modules/inventory/inventory.routes";
@@ -248,6 +249,10 @@ export function createApiRouter(
     createSupplierOrderRouter(undefined, authHandler),
   );
   router.use("/deliveries", createDeliveryRouter(undefined, authHandler));
+  router.use(
+    "/supplier-supply-forecast",
+    createSupplierSupplyForecastRouter(undefined, authHandler),
+  );
   router.use("/dishes", createDishRouter(undefined, authHandler));
   router.use(
     "/inventory-transactions",
