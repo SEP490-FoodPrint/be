@@ -3,6 +3,7 @@ import type { Prisma } from "../src/generated/prisma/client";
 import { ROLES } from "../src/constants/roles";
 import { recordLocalTestDatabase } from "./helpers/local-test-database";
 import { withEmail } from "./helpers/account-email";
+import { createFoodSafetyIncidentRepository } from "../src/modules/food-safety-incident/food-safety-incident.repository";
 import { createSupplierStaffService } from "../src/modules/supplier-staff/supplier-staff.service";
 import {
   createSupplierStaffRepository,
@@ -12556,7 +12557,7 @@ void test("authorization with real PostgreSQL, scoped HTTP APIs and concurrent a
       assert.equal(data(v1Res).payloadHash, v1.payloadHash);
       assert.equal(
         (await request(snapshotRoute(parentIncident, 1), board)).status,
-        200,
+        409,
       );
       assert.equal(
         (await request(snapshotRoute(parentIncident, 2), board)).status,
@@ -12571,13 +12572,121 @@ void test("authorization with real PostgreSQL, scoped HTTP APIs and concurrent a
           .status,
         404,
       );
-      // GĐ2: phụ huynh xem được cây truy xuất của phiếu mình báo (không có nhánh đỏ trước khi có kết quả).
-      const parentTree = await request(
-        `${route}/${parentIncident}/trace-tree`,
-        parent,
+      // specs/incident-trace-after-publish: trước khi có kết quả, trường không xem được cây; ATTP vẫn xem được.
+      const treeRoute = `${route}/${parentIncident}/trace-tree`;
+      for (const actor of [parent, board])
+        assert.equal((await request(treeRoute, actor)).status, 409);
+      assert.equal((await request(treeRoute, foreignOfficer)).status, 404);
+      const officerTree = await request(treeRoute, receiver);
+      assert.equal(officerTree.status, 200);
+      assert.equal(data(officerTree).culpritsVisible, false);
+      // Bữa của phiếu này không gắn mẻ nấu nên chưa có gốc nào.
+      assert.deepEqual(data(officerTree).affectedClassTree, []);
+      assert.deepEqual(data(officerTree).violatingLotTree, []);
+
+      // FR-004: lớp ăn chung mẻ chỉ gồm suất đã phát, đúng (mẻ nấu, món), trong trường của hồ sơ.
+      const lunchId = await fixtureSchoolMealId(db, school.id, "LUNCH");
+      const servedOn = new Date("2026-11-20T00:00:00.000Z");
+      const week = await db.weeklyMenu.create({
+        data: {
+          schoolId: school.id,
+          createdByUserId: kitchen,
+          weekStartDate: new Date("2026-11-16T00:00:00.000Z"),
+          title: "IC tuần 16/11",
+        },
+      });
+      const menuDay = await db.menuDay.create({
+        data: { weeklyMenuId: week.id, menuDate: servedOn },
+      });
+      const [soup, rice] = await Promise.all(
+        ["IC Canh cải", "IC Cơm"].map((name) =>
+          db.dish.create({
+            data: {
+              schoolId: school.id,
+              name,
+              standardQuantity: "100",
+              standardUnit: "g",
+            },
+          }),
+        ),
       );
-      assert.equal(parentTree.status, 200);
-      assert.equal(data(parentTree).culpritsVisible, false);
+      await db.menuDayDish.createMany({
+        data: [soup, rice].map((dish) => ({
+          menuDayId: menuDay.id,
+          dishId: dish.id,
+          schoolMealId: lunchId,
+        })),
+      });
+      const batchBase = {
+        menuDayId: menuDay.id,
+        schoolMealId: lunchId,
+        schoolId: school.id,
+        serviceDate: servedOn,
+        createdByUserId: kitchen,
+      };
+      const group = await db.cookingBatchGroup.create({
+        data: { ...batchBase, batchCode: `IC-G-${randomUUID()}` },
+      });
+      // Ràng buộc CSDL: mẻ nấu và món của mẻ phải được tạo trong cùng transaction.
+      const batchOf = (dishId: string) =>
+        db.$transaction(async (tx) => {
+          const batch = await tx.cookingBatch.create({
+            data: {
+              ...batchBase,
+              batchCode: `IC-B-${randomUUID()}`,
+              batchGroupId: group.id,
+              plannedPortions: 60,
+              cookingModeApplied: "SEPARATE_BY_LOT",
+            },
+          });
+          await tx.cookingBatchDish.create({
+            data: {
+              cookingBatchId: batch.id,
+              dishId,
+              menuDayId: menuDay.id,
+              schoolMealId: lunchId,
+              plannedPortions: 60,
+            },
+          });
+          return batch.id;
+        });
+      const shared = await batchOf(soup.id);
+      const separate = await batchOf(soup.id);
+      const riceBatch = await batchOf(rice.id);
+      await db.mealAllocationBatch.createMany({
+        data: [
+          [served, shared, soup.id],
+          [servedOtherClass, shared, soup.id],
+          [servedOtherClass, riceBatch, rice.id],
+          [servedOtherClass, separate, soup.id],
+          [pending, shared, soup.id],
+          [foreign, shared, soup.id],
+        ].map(([mealAllocationId, cookingBatchId, dishId]) => ({
+          mealAllocationId,
+          cookingBatchId,
+          dishId,
+          allocatedPortions: 30,
+        })),
+      });
+      const servings =
+        await createFoodSafetyIncidentRepository().findBatchDishServings(
+          db,
+          school.id,
+          [{ cookingBatchId: shared, dishId: soup.id }],
+        );
+      assert.deepEqual(
+        servings
+          .map((row) => [
+            row.mealAllocationId,
+            row.MealAllocation.DailyMealPortion.Class.name,
+            Number(row.allocatedPortions),
+          ])
+          .sort((a, b) => String(a[1]).localeCompare(String(b[1]))),
+        [
+          [served, "IC 1A", 30],
+          [servedOtherClass, "IC 1B", 30],
+        ],
+      );
       assert.equal(
         "traceSnapshots" in
           data(await request(`${route}/${parentIncident}`, parent)),
@@ -12831,6 +12940,18 @@ void test("authorization with real PostgreSQL, scoped HTTP APIs and concurrent a
         await request(`${route}/${parentIncident}`, parent),
       );
       assert.equal(reporterInspections.status, "INSPECTION_COMPLETED");
+      // Đã công bố: trường xem được; mọi mẫu "Không có vấn đề" nên hai cây không có gốc nào.
+      for (const actor of [parent, board, receiver]) {
+        const published = await request(treeRoute, actor);
+        assert.equal(published.status, 200);
+        assert.equal(data(published).culpritsVisible, true);
+        assert.deepEqual(data(published).affectedClassTree, []);
+        assert.deepEqual(data(published).violatingLotTree, []);
+      }
+      assert.equal(
+        (await request(snapshotRoute(parentIncident, 1), board)).status,
+        200,
+      );
       const shown = reporterInspections.inspections as Record<
         string,
         unknown

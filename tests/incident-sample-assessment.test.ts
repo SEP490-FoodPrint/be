@@ -14,9 +14,11 @@ import type {
   TraceTreeNodeDTO,
 } from "../src/modules/food-safety-incident/food-safety-incident.response.dto";
 import {
-  buildTraceTreeFromSnapshot,
+  buildAffectedClassTree,
+  buildViolatingLotTree,
   createFoodSafetyIncidentService,
   selectCausalLots,
+  selectSampleRoots,
 } from "../src/modules/food-safety-incident/food-safety-incident.service";
 import type {
   IncidentSampleAssessmentRepository,
@@ -160,7 +162,7 @@ function payload(): TracePayloadV2DTO {
   ) => ({
     id,
     lotCode: code,
-    ingredientId: `${id.slice(0, -3)}999`,
+    ingredientId: `${id.slice(0, -3)}9${id.slice(-2)}`,
     ingredientName: name,
     supplierId,
     deliveryId,
@@ -565,18 +567,10 @@ void test("conclusions (E7), derived targets, sanction guard (Q1) and supplier l
   assert.deepEqual(diffSupplierLots(scope, next, normalizeInput(scenario)), []);
 });
 
-void test("trace tree (E11, E12): RETAINED_SAMPLE level, path-based flags for a lot used in two samples, supplier and source only below causal lots after the result", () => {
-  const assessments = {
-    samples: scenario.sampleAssessments.map((item) => ({
-      cookingBatchId: item.cookingBatchId,
-      dishId: item.dishId,
-      status: item.status,
-      description: item.description,
-      ingredientLotIds: item.ingredientLotIds,
-    })),
-  };
+void test("trace trees: only the causal sample is a root and only its concluded lot is listed, even when the lot is used by a cleared sample", () => {
+  const assessments = scenario.sampleAssessments;
   // Culprit cũ (NCC rau) bị bỏ qua khi phiếu đã có dòng xác nhận.
-  const legacyCulprits = [
+  const culprits = [
     {
       nodeType: "SUPPLIER" as const,
       ingredientLotId: null,
@@ -584,81 +578,66 @@ void test("trace tree (E11, E12): RETAINED_SAMPLE level, path-based flags for a 
       sourceFacilityId: null,
     },
   ];
-  const { nodes } = buildTraceTreeFromSnapshot(payload(), {
-    culprits: legacyCulprits,
+  const roots = selectSampleRoots(payload(), {
     hasResult: true,
     assessments,
+    culprits,
   });
-  const classNode = nodes[0];
-  assert.equal(classNode.flagged, true);
-  const [lunch, snack] = classNode.children;
-  assert.equal(lunch.id, allocLunch);
-  assert.equal(lunch.flagged, true);
-
-  // Thịt kho: mẫu "Không có vấn đề" → lô thịt dưới nhánh này không đỏ.
-  const meatSample = findPath([lunch], allocLunch, dish1, batch1, sample1);
-  assert.equal(meatSample.type, "RETAINED_SAMPLE");
-  assert.equal(meatSample.label, "Mẫu lưu — Đã lưu");
-  assert.equal(meatSample.assessmentStatus, "NO_ISSUE");
-  assert.equal(meatSample.flagged, false);
-  assert.equal(meatSample.children[0].id, lot1);
-  assert.equal(meatSample.children[0].flagged, false);
-  // Cùng lô thịt nhưng ở mẫu không phải nguyên nhân: không nêu NCC.
-  assert.deepEqual(meatSample.children[0].children, []);
-  assert.equal(findPath([lunch], allocLunch, dish1).flagged, false);
-
-  // Canh cải: mẫu "Có vấn đề" chọn lô thịt → chỉ nhánh lô thịt (NCC, nguồn cung) đỏ.
-  const soupSample = findPath([lunch], allocLunch, dish2, batch2, sample2);
-  assert.equal(soupSample.retainedSampleStatus, "DISPOSED");
-  assert.equal(soupSample.hasRetainedSample, true);
-  assert.equal(soupSample.assessmentStatus, "HAS_ISSUE");
-  assert.equal(soupSample.assessmentDescription, ISSUE);
-  assert.equal(soupSample.flagged, true);
-  assert.equal(soupSample.directCulprit, true);
-  const meatInSoup = soupSample.children.find((node) => node.id === lot1)!;
-  assert.equal(meatInSoup.flagged, true);
-  assert.equal(meatInSoup.directCulprit, true);
-  assert.equal(meatInSoup.children[0].flagged, true); // NCC thịt
-  assert.equal(meatInSoup.children[0].directCulprit, false);
-  assert.equal(meatInSoup.children[0].children[0].flagged, true); // nguồn cung
-  const vegInSoup = soupSample.children.find((node) => node.id === lot2)!;
-  assert.equal(vegInSoup.flagged, false);
-  assert.deepEqual(vegInSoup.children, []); // NCC rau không được nêu dù là culprit cũ
-  assert.equal(findPath([lunch], allocLunch, dish2, batch2).flagged, true);
-
-  // Bữa xế: không có mẫu nguyên nhân → cả nhánh không đỏ.
-  assert.equal(snack.flagged, false);
-  const beanSample = findPath([snack], allocSnack, dish3, batch3);
-  assert.equal(beanSample.flagged, false);
-  assert.equal(beanSample.children.length, 1);
-  assert.equal(beanSample.children[0].id, `${batch3}:${dish3}`);
-  assert.equal(beanSample.children[0].label, "Không có mẫu lưu");
-  assert.equal(beanSample.children[0].hasRetainedSample, false);
-  for (const node of walk(snack.children)) assert.equal(node.flagged, false);
-
-  // Chưa có kết quả → không đỏ, không trạng thái xác nhận, không NCC/nguồn cung, vẫn thấy nhãn mẫu lưu.
-  const hidden = buildTraceTreeFromSnapshot(payload(), {
-    culprits: legacyCulprits,
-    hasResult: false,
-    assessments,
+  const classTree = buildAffectedClassTree(payload(), roots, [], {
+    hasResult: true,
   });
-  for (const node of walk(hidden.nodes)) {
-    assert.equal(node.flagged, false);
-    if (node.type === "RETAINED_SAMPLE") {
-      assert.equal(node.assessmentStatus, null);
-      assert.equal(node.assessmentDescription, null);
-    }
-    assert.notEqual(node.type, "SUPPLIER");
-    assert.notEqual(node.type, "SOURCE_FACILITY");
+  const lotTree = buildViolatingLotTree(payload(), roots, {
+    hasResult: true,
+    culprits,
+    hasAssessments: true,
+  });
+  for (const tree of [classTree, lotTree]) {
+    assert.deepEqual(
+      tree.map((node) => node.id),
+      [sample2],
+    );
+    assert.equal(tree[0].label, "Mẫu lưu — Đã hủy");
+    assert.equal(tree[0].retainedSampleStatus, "DISPOSED");
+    assert.equal(tree[0].hasRetainedSample, true);
+    assert.equal(tree[0].assessmentStatus, "HAS_ISSUE");
+    assert.equal(tree[0].assessmentDescription, ISSUE);
+    assert.equal(tree[0].meta?.dishName, "Canh cải");
+    assert.equal(tree[0].meta?.batchCode, "FP-CB-00002");
+    assert.equal(tree[0].meta?.sampledAt, "2026-11-22T04:00:00.000Z");
   }
   assert.equal(
-    findPath(hidden.nodes, class1A, allocLunch, dish2, batch2, sample2)
-      .retainedSampleStatus,
-    "DISPOSED",
+    findPath(classTree, sample2, batch2, dish2, `${DAY}:LUNCH`, class1A)
+      .reported,
+    true,
+  );
+  const [ingredient, ...others] = lotTree[0].children;
+  assert.deepEqual(others, []);
+  assert.deepEqual(
+    ingredient.lots?.map((lot) => lot.id),
+    [lot1],
+  );
+  assert.deepEqual(
+    walk(lotTree).map((node) => [node.type, node.flagged]),
+    [
+      ["RETAINED_SAMPLE", true],
+      ["INGREDIENT", true],
+      ["SUPPLIER", false],
+      ["SOURCE_FACILITY", false],
+    ],
+  );
+
+  // Có kết quả nhưng không mẫu nào là nguyên nhân: không có gốc, kể cả khi còn culprit cũ.
+  assert.deepEqual(
+    selectSampleRoots(payload(), {
+      hasResult: true,
+      assessments: allNoIssue.sampleAssessments,
+      culprits,
+    }),
+    [],
   );
 });
 
-void test("getTraceTree: no role sees assessments, supplier or source before the result; all see them after INSPECTION_COMPLETED", async () => {
+void test("getTraceTree: assessments, supplier and source appear only after INSPECTION_COMPLETED", async () => {
   const rowOf = (incidentStatus: string) =>
     ({
       id: incidentId,
@@ -696,6 +675,7 @@ void test("getTraceTree: no role sees assessments, supplier or source before the
   const service = createFoodSafetyIncidentService(
     {
       findIncidentForTraceTree: () => Promise.resolve(current),
+      findBatchDishServings: () => Promise.resolve([]),
       findSuspendedSupplierIds: () => Promise.resolve(new Set<string>()),
       findSuspendedSourceFacilityIds: () => Promise.resolve(new Set<string>()),
       findSchoolMealNames: () => Promise.resolve(new Map<string, string>()),
@@ -703,31 +683,31 @@ void test("getTraceTree: no role sees assessments, supplier or source before the
     () => Promise.resolve({} as PrismaClient),
     () => NOW,
   );
-  for (const actor of [teacher, board, officer]) {
-    const before = await service.getTraceTree(incidentId, actor);
-    assert.equal(before.culpritsVisible, false);
-    assert.doesNotMatch(
-      JSON.stringify(before),
-      /NCC Thịt Sạch|NCC Rau Quả|Trang trại Minh Tâm/,
-    );
-    for (const node of walk(before.nodes)) {
-      assert.equal(node.flagged, false);
-      if (node.type === "RETAINED_SAMPLE")
-        assert.equal(node.assessmentStatus, null);
-    }
+  const before = await service.getTraceTree(incidentId, officer);
+  assert.equal(before.culpritsVisible, false);
+  assert.equal(before.affectedClassTree.length, 3);
+  assert.doesNotMatch(
+    JSON.stringify(before),
+    /NCC Thịt Sạch|NCC Rau Quả|Trang trại Minh Tâm|E\.coli/,
+  );
+  for (const node of walk([
+    ...before.affectedClassTree,
+    ...before.violatingLotTree,
+  ])) {
+    assert.equal(node.flagged, false);
+    if (node.type === "RETAINED_SAMPLE")
+      assert.equal(node.assessmentStatus, null);
   }
-  current = rowOf("INSPECTION_COMPLETED");
-  for (const actor of [teacher, officer]) {
-    const after = await service.getTraceTree(incidentId, actor);
-    assert.equal(
-      findPath(after.nodes, class1A, allocLunch, dish2, batch2, sample2)
-        .assessmentStatus,
-      "HAS_ISSUE",
-    );
-    // Chỉ NCC và nguồn cung của lô nguyên nhân; NCC rau không được nêu.
-    assert.match(JSON.stringify(after), /NCC Thịt Sạch/);
-    assert.match(JSON.stringify(after), /Trang trại Minh Tâm/);
-    assert.doesNotMatch(JSON.stringify(after), /NCC Rau Quả/);
+  for (const incidentStatus of ["INSPECTION_COMPLETED", "CLOSED"]) {
+    current = rowOf(incidentStatus);
+    for (const actor of [teacher, board, officer]) {
+      const after = await service.getTraceTree(incidentId, actor);
+      assert.equal(after.affectedClassTree[0].assessmentStatus, "HAS_ISSUE");
+      // Chỉ NCC và nguồn cung của lô nguyên nhân; NCC rau và lô rau không được nêu.
+      assert.match(JSON.stringify(after), /NCC Thịt Sạch/);
+      assert.match(JSON.stringify(after), /Trang trại Minh Tâm/);
+      assert.doesNotMatch(JSON.stringify(after), /NCC Rau Quả|LOT-VEG-02/);
+    }
   }
 });
 
