@@ -291,20 +291,21 @@ async function dishMealPortions(
   const actualCounts = split.actual ?? split.planned;
   if (context.actualOnly)
     return dishPortionsOf(split, dishId, mealTotal, actualCounts);
+  // Đợt 1 không tính dị ứng (dị ứng lấy từ điểm danh, nấu ở Đợt 2); riêng Bữa sáng không có Đợt 2
+  // nên tính theo điểm danh (specs/allergy-batch2-only).
+  const noAllergy: ReadonlyMap<string, number> = new Map();
   if (batchNo === 1)
     return dishPortionsOf(
       split,
       dishId,
       mealTotal,
-      context.fullMeals?.codes.has(meal.mealType)
-        ? actualCounts
-        : split.planned,
+      context.fullMeals?.codes.has(meal.mealType) ? actualCounts : noAllergy,
     );
   const totals = mealTotals(menu, context, meal.mealType);
   return Math.max(
     0,
     dishPortionsOf(split, dishId, totals.actual, actualCounts) -
-      dishPortionsOf(split, dishId, totals.batch1, split.planned),
+      dishPortionsOf(split, dishId, totals.batch1, noAllergy),
   );
 }
 
@@ -391,6 +392,7 @@ async function demandContext(
   }
   const roundDishes = new Set(occurrences.map(({ dishId }) => dishId));
   const consumerDish = new Map<string, string>();
+  const consumerMeal = new Map<string, string>();
   const entryUnits = new Map<string, string>();
   for (const meal of meals.values()) {
     const menu = await kitchenRepository.findPlanMeal(
@@ -443,6 +445,7 @@ async function demandContext(
         sharedSignature(shared, lines),
       );
       consumerDish.set(key, dish.dishId);
+      consumerMeal.set(key, meal.mealType);
       for (const line of lines) {
         if (shared.has(line.ingredientEntryId)) continue;
         entryUnits.set(line.ingredientEntryId, line.unit);
@@ -489,6 +492,15 @@ async function demandContext(
       (consumers.get(row.key) ?? new Decimal(0)).add(deficit),
     );
   }
+  // Nấu riêng theo lô: bữa giữa Đợt 1 và Đợt 2 lấy mẫu trên lô (TOP_UP), đơn Đợt 1 không đặt thêm
+  // mẫu nên không giữ trước phần mẫu cho mẻ nhỏ của các bữa này.
+  const topUpMeals =
+    round.batchNo === 1 &&
+    !useActual &&
+    context.fullMeals?.codes.size &&
+    (await samples.cookingMode(tx, schoolId)) === "SEPARATE_BY_LOT"
+      ? context.fullMeals.codes
+      : null;
   const reserved =
     round.batchNo === 1 && !useActual
       ? await smallBatchReservations(
@@ -497,6 +509,11 @@ async function demandContext(
           demands,
           consumerDish,
           entryUnits,
+          new Set(
+            [...consumerMeal]
+              .filter(([, mealType]) => topUpMeals?.has(mealType))
+              .map(([key]) => key),
+          ),
         )
       : undefined;
   return { ...context, demands, reserved };
@@ -512,6 +529,7 @@ async function smallBatchReservations(
   demands: ReadonlyMap<string, ReadonlyMap<string, D>>,
   consumerDish: ReadonlyMap<string, string>,
   entryUnits: ReadonlyMap<string, string>,
+  skipKeys: ReadonlySet<string> = new Set(),
 ) {
   const reserved = new Map<
     string,
@@ -525,6 +543,7 @@ async function smallBatchReservations(
     const unit = entryUnits.get(entryId);
     if (!unit || consumers.size < 2) continue;
     for (const [key, demand] of consumers) {
+      if (skipKeys.has(key)) continue;
       const line = samples
         .get(consumerDish.get(key) ?? "")
         ?.find((row) => row.ingredientEntryId === entryId);
@@ -627,6 +646,7 @@ async function takeSampleFromLeftovers(
   menuDayId: string,
   dishId: string,
   line: { ingredientEntryId: string; gross: D; unit: string },
+  preferLotId?: string,
 ): Promise<D> {
   let taken = new Decimal(0);
   if (!tx.supplyRoundLeftover?.findMany) return taken;
@@ -651,8 +671,13 @@ async function takeSampleFromLeftovers(
     },
     orderBy: { createdAt: "asc" },
   });
-  // Ưu tiên phần dư của chính món; sau đó phần dư cùng nguyên liệu của món khác trong ngày (Đợt 2 bù).
-  leftovers.sort((a, b) => +(a.dishId !== dishId) - +(b.dishId !== dishId));
+  // Ưu tiên phần dư của chính lô (mẫu đúng lô), rồi của chính món, rồi cùng nguyên liệu.
+  leftovers.sort(
+    (a, b) =>
+      +(a.ingredientLotId !== preferLotId) -
+        +(b.ingredientLotId !== preferLotId) ||
+      +(a.dishId !== dishId) - +(b.dishId !== dishId),
+  );
   for (const row of leftovers) {
     const entryId =
       row.ingredientLot.DeliveryItem.ingredientEntryId ??
@@ -702,8 +727,9 @@ async function takeSampleFromLeftovers(
 
 /**
  * Lấy phần lưu mẫu cho một mẻ đã ghi vào DB (spec 7.3, V1, V14, V36):
- * - CUT: trừ khỏi phần ăn trên lô mẻ đang dùng nhiều nhất của nguyên liệu (lô không tăng).
- * - TOP_UP: cộng phần mẫu trên lô đang chờ giao của mẻ (NCC lấy thêm).
+ * Mỗi lô của nguyên liệu trong mẻ một phần mẫu (hai lô khác nguồn lưu hai mẫu):
+ * - CUT: trừ khỏi phần ăn trên từng lô (lô không tăng).
+ * - TOP_UP: cộng phần mẫu trên từng lô đang chờ giao của mẻ (NCC lấy thêm).
  * - STOCK: giữ thêm từ tồn kho còn trống.
  * Nguyên liệu tồn kho không đủ để cắt/không có lô chờ giao thì giữ từ tồn kho.
  */
@@ -816,7 +842,6 @@ export async function applyBatchSample(
       }));
     for (const line of lines) {
       if (!line.gross.gt(0)) continue;
-      let taken = new Decimal(0);
       const kind = standard.find(
         (row) => row.ingredientEntryId === line.ingredientEntryId,
       )!.IngredientEntry.handlingType;
@@ -835,12 +860,83 @@ export async function applyBatchSample(
           ingredientLotId: lotId,
         },
       });
-      if (wanted === "CUT") {
-        const row = candidates.find((candidate) =>
-          candidate.quantityUsed.gt(needIn(line, candidate.unit)),
+      // Giữ thêm từ tồn kho còn trống (ưu tiên chính lô). `strict`: thiếu thì báo lỗi.
+      const takeFromStock = async (
+        amountWanted: D,
+        strict: boolean,
+        preferLotId?: string,
+      ) => {
+        let remaining = amountWanted;
+        const lots = await freeStockLots(
+          tx,
+          schoolId,
+          batch.MenuDay.menuDate,
+          line.ingredientEntryId,
         );
-        if (row) {
-          const need = needIn(line, row.unit);
+        lots.sort((a, b) => +(a.id !== preferLotId) - +(b.id !== preferLotId));
+        for (const lot of lots) {
+          if (!remaining.gt(0)) break;
+          const available = convertQuantity(lot.free, lot.unit, line.unit);
+          const part = Decimal.min(available, remaining);
+          const amount = Decimal.min(
+            ceilToThree(convertQuantity(part, line.unit, lot.unit)),
+            lot.free,
+          );
+          if (!amount.gt(0)) continue;
+          await tx.cookingBatchLot.upsert({
+            where: where(lot.id),
+            create: {
+              cookingBatchId: batchId,
+              dishId: dish.dishId,
+              ingredientLotId: lot.id,
+              quantityUsed: 0,
+              sampleQuantity: amount,
+              unit: lot.unit,
+            },
+            update: { sampleQuantity: { increment: amount } },
+          });
+          remaining = remaining.sub(part);
+        }
+        if (strict && remaining.gt(new Decimal("0.0005")))
+          throw new HttpError(
+            409,
+            `Không đủ ${line.ingredientName ?? "nguyên liệu"} trong kho để lưu mẫu`,
+          );
+      };
+      // Phần mẫu không lấy được trên lô: CUT đồ tươi lấy từ phần dư Đợt 1 trong ngày (Đợt 2 bù),
+      // còn lại giữ từ tồn kho. `first`: nguyên liệu chưa có mẫu nào trong mẻ nên thiếu là lỗi.
+      const fallback = async (first: boolean, preferLotId?: string) => {
+        let taken = new Decimal(0);
+        if (wanted === "CUT" && kind === "DIRECT_USE") {
+          taken = await takeSampleFromLeftovers(
+            tx,
+            batchId,
+            batch.menuDayId,
+            dish.dishId,
+            line,
+            preferLotId,
+          );
+          if (!taken.gt(0)) {
+            if (first)
+              throw new HttpError(
+                409,
+                `Mẻ ${batch.batchCode ?? ""} không đủ ${line.ingredientName ?? "nguyên liệu"} để cắt lưu mẫu`,
+              );
+            return;
+          }
+        }
+        await takeFromStock(line.gross.sub(taken), first, preferLotId);
+      };
+      if (wanted === "STOCK") {
+        await takeFromStock(line.gross, true);
+        continue;
+      }
+      // CUT/TOP_UP: mỗi lô của nguyên liệu trong mẻ một phần mẫu — hai lô khác nguồn lưu hai mẫu.
+      let sampled = 0;
+      const missing: string[] = [];
+      for (const row of candidates) {
+        const need = needIn(line, row.unit);
+        if (wanted === "CUT" && row.quantityUsed.gt(need)) {
           await tx.cookingBatchLot.update({
             where: where(row.ingredientLotId),
             data: {
@@ -850,72 +946,24 @@ export async function applyBatchSample(
           });
           row.quantityUsed = row.quantityUsed.sub(need);
           addCut(cut, line.ingredientEntryId, need, row.unit);
-          continue;
-        }
-        // Mẻ quá nhỏ (vd. món riêng dị ứng vài suất) không cắt được mẫu: lấy mẫu từ phần dư Đợt 1
-        // trong ngày (đang giữ cho Đợt 2, Đợt 2 bù), thiếu nữa thì từ tồn còn trống bên dưới.
-        if (kind === "DIRECT_USE") {
-          taken = await takeSampleFromLeftovers(
-            tx,
-            batchId,
-            batch.menuDayId,
-            dish.dishId,
-            line,
-          );
-          if (!taken.gt(0))
-            throw new HttpError(
-              409,
-              `Mẻ ${batch.batchCode ?? ""} không đủ ${line.ingredientName ?? "nguyên liệu"} để cắt lưu mẫu`,
-            );
-        }
-      }
-      if (wanted === "TOP_UP") {
-        const row = candidates.find(
-          (candidate) => candidate.IngredientLot.status === "BLOCKED",
-        );
-        if (row) {
+          sampled += 1;
+        } else if (
+          wanted === "TOP_UP" &&
+          row.IngredientLot.status === "BLOCKED"
+        ) {
           await tx.cookingBatchLot.update({
             where: where(row.ingredientLotId),
-            data: { sampleQuantity: { increment: needIn(line, row.unit) } },
+            data: { sampleQuantity: { increment: need } },
           });
-          continue;
-        }
+          sampled += 1;
+        } else missing.push(row.ingredientLotId);
       }
-      // STOCK hoặc phương án dự phòng: giữ thêm từ tồn kho còn trống.
-      let remaining = line.gross.sub(taken);
-      for (const lot of await freeStockLots(
-        tx,
-        schoolId,
-        batch.MenuDay.menuDate,
-        line.ingredientEntryId,
-      )) {
-        if (!remaining.gt(0)) break;
-        const available = convertQuantity(lot.free, lot.unit, line.unit);
-        const part = Decimal.min(available, remaining);
-        const amount = Decimal.min(
-          ceilToThree(convertQuantity(part, line.unit, lot.unit)),
-          lot.free,
-        );
-        if (!amount.gt(0)) continue;
-        await tx.cookingBatchLot.upsert({
-          where: where(lot.id),
-          create: {
-            cookingBatchId: batchId,
-            dishId: dish.dishId,
-            ingredientLotId: lot.id,
-            quantityUsed: 0,
-            sampleQuantity: amount,
-            unit: lot.unit,
-          },
-          update: { sampleQuantity: { increment: amount } },
-        });
-        remaining = remaining.sub(part);
+      // Lô quá nhỏ để cắt (vd. món riêng vài suất) hoặc lô đã nhận trong mẻ TOP_UP: lấy mẫu dự phòng.
+      if (!candidates.length) await fallback(true);
+      for (const lotId of missing) {
+        await fallback(sampled === 0, lotId);
+        sampled += 1;
       }
-      if (remaining.gt(new Decimal("0.0005")))
-        throw new HttpError(
-          409,
-          `Không đủ ${line.ingredientName ?? "nguyên liệu"} trong kho để lưu mẫu`,
-        );
     }
   }
   return cut;
@@ -2044,16 +2092,19 @@ export async function refreshCompensations(
   const fullMealIds = await loadFullBatch1MealIds(tx, round1.schoolId);
   const cutRows = await samples.cutSampleRows(tx, round1.id, fullMealIds);
   const preOrdered = await smallBatchSampleKeys(tx, round1.id, cutRows);
+  const coveredByOrder = new Set<string>();
   for (const row of cutRows) {
     const entryId =
       row.IngredientLot.DeliveryItem.ingredientEntryId ??
       row.IngredientLot.DeliveryItem.SupplyRequestItem?.ingredientEntryId;
     if (!entryId) continue;
-    // FR-011: mẻ quá nhỏ đã được đặt thêm phần mẫu ở Đợt 1, không bù lại ở Đợt 2.
-    if (
-      preOrdered.has(`${row.dishId}|${mealCodeOf(row.CookingBatch)}|${entryId}`)
-    )
+    // FR-011: mẻ quá nhỏ đã được đặt thêm một phần mẫu ở Đợt 1 — không bù phần đó. NCC tách nhiều lô
+    // thì mỗi lô một mẫu: các phần mẫu của lô còn lại vẫn bù ở Đợt 2.
+    const key = `${row.dishId}|${mealCodeOf(row.CookingBatch)}|${entryId}`;
+    if (preOrdered.has(key) && !coveredByOrder.has(key)) {
+      coveredByOrder.add(key);
       continue;
+    }
     addCut(totals, entryId, row.sampleQuantity, row.unit);
   }
   const occurrences = await repository.occurrences(tx, round1);

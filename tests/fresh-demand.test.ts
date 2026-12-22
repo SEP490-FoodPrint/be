@@ -4,6 +4,7 @@ import {
   applyCarryOver,
   applyCountRounding,
   computeFreshDemand,
+  groupSplitKey,
   isCountUnit,
   loadForecastDemand,
   loadFreshDemand,
@@ -1040,4 +1041,90 @@ void test("Đợt 1 đặt thêm mẫu theo đơn vị đếm làm tròn lên ng
   // 2 suất = 2 quả ≤ 4,2 quả mẫu -> thêm 5 quả.
   assert.equal(egg.sampleExtraQuantity, 5);
   assert.equal(egg.orderQuantity, 7);
+});
+
+// specs/allergy-batch2-only: Đợt 1 không tính dị ứng; dị ứng lấy từ điểm danh và đặt ở Đợt 2.
+void test("Đợt 1 bỏ qua dị ứng, Đợt 2 đặt món riêng theo điểm danh, Bữa sáng tính theo điểm danh", () => {
+  const lunch = [
+    { dishId: "tom", dishName: "Tôm rim", mealType: "LUNCH" },
+    { dishId: "thay", dishName: "Thịt rim (thay tôm)", mealType: "LUNCH" },
+  ];
+  const menus = [
+    {
+      id: "m",
+      title: "K1",
+      isSchoolWide: false,
+      gradeIds: [G1],
+      dishes: lunch,
+    },
+  ];
+  const recipesFor = new Map([
+    [`tom:${G1}`, [line("shrimp", "Tôm", 100)]],
+    [`thay:${G1}`, [line("pork", "Thịt lợn", 100)]],
+  ]);
+  // Lớp khai 2 em dị ứng tôm; điểm danh hôm đó có 1 em.
+  const split = (actual: number | null) => ({
+    defaultDishIds: new Set(["tom"]),
+    special: [{ id: "allergy", dishIds: new Set(["thay"]) }],
+    planned: new Map([["allergy", 2]]),
+    actual: actual === null ? null : new Map([["allergy", actual]]),
+  });
+  const input = (over: Partial<CalcInput>): CalcInput =>
+    base({
+      grades: [{ id: G1, name: "Khối 1" }],
+      planned: new Map([[G1, 100]]),
+      menus,
+      recipes: recipesFor,
+      groupSplits: new Map([[groupSplitKey("m", G1, "LUNCH"), split(1)]]),
+      ...over,
+    });
+
+  // Đợt 1 (50 suất): món tôm đủ 50 suất, món thay thế không đặt.
+  const first = computeFreshDemand(input({}));
+  assert.equal(qty(first, "shrimp"), 5);
+  assert.equal(qty(first, "pork") ?? 0, 0);
+
+  // Đợt 2 (thực tế 99 suất, 1 em dị ứng): tôm 98 − 50 = 48 suất, món thay thế 1 suất.
+  const second = computeFreshDemand(
+    input({
+      batchNo: 2,
+      savedBatch1: new Map([[G1, 50]]),
+      actual: new Map([[G1, 99]]),
+    }),
+  );
+  assert.equal(qty(second, "shrimp"), 4.8);
+  assert.equal(qty(second, "pork"), 0.1);
+
+  // Bữa sáng (đặt đủ ở Đợt 1, không có Đợt 2): món thay thế theo số điểm danh (1), không theo số khai (2).
+  const breakfast = computeFreshDemand(
+    input({
+      fullBatch1Meals: new Set(["LUNCH"]),
+      fullMealPortions: new Map([["LUNCH", new Map([[G1, 99]])]]),
+    }),
+  );
+  assert.equal(qty(breakfast, "shrimp"), 9.8);
+  assert.equal(qty(breakfast, "pork"), 0.1);
+});
+
+// Nấu riêng theo lô: bữa giữa Đợt 1 và Đợt 2 lấy mẫu trên lô (TOP_UP), Đợt 1 không đặt thêm mẫu.
+void test("Nấu riêng: Đợt 1 không đặt thêm mẫu cho bữa giữa Đợt 1 và Đợt 2, bữa khác vẫn đặt", () => {
+  const dishSamples = new Map([
+    ["ga", [{ ingredientEntryId: "chicken", gross: 250, unit: "g" }]],
+    ["canh", [{ ingredientEntryId: "mushroom", gross: 50, unit: "g" }]],
+  ]);
+  const input = base({
+    planned: new Map([
+      [G1, 4],
+      [G2, 2],
+    ]),
+    dishSamples,
+  });
+  // Bữa xế (canh) là bữa giữa Đợt 1 và Đợt 2 của trường nấu riêng: không đặt thêm mẫu.
+  const r = computeFreshDemand({
+    ...input,
+    noSampleExtraMeals: new Set(["AFTERNOON"]),
+  });
+  const item = (id: string) => r.items.find((i) => i.ingredientEntryId === id)!;
+  assert.equal(item("chicken").sampleExtraQuantity, 0.25);
+  assert.equal(item("mushroom").sampleExtraQuantity, undefined);
 });
