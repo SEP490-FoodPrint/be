@@ -846,6 +846,41 @@ void test("quy trình 2 (duyệt hàng): chỉ người chính gửi; Đạt -> 
   assert.equal(lot.availableQuantity.toString(), "10");
 });
 
+void test("yêu cầu chờ duyệt mà bước sau đã bắt đầu: báo không còn duyệt được, chỉ còn từ chối", async () => {
+  const { service, lot } = world();
+  const req = await service.create(
+    {
+      kind: "DELIVERY_INSPECTION",
+      recordId: deliveryId,
+      reason: "Kiểm lại phát hiện ôi",
+      decision: "REJECT",
+      inspectionNote: "Thịt không đạt",
+    },
+    bql,
+  );
+  const open = await service.get(req.id, board);
+  assert.equal(open.approvalBlockedReason, null);
+  assert.deepEqual(open.allowedActions, ["APPROVE", "REJECT"]);
+
+  // Bếp xuất lô vào mẻ nấu trong lúc yêu cầu còn chờ.
+  lot.cookingBatchLots.push({ cookingBatchId: batch1Id });
+  const blocked = await service.get(req.id, board);
+  assert.match(blocked.approvalBlockedReason ?? "", /đã xuất nấu/);
+  assert.deepEqual(blocked.allowedActions, ["REJECT"]);
+  // Người gửi cũng thấy lý do, và vẫn rút được.
+  const mine = await service.get(req.id, bql);
+  assert.match(mine.approvalBlockedReason ?? "", /đã xuất nấu/);
+  assert.deepEqual(mine.allowedActions, ["WITHDRAW"]);
+  await assert.rejects(service.approve(req.id, board), {
+    statusCode: 409,
+    message: /đã xuất nấu/,
+  });
+
+  const rejected = await service.reject(req.id, "Lô đã nấu", board);
+  assert.equal(rejected.status, "REJECTED");
+  assert.equal(rejected.approvalBlockedReason, null);
+});
+
 void test("quy trình 3 (lưu mẫu): sửa tủ/ngăn/số lượng mẫu STORED -> BGH duyệt; chặn ngăn đang có mẫu", async () => {
   const { service, state } = world();
   state.occupiedCompartments.add(`${unit2Id}:Ngăn 4`);
@@ -976,6 +1011,7 @@ void test("email kết quả duyệt: gửi người gửi khi duyệt/từ ch�
     decisionNote: "Ngăn 5 không phải tủ lạnh",
     baseProof: null,
     newProof: null,
+    approvalBlockedReason: null,
     allowedActions: [],
   };
   const now = new Date("2026-12-16T09:00:00.000Z");
@@ -1206,6 +1242,7 @@ void test("thông báo email: gửi BGH với link duyệt cho 3 quy trình trư
       decisionNote: null,
       baseProof: null,
       newProof: null,
+      approvalBlockedReason: null,
       allowedActions: [],
     };
 
