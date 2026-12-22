@@ -1503,7 +1503,6 @@ function mapFullDetail(
     traceSnapshots: row.traceSnapshots.map(mapSnapshotSummary),
     allocations: row.foodSafetyIncidentAllocations.map((link) => ({
       mealAllocationId: link.mealAllocationId,
-      status: link.MealAllocation.status,
       mealDate: isoDate(link.MealAllocation.DailyMealPortion.mealDate),
       mealType: mealCodeOf(link.MealAllocation.DailyMealPortion),
       mealName: link.MealAllocation.DailyMealPortion.schoolMeal.name ?? null,
