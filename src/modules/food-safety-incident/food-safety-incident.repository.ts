@@ -106,6 +106,14 @@ const snapshotSelect = {
   payload: true,
 } as const satisfies Prisma.FoodSafetyIncidentTraceSnapshotSelect;
 
+/** specs/update-tree-map (FR-003): kèm trạng thái và nguyên nhân để lọc NCC, nguồn cung. */
+const incidentSnapshotSelect = {
+  ...snapshotSelect,
+  Incident: {
+    select: { status: true, culprits: { select: culpritSelect } },
+  },
+} as const satisfies Prisma.FoodSafetyIncidentTraceSnapshotSelect;
+
 /** Chuỗi truy xuất của các suất ăn gắn với hồ sơ (PR5b). */
 const traceSourceSelect = {
   mealAllocationId: true,
@@ -296,7 +304,6 @@ const detailSelect = {
       mealAllocationId: true,
       MealAllocation: {
         select: {
-          status: true,
           DailyMealPortion: {
             select: {
               mealDate: true,
@@ -397,15 +404,6 @@ const traceTreeIncidentSelect = {
     },
     orderBy: [{ cookingBatchId: "asc" }, { dishId: "asc" }],
   },
-  mealAssessments: {
-    select: {
-      mealDate: true,
-      kitchenFault: true,
-      kitchenFaultDescription: true,
-      schoolMeal: { select: { code: true } },
-    },
-    orderBy: [{ mealDate: "asc" }, { schoolMealId: "asc" }],
-  },
 } as const satisfies Prisma.FoodSafetyIncidentSelect;
 
 const relatedSchoolDeliveryItemSelect = {
@@ -490,6 +488,10 @@ export type OfficerIncidentTarget = {
 export type TraceSourceRow = Prisma.FoodSafetyIncidentAllocationGetPayload<{
   select: typeof traceSourceSelect;
 }>;
+export type IncidentTraceSnapshotRow =
+  Prisma.FoodSafetyIncidentTraceSnapshotGetPayload<{
+    select: typeof incidentSnapshotSelect;
+  }>;
 export type TraceSnapshotRow =
   Prisma.FoodSafetyIncidentTraceSnapshotGetPayload<{
     select: typeof snapshotSelect;
@@ -959,22 +961,21 @@ export function createFoodSafetyIncidentRepository(connect = getPrisma) {
       incidentId: string,
       version: number,
       scope: Prisma.FoodSafetyIncidentWhereInput,
-    ): Promise<TraceSnapshotRow | null> {
+    ): Promise<IncidentTraceSnapshotRow | null> {
       return db.foodSafetyIncidentTraceSnapshot.findFirst({
         where: { incidentId, version, Incident: scope },
-        select: snapshotSelect,
+        select: incidentSnapshotSelect,
       });
     },
-    /** E15: lô bị chọn ở xác nhận "Có vấn đề" của hồ sơ. */
-    async findSelectedIssueLotIds(
-      db: Pick<Tx, "foodSafetyIncidentSampleAssessmentLot">,
+    /** Nguyên nhân đã kết luận của hồ sơ (suy ra từ mẫu lưu; hồ sơ cũ do ATTP đánh dấu). */
+    findIncidentCulprits(
+      db: Pick<Tx, "foodSafetyIncidentCulprit">,
       incidentId: string,
-    ): Promise<Set<string>> {
-      const rows = await db.foodSafetyIncidentSampleAssessmentLot.findMany({
-        where: { Assessment: { incidentId, status: "HAS_ISSUE" } },
-        select: { ingredientLotId: true },
+    ): Promise<IncidentCulpritRow[]> {
+      return db.foodSafetyIncidentCulprit.findMany({
+        where: { incidentId },
+        select: culpritSelect,
       });
-      return new Set(rows.map((row) => row.ingredientLotId));
     },
     findDeliveryDates(
       db: Pick<Tx, "delivery">,

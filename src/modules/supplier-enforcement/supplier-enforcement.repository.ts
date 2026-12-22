@@ -85,6 +85,7 @@ export type DecisionTarget = {
   evidenceInspectionId: string | null;
   decisionStatus: string;
   executionStatus: string;
+  Incident: { status: string };
 };
 
 export type ActiveRestriction = {
@@ -98,12 +99,7 @@ export type ActiveRestriction = {
   lockedAccountCount: number;
 };
 
-export type ActiveSourceSuspension = {
-  id: string;
-  incidentId: string | null;
-  sourceActionId: string | null;
-  issuingUnitId: string | null;
-};
+export type ActiveSourceSuspension = { id: string };
 
 export type EnforcementCulpritRow = {
   nodeType: "INGREDIENT_LOT" | "SUPPLIER" | "SOURCE_FACILITY";
@@ -209,34 +205,14 @@ export function createSupplierEnforcementRepository(connect = getPrisma) {
       db: Db,
       sourceFacilityId: string,
     ): Promise<ActiveSourceSuspension | null> {
-      const row = await db.supplierRestriction.findFirst({
+      return db.supplierRestriction.findFirst({
         where: {
           sourceFacilityId,
           restrictionType: "SOURCE_SUSPENDED",
           isActive: true,
         },
-        select: {
-          id: true,
-          incidentId: true,
-          sourceActionId: true,
-          SourceAction: {
-            select: {
-              Incident: { select: { recipientCommuneFoodSafetyUnitId: true } },
-            },
-          },
-          Incident: { select: { recipientCommuneFoodSafetyUnitId: true } },
-        },
+        select: { id: true },
       });
-      if (!row) return null;
-      return {
-        id: row.id,
-        incidentId: row.incidentId,
-        sourceActionId: row.sourceActionId,
-        issuingUnitId:
-          row.SourceAction?.Incident?.recipientCommuneFoodSafetyUnitId ??
-          row.Incident?.recipientCommuneFoodSafetyUnitId ??
-          null,
-      };
     },
     async findAffectedStockLots(
       db: Db,
@@ -445,14 +421,14 @@ export function createSupplierEnforcementRepository(connect = getPrisma) {
         throw error;
       }
     },
-    /** GĐ3: hành động hiệu lực ngay do cán bộ ATTP quyết định (`SUSPEND_SOURCE` / `RESTORE_SOURCE`). */
+    /** GĐ3: hành động hiệu lực ngay do cán bộ ATTP quyết định (`SUSPEND_SOURCE`). */
     async createImmediateAction(
       tx: Tx,
       data: {
         incidentId: string;
         supplierId: string;
         sourceFacilityId: string;
-        actionType: "SUSPEND_SOURCE" | "RESTORE_SOURCE";
+        actionType: "SUSPEND_SOURCE";
         actorUserId: string;
         requestReason: string;
         executionNote: string;
@@ -553,6 +529,7 @@ export function createSupplierEnforcementRepository(connect = getPrisma) {
           evidenceInspectionId: true,
           decisionStatus: true,
           executionStatus: true,
+          Incident: { select: { status: true } },
         },
       });
     },

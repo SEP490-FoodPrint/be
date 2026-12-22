@@ -236,16 +236,6 @@ export function createFoodSafetyInspectionRepository(connect = getPrisma) {
       });
       return rows.map((row) => row.payload);
     },
-    suppliersByIds(
-      db: Db,
-      ids: readonly string[],
-    ): Promise<{ id: string; name: string }[]> {
-      return db.supplier.findMany({
-        where: { id: { in: [...ids] } },
-        select: { id: true, name: true },
-        orderBy: { id: "asc" },
-      });
-    },
     /** NCC có quan hệ cung cấp với trường (khác UNLINKED). */
     schoolSuppliers(
       db: Db,

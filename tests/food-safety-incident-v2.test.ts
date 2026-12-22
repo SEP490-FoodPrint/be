@@ -16,7 +16,6 @@ import {
   classifyRelatedSchools,
   createFoodSafetyIncidentService,
   isMealWithin24HoursBefore,
-  PORTION_COUNT_NOTE,
   renderSchoolAlertEmail,
   resolveMealEventTime,
   vietnamDateKey,
@@ -469,7 +468,7 @@ void test("GĐ1: router exposes GET /meal-options before /:id and removes POST /
   assert.equal(allocRes.status, 404);
 });
 
-void test("GĐ2: buildTraceTreeFromSnapshot builds 8 levels (with RETAINED_SAMPLE), deduplicates meal portions, propagates flagged, hides when culpritsVisible=false, attaches suspended", () => {
+void test("GĐ2: buildTraceTreeFromSnapshot builds 8 levels (with RETAINED_SAMPLE), deduplicates meal portions, propagates flagged, names suppliers and sources only below causal lots after the result, attaches suspended", () => {
   const payload = sampleSnapshotPayload();
   const culprits = [
     {
@@ -480,12 +479,11 @@ void test("GĐ2: buildTraceTreeFromSnapshot builds 8 levels (with RETAINED_SAMPL
     },
   ];
 
-  // Visible view (ATTP or after INSPECTION_COMPLETED)
+  // Hồ sơ đã có kết quả
   const visible = buildTraceTreeFromSnapshot(payload, {
     culprits,
-    culpritsVisible: true,
+    hasResult: true,
     suspendedSourceFacilityIds: new Set([source1]),
-    suspendedSupplierIds: new Set([supplier2]),
     mealNames: new Map([[`${schoolA}:LUNCH`, "Bữa trưa"]]),
   });
 
@@ -502,7 +500,7 @@ void test("GĐ2: buildTraceTreeFromSnapshot builds 8 levels (with RETAINED_SAMPL
   assert.equal(mealNode.label, "Bữa trưa (2026-11-22)");
   assert.equal(mealNode.flagged, true);
 
-  // Dish 2 ("Canh cải") -> batch2 -> lot2 (no sourceFacility) -> supplier2 (suspended=true, flagged=false)
+  // Dish 2 ("Canh cải") -> batch2 -> lot2: không phải lô nguyên nhân nên không nêu NCC
   const canhNode = mealNode.children.find((d) => d.id === dish2)!;
   assert.equal(canhNode.flagged, false);
   // specs/incident-sample-assessment: COOKING_BATCH → RETAINED_SAMPLE (một nút, kể cả khi không có mẫu) → INGREDIENT_LOT
@@ -516,10 +514,7 @@ void test("GĐ2: buildTraceTreeFromSnapshot builds 8 levels (with RETAINED_SAMPL
   assert.equal(canhSample.assessmentStatus, null);
   const lot2Node = canhSample.children[0];
   assert.equal(lot2Node.type, "INGREDIENT_LOT");
-  const sup2Node = lot2Node.children[0];
-  assert.equal(sup2Node.type, "SUPPLIER");
-  assert.equal(sup2Node.suspended, true);
-  assert.equal(sup2Node.children.length, 0); // stops at SUPPLIER when sourceFacilityId is null
+  assert.deepEqual(lot2Node.children, []);
 
   // Dish 1 ("Thịt kho") -> batch1 (portionCount=18) -> lot1 -> supplier1 -> source1 (directCulprit=true, flagged=true, suspended=true)
   const thitNode = mealNode.children.find((d) => d.id === dish1)!;
@@ -532,7 +527,6 @@ void test("GĐ2: buildTraceTreeFromSnapshot builds 8 levels (with RETAINED_SAMPL
   // Phiếu chưa có dòng xác nhận: nút mẫu đỏ theo lô con (cách tô theo đối tượng cũ).
   assert.equal(sample1Node.flagged, true);
   assert.equal(sample1Node.directCulprit, false);
-  assert.equal(mealNode.kitchenFault, null);
   const lot1Node = sample1Node.children[0];
   const sup1Node = lot1Node.children[0];
   const src1Node = sup1Node.children[0];
@@ -543,10 +537,10 @@ void test("GĐ2: buildTraceTreeFromSnapshot builds 8 levels (with RETAINED_SAMPL
   assert.equal(sup1Node.directCulprit, false);
   assert.equal(sup1Node.flagged, true);
 
-  // Hidden view (school/teacher/parent BEFORE INSPECTION_COMPLETED)
+  // Hồ sơ chưa có kết quả
   const hidden = buildTraceTreeFromSnapshot(payload, {
     culprits,
-    culpritsVisible: false,
+    hasResult: false,
     suspendedSourceFacilityIds: new Set([source1]),
   });
   const walkAll = (nodes: typeof hidden.nodes): typeof hidden.nodes =>
@@ -554,10 +548,11 @@ void test("GĐ2: buildTraceTreeFromSnapshot builds 8 levels (with RETAINED_SAMPL
   for (const node of walkAll(hidden.nodes)) {
     assert.equal(node.flagged, false);
     assert.equal(node.directCulprit, false);
+    assert.ok(!["SUPPLIER", "SOURCE_FACILITY"].includes(node.type));
   }
 });
 
-void test("GĐ2: getTraceTree allows GVCN/BGH/ATTP, hides culprits before completion for school, blocks SUPPLIER with 403", async () => {
+void test("GĐ2: getTraceTree allows GVCN/BGH/ATTP, hides culprits before the result for every role, blocks SUPPLIER with 403", async () => {
   const payload = sampleSnapshotPayload();
   const row: TraceTreeIncidentRow = {
     id: incidentId,
@@ -592,7 +587,6 @@ void test("GĐ2: getTraceTree allows GVCN/BGH/ATTP, hides culprits before comple
       },
     ],
     sampleAssessments: [],
-    mealAssessments: [],
   } as unknown as TraceTreeIncidentRow;
 
   const repo = {
@@ -619,9 +613,13 @@ void test("GĐ2: getTraceTree allows GVCN/BGH/ATTP, hides culprits before comple
   assert.equal(teacherTree.culpritsVisible, false);
   assert.deepEqual(teacherTree.culprits, []);
   assert.equal(teacherTree.nodes[0].flagged, false);
-  assert.equal(teacherTree.portionCountNote, PORTION_COUNT_NOTE);
 
-  // Officer while UNDER_INSPECTION -> culpritsVisible=true
+  // Cán bộ ATTP cũng chưa thấy nguyên nhân trước kết quả
+  const officerBefore = await service.getTraceTree(incidentId, officer);
+  assert.equal(officerBefore.culpritsVisible, false);
+  assert.deepEqual(officerBefore.culprits, []);
+
+  row.status = "INSPECTION_COMPLETED";
   const officerTree = await service.getTraceTree(incidentId, officer);
   assert.equal(officerTree.culpritsVisible, true);
   assert.equal(officerTree.culprits.length, 1);
@@ -853,7 +851,8 @@ void test("GĐ2: POST /:id/school-alerts issues FP-SA code, rejects unrelated sc
   const queuedEmails: { recipientEmail: string; text: string; html: string }[] =
     [];
   const createdAlerts: Record<string, unknown>[] = [];
-  let incidentStatus = "AUTHORITY_ACKNOWLEDGED";
+  let incidentStatus = "INSPECTION_COMPLETED";
+  let culpritLotId: string | null = lot1;
 
   const repo = {
     lockIncident: () => Promise.resolve(),
@@ -866,6 +865,19 @@ void test("GĐ2: POST /:id/school-alerts issues FP-SA code, rejects unrelated sc
         recipientCommuneFoodSafetyUnitId: unitId,
       }),
     findLatestSnapshot: () => Promise.resolve({ payload }),
+    findIncidentCulprits: () =>
+      Promise.resolve(
+        culpritLotId
+          ? [
+              {
+                nodeType: "INGREDIENT_LOT",
+                ingredientLotId: culpritLotId,
+                supplierId: null,
+                sourceFacilityId: null,
+              },
+            ]
+          : [],
+      ),
     findDeliveryDates: () =>
       Promise.resolve([
         { id: delivery1, receivedAt: NOW, arrivedAt: null, createdAt: NOW },
@@ -967,20 +979,45 @@ void test("GĐ2: POST /:id/school-alerts issues FP-SA code, rejects unrelated sc
   assert.equal(sent.items[0].status, "SENT");
   assert.equal(queuedEmails.length, 1);
   assert.doesNotMatch(queuedEmails[0].text, /FP-IC-77777/);
-
-  // Status SUBMITTED_TO_AUTHORITY (not yet acknowledged) -> 409
-  incidentStatus = "SUBMITTED_TO_AUTHORITY";
-  await assert.rejects(
-    service.sendSchoolAlerts(
-      incidentId,
-      validateSendFoodSafetyIncidentSchoolAlerts({
-        schoolIds: [schoolB],
-        message: "Cảnh báo",
-      }),
-      officer,
-    ),
-    status(409),
+  const related = await service.getRelatedSchools(incidentId, officer);
+  assert.deepEqual(
+    related.items.map((item) => item.schoolId),
+    [schoolB],
   );
+
+  // Không lô nào là nguyên nhân -> không có trường liên đới
+  culpritLotId = null;
+  assert.deepEqual(
+    (await service.getRelatedSchools(incidentId, officer)).items,
+    [],
+  );
+  culpritLotId = lot1;
+
+  // Chưa có kết quả -> 409 cho cả xem và gửi cảnh báo, không ghi gì
+  for (const before of [
+    "SUBMITTED_TO_AUTHORITY",
+    "AUTHORITY_ACKNOWLEDGED",
+    "UNDER_INSPECTION",
+  ]) {
+    incidentStatus = before;
+    await assert.rejects(
+      service.getRelatedSchools(incidentId, officer),
+      status(409),
+    );
+    await assert.rejects(
+      service.sendSchoolAlerts(
+        incidentId,
+        validateSendFoodSafetyIncidentSchoolAlerts({
+          schoolIds: [schoolB],
+          message: "Cảnh báo",
+        }),
+        officer,
+      ),
+      status(409),
+    );
+  }
+  assert.equal(createdAlerts.length, 1);
+  assert.equal(queuedEmails.length, 1);
 
   // School-alert list service maps code, matchLevel, contextSummary, targetSchoolName, sentByName
   const alertListService = createSchoolAlertService(() =>

@@ -170,9 +170,9 @@ export interface FoodSafetyIncidentFullDetailDTO extends Omit<
   }[];
   traceCompleteness: TraceCompletenessDTO | null;
   traceSnapshots: FoodSafetyIncidentTraceSnapshotSummaryDTO[];
+  /** Bữa nghi ngờ đã gắn; không trả trạng thái phát (luôn là đã phát khi gắn). */
   allocations: {
     mealAllocationId: string;
-    status: "ALLOCATED" | "DISTRIBUTED" | "FINALIZED" | "CANCELLED";
     mealDate: string;
     mealType: string;
     mealName: string | null;
@@ -342,7 +342,8 @@ export interface FoodSafetyIncidentMealOptionsResponseDTO {
 
 /**
  * GĐ2: Cây truy xuất bất biến dựng từ snapshot mới nhất. specs/incident-sample-assessment:
- * thêm tầng `RETAINED_SAMPLE` giữa `COOKING_BATCH` và `INGREDIENT_LOT`.
+ * thêm tầng `RETAINED_SAMPLE` giữa `COOKING_BATCH` và `INGREDIENT_LOT`. specs/update-tree-map:
+ * `SUPPLIER`, `SOURCE_FACILITY` chỉ có dưới lô nguyên nhân khi hồ sơ có kết quả.
  */
 export type TraceTreeNodeTypeDTO =
   | "CLASS"
@@ -366,12 +367,9 @@ export interface TraceTreeNodeDTO {
   /** RETAINED_SAMPLE: món trong mẻ nấu có mẫu lưu theo snapshot. */
   hasRetainedSample?: boolean;
   retainedSampleStatus?: "STORED" | "DISPOSED" | null;
-  /** RETAINED_SAMPLE: `null` khi chưa xác nhận hoặc người xem chưa được thấy (E14). */
+  /** RETAINED_SAMPLE: `null` khi hồ sơ chưa có kết quả hoặc chưa xác nhận. */
   assessmentStatus?: "NO_ISSUE" | "HAS_ISSUE" | null;
   assessmentDescription?: string | null;
-  /** MEAL: lỗi chế biến/bảo quản tại bếp; `null` khi chưa xác nhận hoặc chưa được thấy (E14). */
-  kitchenFault?: boolean | null;
-  kitchenFaultDescription?: string | null;
   children: TraceTreeNodeDTO[];
 }
 
@@ -383,7 +381,6 @@ export interface FoodSafetyIncidentTraceTreeResponseDTO {
   snapshotCreatedAt: string | null;
   reportedSymptomaticCount: number | null;
   exposedPortionCount: number;
-  portionCountNote: string;
   culpritsVisible: boolean;
   culprits: FoodSafetyIncidentCulpritDTO[];
   nodes: TraceTreeNodeDTO[];
@@ -405,8 +402,6 @@ export interface RelatedSchoolItemDTO {
   matchedSourceFacilities: string[];
   alertCount: number;
   lastAlertedAt: string | null;
-  /** E15: trường liên quan tới lô bị chọn ở xác nhận "Có vấn đề"; `false` khi chưa có kết quả. */
-  linkedToIssue: boolean;
 }
 
 export interface FoodSafetyIncidentRelatedSchoolsResponseDTO {

@@ -8,7 +8,6 @@ import {
 } from "../src/modules/kitchen/kitchen.service";
 import type {
   ActiveRestriction,
-  ActiveSourceSuspension,
   AffectedStockLotRow,
   EnforcementCulpritRow,
   SupplierEnforcementActionRow,
@@ -19,14 +18,16 @@ import {
   groupAffectedSchoolsWithStock,
   renderSourceEnforcementEmail,
 } from "../src/modules/supplier-enforcement/supplier-enforcement.service";
-import { validateRequestEnforcement } from "../src/modules/supplier-enforcement/supplier-enforcement.validation";
+import {
+  validateEnforcementListQuery,
+  validateRequestEnforcement,
+} from "../src/modules/supplier-enforcement/supplier-enforcement.validation";
 import type { AuthPrincipal } from "../src/types/auth";
 import { HttpError } from "../src/utils/http-error";
 import { RequestValidationError } from "../src/utils/request-validation";
 
 const NOW = new Date("2026-11-22T06:00:00.000Z");
 const unitA = "80000000-0000-4000-8000-000000000001";
-const unitB = "80000000-0000-4000-8000-000000000002";
 const incidentA = "80000000-0000-4000-8000-000000000010";
 const supplierA = "80000000-0000-4000-8000-000000000020";
 const sourceA = "80000000-0000-4000-8000-000000000030";
@@ -48,14 +49,6 @@ const officerA: AuthPrincipal = {
     "supplier_enforcement.request",
     "supplier_enforcement.suspend_source",
   ],
-};
-
-const officerB: AuthPrincipal = {
-  ...officerA,
-  id: "80000000-0000-4000-8000-000000000103",
-  username: "officerB",
-  fullName: "Cán bộ ATTP B",
-  communeFoodSafetyUnitId: unitB,
 };
 
 const sysadmin: AuthPrincipal = {
@@ -100,8 +93,6 @@ function setup(
   options: {
     culprits?: EnforcementCulpritRow[];
     stockLots?: AffectedStockLotRow[];
-    existingSuspension?: ActiveSourceSuspension | null;
-    targetUnit?: string;
   } = {},
 ) {
   let seq = 0;
@@ -121,21 +112,7 @@ function setup(
     sourceActionId: string;
     isActive: boolean;
     liftedByActionId: string | null;
-    issuingUnitId: string;
   }[] = [];
-  if (options.existingSuspension) {
-    restrictions.push({
-      id: options.existingSuspension.id,
-      supplierId: supplierA,
-      incidentId: options.existingSuspension.incidentId,
-      sourceFacilityId: sourceA,
-      restrictionType: "SOURCE_SUSPENDED",
-      sourceActionId: options.existingSuspension.sourceActionId ?? "act-0",
-      isActive: true,
-      liftedByActionId: null,
-      issuingUnitId: options.existingSuspension.issuingUnitId ?? unitA,
-    });
-  }
   const actions: SupplierEnforcementActionRow[] = [];
 
   const client = {
@@ -155,7 +132,7 @@ function setup(
     lockAction: () => Promise.resolve(),
     findOfficerTarget: (_db: unknown, id: string, unit: string) =>
       Promise.resolve(
-        id === incidentA && unit === (options.targetUnit ?? unitA)
+        id === incidentA && unit === unitA
           ? { id: incidentA, schoolId: school1, status: "INSPECTION_COMPLETED" }
           : null,
       ),
@@ -188,16 +165,7 @@ function setup(
           r.restrictionType === "SOURCE_SUSPENDED" &&
           r.isActive,
       );
-      return Promise.resolve(
-        found
-          ? {
-              id: found.id,
-              incidentId: found.incidentId,
-              sourceActionId: found.sourceActionId,
-              issuingUnitId: found.issuingUnitId,
-            }
-          : null,
-      );
+      return Promise.resolve(found ? { id: found.id } : null);
     },
     findAffectedStockLots: () => Promise.resolve(options.stockLots ?? []),
     findSupplierAdminRecipients: () =>
@@ -218,7 +186,7 @@ function setup(
         incidentId: string;
         supplierId: string;
         sourceFacilityId: string;
-        actionType: "SUSPEND_SOURCE" | "RESTORE_SOURCE";
+        actionType: "SUSPEND_SOURCE";
         actorUserId: string;
         requestReason: string;
         executionNote: string;
@@ -285,7 +253,6 @@ function setup(
         sourceActionId: data.sourceActionId,
         isActive: true,
         liftedByActionId: null,
-        issuingUnitId: actor.communeFoodSafetyUnitId ?? unitA,
       });
       return Promise.resolve(id);
     },
@@ -354,7 +321,7 @@ function setup(
   };
 }
 
-void test("GĐ3 validation: sourceFacilityId required for SUSPEND_SOURCE/RESTORE_SOURCE and forbidden for supplier-level actions", () => {
+void test("GĐ3 validation: sourceFacilityId required for SUSPEND_SOURCE, RESTORE_SOURCE no longer accepted, and sourceFacilityId forbidden for supplier-level actions", () => {
   assert.throws(
     () =>
       validateRequestEnforcement({
@@ -368,10 +335,16 @@ void test("GĐ3 validation: sourceFacilityId required for SUSPEND_SOURCE/RESTORE
     () =>
       validateRequestEnforcement({
         supplierId: supplierA,
+        sourceFacilityId: sourceA,
         actionType: "RESTORE_SOURCE",
         reason: "Gỡ đình chỉ sau kiểm tra đạt chuẩn",
       }),
-    invalid("sourceFacilityId"),
+    invalid("actionType"),
+  );
+  // Quyết định gỡ cũ vẫn lọc và xem được trong lịch sử.
+  assert.equal(
+    validateEnforcementListQuery({ actionType: "RESTORE_SOURCE" }).actionType,
+    "RESTORE_SOURCE",
   );
   assert.throws(
     () =>
@@ -458,7 +431,7 @@ void test("GĐ3 D15: SUSPEND_SOURCE requires SOURCE_FACILITY culprit; PAUSE_INTA
   );
 });
 
-void test("GĐ3: SUSPEND_SOURCE takes immediate effect, returns affectedSchoolsWithStock and sends D17-compliant email; RESTORE_SOURCE restricted to issuing unit", async () => {
+void test("GĐ3: SUSPEND_SOURCE takes immediate effect, returns affectedSchoolsWithStock and sends D17-compliant email", async () => {
   const f = setup({
     stockLots: [
       {
@@ -562,49 +535,6 @@ void test("GĐ3: SUSPEND_SOURCE takes immediate effect, returns affectedSchoolsW
     status(409),
   );
 
-  // Restore by officer of DIFFERENT unit -> 403
-  const otherUnitFixture = setup({
-    targetUnit: unitB,
-    existingSuspension: {
-      id: "r-existing",
-      incidentId: incidentA,
-      sourceActionId: "act-1",
-      issuingUnitId: unitA,
-    },
-  });
-  otherUnitFixture.as(officerB);
-  await assert.rejects(
-    otherUnitFixture.service.request(
-      incidentA,
-      validateRequestEnforcement({
-        supplierId: supplierA,
-        sourceFacilityId: sourceA,
-        actionType: "RESTORE_SOURCE",
-        reason: "Đơn vị khác muốn gỡ đình chỉ",
-      }),
-      officerB,
-    ),
-    status(403),
-  );
-
-  // Restore by issuing unit officerA -> lifts restriction immediately + queues restore email
-  const restored = await f.service.request(
-    incidentA,
-    validateRequestEnforcement({
-      supplierId: supplierA,
-      sourceFacilityId: sourceA,
-      actionType: "RESTORE_SOURCE",
-      reason: "Đã khắc phục và đạt kết quả kiểm nghiệm lại",
-    }),
-    officerA,
-  );
-  assert.equal(restored.decisionStatus, "APPROVED");
-  assert.equal(restored.executionStatus, "APPLIED");
-  assert.equal(f.restrictions[0].isActive, false);
-  assert.equal(f.queuedEmails.length, 2);
-  assert.match(f.queuedEmails[1].subject, /gỡ đình chỉ/i);
-  assert.doesNotMatch(f.queuedEmails[1].text, /FP-IC-99999/);
-
   // System Admin cannot call SUSPEND_SOURCE directly -> 403
   await assert.rejects(
     f.service.request(
@@ -623,7 +553,6 @@ void test("GĐ3: SUSPEND_SOURCE takes immediate effect, returns affectedSchoolsW
   // Pure helper checks
   assert.equal(groupAffectedSchoolsWithStock([]).length, 0);
   const directMail = renderSourceEnforcementEmail({
-    actionType: "SUSPEND_SOURCE",
     recipientName: "NCC",
     sourceFacilityName: "Cơ sở X",
     sourceFacilityCode: null,
@@ -631,6 +560,7 @@ void test("GĐ3: SUSPEND_SOURCE takes immediate effect, returns affectedSchoolsW
     effectiveAt: NOW,
   });
   assert.match(directMail.text, /Cơ sở X/);
+  assert.doesNotMatch(directMail.text, /gỡ đình chỉ/i);
 });
 
 void test("GĐ3 D16 Kitchen: blocks creating cooking batch or using reserved/seasoning lot from a suspended source facility with HTTP 409", async () => {

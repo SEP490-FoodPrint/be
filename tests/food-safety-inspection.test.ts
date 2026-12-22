@@ -7,10 +7,7 @@ import {
 import type { Prisma, PrismaClient } from "../src/generated/prisma/client";
 import { allowedIncidentActions } from "../src/modules/food-safety-incident/food-safety-incident.service";
 import type { FoodSafetyInspectionRepository } from "../src/modules/food-safety-inspection/food-safety-inspection.repository";
-import {
-  createFoodSafetyInspectionService,
-  snapshotSupplierIds,
-} from "../src/modules/food-safety-inspection/food-safety-inspection.service";
+import { createFoodSafetyInspectionService } from "../src/modules/food-safety-inspection/food-safety-inspection.service";
 import {
   validateCloseFoodSafetyIncident,
   validatePlanFoodSafetyInspection,
@@ -129,7 +126,6 @@ function setup(
     incident?: { status: string; source?: string } | null;
     inspection?: { status: string } | null;
     counts?: { planned: number; completed: number };
-    payloads?: unknown[];
     changed?: number;
     storage?: EvidenceStorage;
     assessmentError?: Error;
@@ -233,13 +229,6 @@ function setup(
       histories.push(data);
       return Promise.resolve();
     },
-    snapshotPayloads: () =>
-      Promise.resolve(
-        options.payloads ?? [{ suppliers: [{ id: supplierA, name: "A" }] }],
-      ),
-    suppliersByIds: (_db: unknown, ids: string[]) =>
-      Promise.resolve(ids.map((id) => ({ id, name: id }))),
-    schoolSuppliers: () => Promise.resolve([{ id: supplierB, name: "B" }]),
   };
   // Bộ ghi xác nhận mẫu lưu (specs/incident-sample-assessment) được test riêng.
   const assessments = {
@@ -288,7 +277,6 @@ const reportFile = {
 const cookingBatchId = "50000000-0000-4000-8000-000000000030";
 const dishId = "50000000-0000-4000-8000-000000000031";
 const lotId = "50000000-0000-4000-8000-000000000032";
-const schoolMealId = "50000000-0000-4000-8000-000000000033";
 const result = {
   resultSummary: "Phát hiện thịt quá hạn sử dụng",
   sampleAssessments: [
@@ -300,11 +288,6 @@ const result = {
       description: "Mẫu thịt có mùi lạ, đã quá hạn",
     },
   ],
-  mealAssessments: [] as {
-    mealDate: string;
-    schoolMealId: string;
-    kitchenFaultDescription: string;
-  }[],
   files: [],
 };
 
@@ -355,27 +338,27 @@ void test("validation: plan (team members), result (required files, sample asses
     );
   const body = { ...result, files: [reportFile] };
   assert.deepEqual(validateRecordFoodSafetyInspectionResult(body), body);
-  // multipart: xác nhận mẫu lưu và lỗi bếp là chuỗi JSON mảng; bỏ trống/chuỗi rỗng = [].
-  const kitchen = {
-    mealDate: "2026-11-20",
-    schoolMealId,
-    kitchenFaultDescription: "Thức ăn để nguội quá 4 giờ",
-  };
+  // multipart: xác nhận mẫu lưu là chuỗi JSON mảng; bỏ trống/chuỗi rỗng = [].
   const parsed = validateRecordFoodSafetyInspectionResult({
     ...body,
     sampleAssessments: JSON.stringify(result.sampleAssessments),
-    mealAssessments: JSON.stringify([kitchen]),
   });
   assert.deepEqual(parsed.sampleAssessments, result.sampleAssessments);
-  assert.deepEqual(parsed.mealAssessments, [kitchen]);
+  // specs/update-tree-map (FR-006): lỗi tại bếp không còn được nhận.
+  assert.throws(
+    () =>
+      validateRecordFoodSafetyInspectionResult({
+        ...body,
+        mealAssessments: "[]",
+      }),
+    invalid("mealAssessments"),
+  );
   for (const value of [undefined, "", "[]"]) {
     const empty = validateRecordFoodSafetyInspectionResult({
       ...body,
       sampleAssessments: value,
-      mealAssessments: value,
     });
     assert.deepEqual(empty.sampleAssessments, []);
-    assert.deepEqual(empty.mealAssessments, []);
   }
   // File kết quả bắt buộc 1–5.
   assert.throws(
@@ -490,18 +473,6 @@ void test("catalog and actions: officer of the recipient unit plans and closes",
       unitId,
     ),
     [],
-  );
-});
-
-void test("snapshot suppliers: union of payload suppliers, malformed entries ignored", () => {
-  assert.deepEqual(
-    snapshotSupplierIds([
-      { suppliers: [{ id: supplierB }, { id: supplierA }] },
-      { suppliers: [{ id: supplierA }, { name: "x" }, null] },
-      { suppliers: "bad" },
-      null,
-    ]),
-    [supplierA, supplierB],
   );
 });
 
@@ -644,7 +615,6 @@ void test("result: written once without a general conclusion, sample assessments
       mode: "RESULT",
       resultSummary: result.resultSummary,
       sampleAssessments: result.sampleAssessments,
-      mealAssessments: [],
     },
   ]);
   assert.equal(last.results[0].resultSummary, result.resultSummary);
@@ -728,25 +698,4 @@ void test("close: only INSPECTION_COMPLETED with every inspection completed; leg
   });
   await legacy.service.close(incidentId, {}, officer);
   assert.deepEqual(legacy.moves, ["INSPECTION_COMPLETED->CLOSED"]);
-});
-
-void test("supplier options: snapshot suppliers first, school relationships as fallback", async () => {
-  assert.deepEqual(
-    await setup(officer).service.getSupplierOptions(incidentId, officer),
-    { source: "SNAPSHOT", items: [{ id: supplierA, name: supplierA }] },
-  );
-  assert.deepEqual(
-    await setup(officer, { payloads: [] }).service.getSupplierOptions(
-      incidentId,
-      officer,
-    ),
-    { source: "SCHOOL_RELATIONSHIP", items: [{ id: supplierB, name: "B" }] },
-  );
-  await assert.rejects(
-    setup(officer, { incident: null }).service.getSupplierOptions(
-      incidentId,
-      officer,
-    ),
-    status(404),
-  );
 });

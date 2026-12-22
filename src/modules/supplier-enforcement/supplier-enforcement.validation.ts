@@ -11,6 +11,13 @@ export const ENFORCEMENT_ACTION_TYPES = [
   "LOCK_ACCOUNT",
   "RESTORE",
 ] as const;
+/** specs/update-tree-map (FR-005): không còn gỡ đình chỉ nguồn cung; `RESTORE_SOURCE` chỉ để đọc quyết định cũ. */
+export const REQUESTABLE_ACTION_TYPES = [
+  "SUSPEND_SOURCE",
+  "PAUSE_INTAKE",
+  "LOCK_ACCOUNT",
+  "RESTORE",
+] as const;
 export const ENFORCEMENT_DECISION_STATUSES = [
   "PENDING",
   "APPROVED",
@@ -52,12 +59,12 @@ export const enforcementActionParamsSchema = z.strictObject({
   actionId: requestUuidSchema,
 });
 
-/** US1 + GĐ3: ATTP ra quyết định đình chỉ/gỡ nguồn cung hoặc đề nghị chế tài NCC; LOCK_ACCOUNT bắt buộc đợt kiểm tra làm căn cứ. */
+/** US1 + GĐ3: ATTP ra quyết định đình chỉ nguồn cung hoặc đề nghị chế tài NCC; LOCK_ACCOUNT bắt buộc đợt kiểm tra làm căn cứ. */
 export const requestEnforcementSchema = z
   .strictObject({
     supplierId: requestUuidSchema,
     sourceFacilityId: requestUuidSchema.optional(),
-    actionType: z.enum(ENFORCEMENT_ACTION_TYPES, {
+    actionType: z.enum(REQUESTABLE_ACTION_TYPES, {
       error: "Loại chế tài không hợp lệ",
     }),
     reason: text(10, 2000, "Lý do"),
@@ -71,9 +78,7 @@ export const requestEnforcementSchema = z
         message: "Khóa tài khoản cần đợt kiểm tra làm căn cứ",
       });
     }
-    const isSourceAction =
-      value.actionType === "SUSPEND_SOURCE" ||
-      value.actionType === "RESTORE_SOURCE";
+    const isSourceAction = value.actionType === "SUSPEND_SOURCE";
     if (isSourceAction && !value.sourceFacilityId) {
       context.addIssue({
         code: "custom",
@@ -85,8 +90,7 @@ export const requestEnforcementSchema = z
       context.addIssue({
         code: "custom",
         path: ["sourceFacilityId"],
-        message:
-          "Chỉ được chỉ định cơ sở nguồn cung khi đình chỉ hoặc gỡ đình chỉ nguồn cung",
+        message: "Chỉ được chỉ định cơ sở nguồn cung khi đình chỉ nguồn cung",
       });
     }
   });

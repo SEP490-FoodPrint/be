@@ -16,25 +16,20 @@ import {
 import { getPrisma } from "../../utils/database";
 import { HttpError } from "../../utils/http-error";
 import { RequestValidationError } from "../../utils/request-validation";
-import { listScopes } from "../../utils/resource-access";
 import type { TracePayloadV1DTO } from "../food-safety-incident/food-safety-incident.response.dto";
 import {
   createIncidentSampleAssessmentRepository,
   type AssessmentIncidentRow,
-  type DeliveryInfoRow,
   type IncidentSampleAssessmentRepository,
   type IncidentSanctionRows,
   type SchoolMealRow,
   type StoredAssessments,
 } from "./incident-sample-assessment.repository";
 import type {
-  MealAssessmentItemRequestDTO,
   SampleAssessmentItemRequestDTO,
   UpdateIncidentSampleAssessmentsRequestDTO,
 } from "./incident-sample-assessment.request.dto";
 import type {
-  FoodTraceItemDTO,
-  FoodTraceResponseDTO,
   RetainedSampleStatusDTO,
   SampleAssessmentOptionsResponseDTO,
   SampleAssessmentStatusDTO,
@@ -58,7 +53,6 @@ const hashEmail = (email: string) =>
     .digest("hex")
     .slice(0, 16);
 
-const isoDay = (value: Date) => value.toISOString().slice(0, 10);
 const vietnamDay = (value: Date) =>
   new Date(value.getTime() + VN_OFFSET_MS).toISOString().slice(0, 10);
 const displayDay = (day: string) => {
@@ -298,13 +292,10 @@ export interface NormalizedAssessments {
   /** `false` khi phiếu chưa có dòng xác nhận nào (phiếu cũ). */
   recorded: boolean;
   samples: Map<string, NormalizedSampleAssessment>;
-  /** Bữa có lỗi tại bếp → mô tả. */
-  kitchenFaults: Map<string, string>;
 }
 
 export function normalizeInput(input: {
   sampleAssessments: readonly SampleAssessmentItemRequestDTO[];
-  mealAssessments: readonly MealAssessmentItemRequestDTO[];
 }): NormalizedAssessments {
   return {
     recorded: true,
@@ -318,12 +309,6 @@ export function normalizeInput(input: {
         },
       ]),
     ),
-    kitchenFaults: new Map(
-      input.mealAssessments.map((meal) => [
-        mealKey(meal.mealDate, meal.schoolMealId),
-        meal.kitchenFaultDescription,
-      ]),
-    ),
   };
 }
 
@@ -331,7 +316,7 @@ export function normalizeStored(
   stored: StoredAssessments,
 ): NormalizedAssessments {
   return {
-    recorded: stored.samples.length > 0 || stored.meals.length > 0,
+    recorded: stored.samples.length > 0,
     samples: new Map(
       stored.samples.map((row) => [
         itemKey(row.cookingBatchId, row.dishId),
@@ -342,30 +327,17 @@ export function normalizeStored(
         },
       ]),
     ),
-    kitchenFaults: new Map(
-      stored.meals.flatMap((row) =>
-        row.kitchenFault
-          ? [
-              [
-                mealKey(isoDay(row.mealDate), row.schoolMealId),
-                row.kitchenFaultDescription ?? "",
-              ] as const,
-            ]
-          : [],
-      ),
-    ),
   };
 }
 
 /**
- * E1/E4/E6: đối chiếu tập gửi lên với phạm vi: thiếu, thừa mục; lô không thuộc món trong mẻ nấu;
- * bữa không thuộc phiếu. Trả danh sách lỗi theo đường dẫn trường.
+ * E1/E4: đối chiếu tập gửi lên với phạm vi: thiếu, thừa mục; lô không thuộc món trong mẻ nấu.
+ * Trả danh sách lỗi theo đường dẫn trường.
  */
 export function checkAssessmentsAgainstScope(
   scope: AssessmentScope,
   input: {
     sampleAssessments: readonly SampleAssessmentItemRequestDTO[];
-    mealAssessments: readonly MealAssessmentItemRequestDTO[];
   },
 ): { field: string; message: string }[] {
   const issues: { field: string; message: string }[] = [];
@@ -410,19 +382,11 @@ export function checkAssessmentsAgainstScope(
       message: `Chưa xác nhận mẫu lưu của: ${listed}${more}`,
     });
   }
-  const meals = new Set(scope.meals.map((meal) => meal.key));
-  input.mealAssessments.forEach((meal, index) => {
-    if (!meals.has(mealKey(meal.mealDate, meal.schoolMealId)))
-      issues.push({
-        field: `mealAssessments.${index}`,
-        message: "Bữa ăn không thuộc hồ sơ sự cố",
-      });
-  });
   return issues;
 }
 
 /**
- * E7: kết luận theo bữa: "Có vấn đề" khi có ít nhất một mẫu "Có vấn đề" hoặc lỗi tại bếp.
+ * E7: kết luận theo bữa: là bữa ăn nguyên nhân khi có ít nhất một mẫu lưu là nguyên nhân.
  * Phiếu chưa có dòng xác nhận → `null` cho mọi bữa.
  */
 export function computeMealConclusions(
@@ -432,11 +396,9 @@ export function computeMealConclusions(
   return new Map(
     scope.meals.map((meal) => {
       if (!assessments.recorded) return [meal.key, null];
-      const hasIssue =
-        assessments.kitchenFaults.has(meal.key) ||
-        meal.items.some(
-          (item) => assessments.samples.get(item.key)?.status === "HAS_ISSUE",
-        );
+      const hasIssue = meal.items.some(
+        (item) => assessments.samples.get(item.key)?.status === "HAS_ISSUE",
+      );
       return [meal.key, hasIssue ? "HAS_ISSUE" : "NO_ISSUE"];
     }),
   );
@@ -448,7 +410,7 @@ export interface IssueTargets {
   sourceFacilityIds: string[];
 }
 
-/** Lô bị chọn ở mục "Có vấn đề" và NCC, nguồn cung của các lô đó (theo snapshot). */
+/** Lô bị chọn ở mẫu lưu là nguyên nhân và NCC, nguồn cung của các lô đó (theo snapshot). */
 export function deriveIssueTargets(
   scope: AssessmentScope,
   assessments: NormalizedAssessments,
@@ -539,78 +501,6 @@ export function diffSupplierLots(
   });
 }
 
-/** E16-E19: phần truy xuất ở trang chi tiết; quy tắc lọc như nhau cho mọi vai trò. */
-export function buildFoodTrace(
-  scope: AssessmentScope,
-  assessments: NormalizedAssessments,
-  hasResult: boolean,
-  deliveries: ReadonlyMap<
-    string,
-    Pick<DeliveryInfoRow, "receivedAt" | "arrivedAt" | "createdAt">
-  >,
-): FoodTraceResponseDTO {
-  const filtered = hasResult && assessments.recorded;
-  const conclusions = computeMealConclusions(scope, assessments);
-  const toItems = (item: AssessmentScopeItem, lots: AssessmentScopeLot[]) =>
-    lots.map((lot): FoodTraceItemDTO => {
-      const delivery = deliveries.get(lot.deliveryId);
-      return {
-        ingredientName: lot.ingredientName,
-        lotCode: lot.lotCode,
-        dishName: item.dishName,
-        cookingBatchCode: item.cookingBatchCode,
-        delivery: delivery
-          ? {
-              code: lot.deliveryNo,
-              deliveredAt: (
-                delivery.receivedAt ??
-                delivery.arrivedAt ??
-                delivery.createdAt
-              ).toISOString(),
-            }
-          : null,
-        supplier: lot.supplier,
-        sourceFacility: lot.sourceFacility,
-      };
-    });
-  return {
-    hasResult,
-    meals: scope.meals.map((meal) => {
-      const conclusion = filtered ? (conclusions.get(meal.key) ?? null) : null;
-      const kitchenFault = filtered
-        ? assessments.kitchenFaults.get(meal.key)
-        : undefined;
-      const items = meal.items.flatMap((item) => {
-        if (!filtered) return toItems(item, item.lots);
-        if (conclusion !== "HAS_ISSUE") return [];
-        const assessment = assessments.samples.get(item.key);
-        if (assessment?.status !== "HAS_ISSUE") return [];
-        const selected = new Set(assessment.ingredientLotIds);
-        return toItems(
-          item,
-          item.lots.filter((lot) => selected.has(lot.ingredientLotId)),
-        );
-      });
-      return {
-        mealDate: meal.mealDate,
-        schoolMealId: meal.schoolMealId,
-        mealName: meal.mealName,
-        conclusion,
-        kitchenFault:
-          kitchenFault !== undefined ? { description: kitchenFault } : null,
-        items: items.sort(
-          byKeys(
-            (row) => row.dishName,
-            (row) => row.cookingBatchCode ?? "",
-            (row) => row.ingredientName,
-            (row) => row.lotCode,
-          ),
-        ),
-      };
-    }),
-  };
-}
-
 export function mapAssessmentOptions(
   scope: AssessmentScope,
   assessments: NormalizedAssessments,
@@ -620,13 +510,10 @@ export function mapAssessmentOptions(
     editable: flags.editable,
     hasResult: flags.hasResult,
     meals: scope.meals.map((meal) => {
-      const kitchenFault = assessments.kitchenFaults.get(meal.key);
       return {
         mealDate: meal.mealDate,
         schoolMealId: meal.schoolMealId,
         mealName: meal.mealName,
-        kitchenFault:
-          kitchenFault !== undefined ? { description: kitchenFault } : null,
         items: meal.items.map((item) => {
           const assessment = assessments.samples.get(item.key);
           return {
@@ -657,7 +544,9 @@ export function mapAssessmentOptions(
 // ---- Email ----
 
 const conclusionLabel = (value: SampleAssessmentStatusDTO | null) =>
-  value === "HAS_ISSUE" ? "Có vấn đề" : "Không có vấn đề";
+  value === "HAS_ISSUE"
+    ? "là bữa ăn nguyên nhân"
+    : "không phải bữa ăn nguyên nhân";
 
 /** Email kết quả cho BGH và người tạo phiếu: có kết luận từng bữa (E7). */
 export function renderIncidentResultEmail(input: {
@@ -671,7 +560,6 @@ export function renderIncidentResultEmail(input: {
     mealName: string;
     mealDate: string;
     conclusion: SampleAssessmentStatusDTO | null;
-    kitchenFault: boolean;
   }[];
   adjusted: boolean;
 }): { subject: string; html: string; text: string } {
@@ -707,7 +595,7 @@ export function renderIncidentResultEmail(input: {
       fields,
       bullets: input.meals.map(
         (meal) =>
-          `${meal.mealName} ngày ${displayDay(meal.mealDate)}: ${conclusionLabel(meal.conclusion)}${meal.kitchenFault ? " (có lỗi chế biến hoặc bảo quản tại bếp)" : ""}`,
+          `${meal.mealName} ngày ${displayDay(meal.mealDate)}: ${conclusionLabel(meal.conclusion)}`,
       ),
       action: appAction(
         "Xem chi tiết hồ sơ và cây truy xuất",
@@ -746,10 +634,10 @@ export function renderSupplierInspectionResultEmail(input: {
       : "[FoodPrint] Kết quả kiểm tra ATTP đối với lô nguyên liệu của Quý đơn vị";
   const intro = cleared
     ? [
-        "Cơ quan quản lý An toàn thực phẩm đã điều chỉnh kết quả kiểm tra mẫu lưu. Hiện không còn lô nguyên liệu nào do Quý đơn vị cung cấp được xác định có vấn đề; thông báo trước đó về kết quả này không còn hiệu lực.",
+        "Cơ quan quản lý An toàn thực phẩm đã điều chỉnh kết quả kiểm tra mẫu lưu. Hiện không còn lô nguyên liệu nào do Quý đơn vị cung cấp được xác định là nguyên nhân; thông báo trước đó về kết quả này không còn hiệu lực.",
       ]
     : [
-        "Cơ quan quản lý An toàn thực phẩm đã ghi nhận kết quả kiểm tra mẫu lưu, trong đó các lô nguyên liệu dưới đây do Quý đơn vị cung cấp được xác định có vấn đề.",
+        "Cơ quan quản lý An toàn thực phẩm đã ghi nhận kết quả kiểm tra mẫu lưu, trong đó các lô nguyên liệu dưới đây do Quý đơn vị cung cấp được xác định là nguyên nhân.",
         ...(input.adjusted
           ? [
               "Danh sách này thay cho thông báo trước đó về cùng kết quả kiểm tra.",
@@ -761,12 +649,12 @@ export function renderSupplierInspectionResultEmail(input: {
       title: subject,
       preheader: cleared
         ? "Kết quả kiểm tra mẫu lưu đã được điều chỉnh"
-        : "Lô nguyên liệu của Quý đơn vị được xác định có vấn đề",
+        : "Lô nguyên liệu của Quý đơn vị được xác định là nguyên nhân",
       greeting: `Kính gửi ${input.recipientName},`,
       intro,
       bullets: input.lots.map(
         (lot) =>
-          `${lot.ingredientName}, lô ${lot.lotCode}; ngày giao: ${lot.deliveryDate ? displayDay(lot.deliveryDate) : "không rõ"}; trường nhận: ${lot.schoolName ?? "không rõ"}; vấn đề của mẫu: ${lot.issueDescriptions.join("; ")}`,
+          `${lot.ingredientName}, lô ${lot.lotCode}; ngày giao: ${lot.deliveryDate ? displayDay(lot.deliveryDate) : "không rõ"}; trường nhận: ${lot.schoolName ?? "không rõ"}; kết quả mẫu lưu: ${lot.issueDescriptions.join("; ")}`,
       ),
       outro: [
         "Nếu cần làm rõ, Quý đơn vị vui lòng liên hệ cơ quan quản lý An toàn thực phẩm địa phương.",
@@ -790,7 +678,6 @@ export interface AssessmentSaveInput {
   mode: AssessmentSaveMode;
   resultSummary: string | null;
   sampleAssessments: readonly SampleAssessmentItemRequestDTO[];
-  mealAssessments: readonly MealAssessmentItemRequestDTO[];
 }
 
 function isOfficer(p: AuthPrincipal): p is AuthPrincipal & {
@@ -887,7 +774,6 @@ export function createIncidentSampleAssessmentService(
               mealName: meal.mealName,
               mealDate: meal.mealDate,
               conclusion: nextConclusions.get(meal.key) ?? null,
-              kitchenFault: next.kitchenFaults.has(meal.key),
             })),
             adjusted: input.mode === "EDIT",
           });
@@ -1021,11 +907,7 @@ export function createIncidentSampleAssessmentService(
     }
 
     const revision =
-      Math.max(
-        0,
-        ...stored.samples.map((row) => row.revision),
-        ...stored.meals.map((row) => row.revision),
-      ) + 1;
+      Math.max(0, ...stored.samples.map((row) => row.revision)) + 1;
     const inspectionId = stored.samples[0]?.inspectionId ?? input.inspectionId;
     await repository.replaceAssessments(tx, {
       incidentId: incident.id,
@@ -1042,11 +924,6 @@ export function createIncidentSampleAssessmentService(
         status: item.status,
         description: item.description,
         ingredientLotIds: item.ingredientLotIds,
-      })),
-      meals: scope.meals.map((meal) => ({
-        mealDate: meal.mealDate,
-        schoolMealId: meal.schoolMealId,
-        kitchenFaultDescription: next.kitchenFaults.get(meal.key) ?? null,
       })),
     });
     if (derives) {
@@ -1127,7 +1004,6 @@ export function createIncidentSampleAssessmentService(
           mode: "EDIT",
           resultSummary: null,
           sampleAssessments: body.sampleAssessments,
-          mealAssessments: body.mealAssessments,
         });
         return mapAssessmentOptions(saved.scope, saved.assessments, {
           editable: true,
@@ -1135,36 +1011,11 @@ export function createIncidentSampleAssessmentService(
         });
       });
     },
-
-    /** FR-011: phần truy xuất ở trang chi tiết (cùng quyền và phạm vi với cây truy xuất). */
-    async getFoodTrace(
-      id: string,
-      principal: AuthPrincipal,
-    ): Promise<FoodTraceResponseDTO> {
-      const scopeWhere = listScopes["food-safety-incident"](principal);
-      const db = await database();
-      const incident = await repository.findScopedIncident(db, id, scopeWhere);
-      if (!incident) throw new HttpError(404, NOT_FOUND);
-      const scope = await loadScope(db, incident);
-      const stored = await repository.findAssessments(db, incident.id);
-      const deliveryIds = new Set<string>();
-      for (const item of scope.items.values())
-        for (const lot of item.lots) deliveryIds.add(lot.deliveryId);
-      const deliveries = await repository.findDeliveryInfo(db, [
-        ...deliveryIds,
-      ]);
-      return buildFoodTrace(
-        scope,
-        normalizeStored(stored),
-        RESULT_STATUSES.has(incident.status),
-        new Map(deliveries.map((row) => [row.id, row])),
-      );
-    },
   };
 }
 
 function emptyAssessments(): NormalizedAssessments {
-  return { recorded: false, samples: new Map(), kitchenFaults: new Map() };
+  return { recorded: false, samples: new Map() };
 }
 
 export const incidentSampleAssessmentService =

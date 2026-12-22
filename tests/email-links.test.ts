@@ -21,7 +21,6 @@ function withClientUrl<T>(run: () => T): T {
 void test("BUG-17: email đình chỉ nguồn cung gửi NCC trỏ /supplier/source-facilities", () => {
   const { html, text } = withClientUrl(() =>
     renderSourceEnforcementEmail({
-      actionType: "SUSPEND_SOURCE",
       recipientName: "NCC A",
       sourceFacilityName: "Trại rau B",
       sourceFacilityCode: null,

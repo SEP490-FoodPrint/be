@@ -7,7 +7,6 @@ import {
 /** E2: hai trạng thái xác nhận mẫu lưu của một món trong mẻ nấu. */
 export const SAMPLE_ASSESSMENT_STATUSES = ["NO_ISSUE", "HAS_ISSUE"] as const;
 export const MAX_SAMPLE_ASSESSMENTS = 500;
-export const MAX_MEAL_ASSESSMENTS = 100;
 export const MAX_ASSESSMENT_LOTS = 100;
 export const ISSUE_TEXT_MIN = 10;
 export const ISSUE_TEXT_MAX = 2000;
@@ -36,22 +35,6 @@ const optionalIssueText = (label: string) =>
     })
     .nullish()
     .transform((value) => (value ? value : undefined));
-
-const mealDateSchema = z
-  .string({ error: "Ngày bữa ăn không hợp lệ" })
-  .regex(/^\d{4}-\d{2}-\d{2}$/, {
-    error: "Ngày bữa ăn phải có dạng YYYY-MM-DD",
-  })
-  .refine(
-    (value) => {
-      const date = new Date(`${value}T00:00:00.000Z`);
-      return (
-        !Number.isNaN(date.getTime()) &&
-        date.toISOString().slice(0, 10) === value
-      );
-    },
-    { error: "Ngày bữa ăn không hợp lệ" },
-  );
 
 /**
  * E2-E5: một mục xác nhận. `HAS_ISSUE` cần 1..n lô không trùng và mô tả 10-2000 ký tự;
@@ -126,21 +109,6 @@ export const sampleAssessmentItemSchema = z
       item.status === "HAS_ISSUE" ? (item.description ?? null) : null,
   }));
 
-/** E6: bữa có lỗi chế biến hoặc bảo quản tại bếp (có mặt trong mảng = có lỗi bếp). */
-export const mealAssessmentItemSchema = z.strictObject({
-  mealDate: mealDateSchema,
-  schoolMealId: requestUuidSchema,
-  kitchenFaultDescription: z
-    .string({ error: "Mô tả lỗi tại bếp phải là văn bản" })
-    .trim()
-    .min(ISSUE_TEXT_MIN, {
-      error: `Mô tả lỗi tại bếp cần ít nhất ${ISSUE_TEXT_MIN} ký tự`,
-    })
-    .max(ISSUE_TEXT_MAX, {
-      error: `Mô tả lỗi tại bếp chỉ nhận tối đa ${ISSUE_TEXT_MAX} ký tự`,
-    }),
-});
-
 export const sampleAssessmentListSchema = z
   .array(sampleAssessmentItemSchema, {
     error: "Danh sách xác nhận mẫu lưu không hợp lệ",
@@ -162,35 +130,10 @@ export const sampleAssessmentListSchema = z
     });
   });
 
-export const mealAssessmentListSchema = z
-  .array(mealAssessmentItemSchema, {
-    error: "Danh sách lỗi tại bếp theo bữa không hợp lệ",
-  })
-  .max(MAX_MEAL_ASSESSMENTS, {
-    error: `Tối đa ${MAX_MEAL_ASSESSMENTS} bữa có lỗi tại bếp`,
-  })
-  .superRefine((items, context) => {
-    const seen = new Set<string>();
-    items.forEach((item, index) => {
-      const key = `${item.mealDate}:${item.schoolMealId}`;
-      if (seen.has(key))
-        context.addIssue({
-          code: "custom",
-          path: [index],
-          message: "Bữa ăn này đã được khai báo lỗi tại bếp ở mục khác",
-        });
-      seen.add(key);
-    });
-  });
-
 /** Trường multipart của form ghi kết quả (chuỗi JSON mảng; rỗng/không gửi = `[]`). */
 export const multipartSampleAssessmentsField = z.preprocess(
   jsonArrayString,
   sampleAssessmentListSchema.default([]),
-);
-export const multipartMealAssessmentsField = z.preprocess(
-  jsonArrayString,
-  mealAssessmentListSchema.default([]),
 );
 
 export const incidentSampleAssessmentParamsSchema = z.strictObject({
@@ -200,7 +143,6 @@ export const incidentSampleAssessmentParamsSchema = z.strictObject({
 /** `PUT /:id/sample-assessments`: thay toàn bộ tập xác nhận (E13). */
 export const updateIncidentSampleAssessmentsSchema = z.strictObject({
   sampleAssessments: sampleAssessmentListSchema,
-  mealAssessments: mealAssessmentListSchema,
 });
 
 export const validateIncidentSampleAssessmentParams = (value: unknown) =>

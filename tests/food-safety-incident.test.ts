@@ -11,6 +11,7 @@ import type {
   FoodSafetyIncidentRepository,
   MealOptionCandidateRow,
   SnapshotEvidenceRow,
+  IncidentTraceSnapshotRow,
   TraceSnapshotRow,
   TraceSourceRow,
 } from "../src/modules/food-safety-incident/food-safety-incident.repository";
@@ -218,7 +219,7 @@ function setup(
       status: string;
       recipientCommuneFoodSafetyUnitId?: string | null;
     } | null;
-    snapshot?: TraceSnapshotRow | null;
+    snapshot?: IncidentTraceSnapshotRow | null;
     latestSnapshot?: TraceSnapshotRow | null;
     locationId?: string | null;
     unit?: boolean;
@@ -709,6 +710,38 @@ void test("forward: JSON-only from PENDING_SCHOOL_REVIEW, reuses snapshot v1 whe
   );
 });
 
+void test("detail: suspected meals omit the allocation distribution status", async () => {
+  const f = setup(board, {
+    detail: detailRow({
+      foodSafetyIncidentAllocations: [
+        {
+          mealAllocationId: allocationId,
+          MealAllocation: {
+            DailyMealPortion: {
+              mealDate: new Date("2026-11-21T00:00:00.000Z"),
+              schoolMeal: { code: "LUNCH", name: "Bữa trưa" },
+              Class: { id: classId, name: "1A" },
+            },
+            mealAllocationBatches: [],
+          },
+        },
+      ],
+    }),
+  });
+  const result = await f.service.getOne(incidentId, board);
+  assert.equal(result.view, "FULL");
+  assert.deepEqual(result.allocations, [
+    {
+      mealAllocationId: allocationId,
+      mealDate: "2026-11-21",
+      mealType: "LUNCH",
+      mealName: "Bữa trưa",
+      classId,
+      className: "1A",
+    },
+  ]);
+});
+
 void test("direct: BGH needs create and forward; record starts SUBMITTED_TO_AUTHORITY with snapshot v1 and forwarding", async () => {
   const f = setup(board);
   await f.service.createDirect(
@@ -976,7 +1009,8 @@ void test("trace snapshot read: reporters 403, missing 404, hash recomputed", as
     payloadHash: hashTracePayload(draft.payload),
     createdAt: NOW,
     createdByUser: { id: board.id, fullName: board.fullName },
-  } as unknown as TraceSnapshotRow;
+    Incident: { status: "UNDER_INSPECTION", culprits: [] },
+  } as unknown as IncidentTraceSnapshotRow;
   const snapshot = setup(officer, { snapshot: row });
   const ok = await snapshot.service.getTraceSnapshot(incidentId, 1, officer);
   assert.equal(snapshot.calls.filter((call) => call === "mealNames").length, 1);
@@ -984,6 +1018,30 @@ void test("trace snapshot read: reporters 403, missing 404, hash recomputed", as
   assert.equal(ok.payload.allocations[0].mealName, "Bữa trưa");
   assert.equal(ok.payload.cookingBatches[0].mealName, "Bữa trưa");
   assert.equal(ok.completeness, "COMPLETE");
+  // specs/update-tree-map (FR-003): trước kết quả không nêu NCC, nguồn cung; sau đó chỉ nêu đối tượng nguyên nhân.
+  const [supplier] = draft.payload.suppliers;
+  assert.ok(supplier);
+  assert.deepEqual(ok.payload.suppliers, []);
+  assert.deepEqual(ok.payload.sourceFacilities, []);
+  const readWith = (incidentStatus: string, culprits: unknown[]) =>
+    setup(officer, {
+      snapshot: {
+        ...row,
+        Incident: { status: incidentStatus, culprits },
+      } as unknown as IncidentTraceSnapshotRow,
+    }).service.getTraceSnapshot(incidentId, 1, officer);
+  const culprit = { supplierId: supplier.id, sourceFacilityId: null };
+  assert.deepEqual(
+    (await readWith("UNDER_INSPECTION", [culprit])).payload.suppliers,
+    [],
+  );
+  assert.deepEqual(
+    (await readWith("INSPECTION_COMPLETED", [])).payload.suppliers,
+    [],
+  );
+  const concluded = await readWith("INSPECTION_COMPLETED", [culprit]);
+  assert.deepEqual(concluded.payload.suppliers, [supplier]);
+  assert.equal(concluded.hashMatches, true);
   const tampered = await setup(officer, {
     snapshot: { ...row, payloadHash: `0x${"0".repeat(64)}` },
   }).service.getTraceSnapshot(incidentId, 1, officer);
