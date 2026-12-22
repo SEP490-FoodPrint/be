@@ -47,6 +47,9 @@ export type RecordCorrectionChangeResponseDTO = {
   toDisplay?: string | null;
   /** Internal metadata (e.g., new photoPublicId/photoHash or allocation batch rows). */
   meta?: Record<string, unknown> | null;
+  /** Chỉ thay đổi ảnh: link xem ảnh trước và sau khi sửa (null khi không có ảnh). */
+  fromPhotoUrl?: string | null;
+  toPhotoUrl?: string | null;
 };
 
 export type RecordCorrectionResponseDTO = {
