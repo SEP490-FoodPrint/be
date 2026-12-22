@@ -8,7 +8,6 @@ export interface SchoolMealResponseDTO {
   servingEnd: string | null;
   sortOrder: number;
   isActive: boolean;
-  isDefault: boolean;
   inUse: boolean;
 }
 

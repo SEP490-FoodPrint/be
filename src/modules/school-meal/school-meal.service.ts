@@ -22,11 +22,7 @@ import {
   schoolMealOverdueScope,
   schoolMealReadScope,
 } from "../../utils/resource-access";
-import {
-  formatMealTime,
-  isLegacyMealCode,
-  parseMealTime,
-} from "../../utils/school-meal-code";
+import { formatMealTime, parseMealTime } from "../../utils/school-meal-code";
 import { schoolTimeWindowRepository } from "../school-time-window/school-time-window.repository";
 import {
   schoolMealRepository,
@@ -70,7 +66,6 @@ function toResponse(row: SchoolMealRow, inUse: boolean): SchoolMealResponseDTO {
     servingEnd: formatMealTime(row.servingEnd),
     sortOrder: row.sortOrder,
     isActive: row.isActive,
-    isDefault: isLegacyMealCode(row.code),
     inUse,
   };
 }
@@ -113,6 +108,14 @@ function validateAgainstOtherMeals(
   if (others.some((other) => other.name.trim().toLowerCase() === name))
     throw new HttpError(409, "Tên bữa ăn đã tồn tại trong trường.");
   validateWindowOverlap(meal, others);
+}
+
+/** Trường luôn còn ít nhất một bữa đang hoạt động sau khi dừng hoặc xóa một bữa. */
+function assertKeepsActiveMeal(
+  others: readonly { isActive: boolean; deletedAt?: Date | null }[],
+) {
+  if (!others.some((other) => other.isActive && !other.deletedAt))
+    throw new HttpError(409, "Trường phải còn ít nhất một bữa đang hoạt động.");
 }
 
 async function validateTimeline(
@@ -355,17 +358,8 @@ export function createSchoolMealService(
         validateTimes(fields);
         const meals = await repository.listForValidation(tx, schoolId);
         const others = meals.filter((other) => other.id !== id);
-        // Dừng hẳn một bữa (kể cả bữa mặc định) khi trường vẫn còn bữa khác đang hoạt động; quy tắc
-        // "sau Đợt 2 phải còn ít nhất 1 bữa" do validateTimeline kiểm tra (bữa đã dừng không tính).
-        if (
-          !fields.isActive &&
-          meal.isActive &&
-          !others.some((other) => other.isActive && other.deletedAt === null)
-        )
-          throw new HttpError(
-            409,
-            "Trường phải còn ít nhất một bữa đang hoạt động.",
-          );
+        // Dừng hẳn một bữa: quy tắc "sau Đợt 2 phải còn ít nhất 1 bữa" do validateTimeline kiểm tra.
+        if (!fields.isActive && meal.isActive) assertKeepsActiveMeal(others);
         validateAgainstOtherMeals(fields, others);
         await validateTimeline(tx, schoolId, others, fields);
         const updated = await repository.update(tx, schoolId, id, fields);
@@ -376,11 +370,12 @@ export function createSchoolMealService(
 
     remove(id: string, principal: AuthPrincipal): Promise<void> {
       return writeForSchool(principal, async (tx, schoolId) => {
+        // Không còn bữa mặc định: mọi bữa (kể cả Trưa, Xế) xóa được khi không có trong thực đơn
+        // từ tuần hiện tại và trường vẫn còn bữa hoạt động sau Đợt 2.
         const meal = await findEditableMeal(tx, schoolId, id);
-        if (isLegacyMealCode(meal.code))
-          throw new HttpError(409, "Không thể xóa bữa ăn mặc định.");
         const meals = await repository.listForValidation(tx, schoolId);
         const remaining = meals.filter((other) => other.id !== id);
+        if (meal.isActive) assertKeepsActiveMeal(remaining);
         await validateTimeline(tx, schoolId, remaining);
         await repository.softDelete(tx, schoolId, id, new Date());
         await renumberMeals(tx, schoolId, remaining);
