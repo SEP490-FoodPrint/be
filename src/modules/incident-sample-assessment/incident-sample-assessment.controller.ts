@@ -40,13 +40,5 @@ export function createIncidentSampleAssessmentController(
         "Đã cập nhật xác nhận mẫu lưu",
       );
     }),
-    getFoodTrace: asyncHandler(async (req, res) => {
-      const { id } = validateIncidentSampleAssessmentParams(req.params);
-      privateResult(
-        res,
-        await service.getFoodTrace(id, requirePrincipal(req)),
-        "Lấy thông tin truy xuất thực phẩm thành công",
-      );
-    }),
   };
 }

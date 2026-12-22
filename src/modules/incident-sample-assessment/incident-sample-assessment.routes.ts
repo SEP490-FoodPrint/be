@@ -1,10 +1,7 @@
 import { Router } from "express";
 import type { RequestHandler } from "express";
 import { authenticate } from "../../middlewares/auth.middleware";
-import {
-  requirePermission,
-  requireResource,
-} from "../../middlewares/permission.middleware";
+import { requirePermission } from "../../middlewares/permission.middleware";
 import { createIncidentSampleAssessmentController } from "./incident-sample-assessment.controller";
 import {
   incidentSampleAssessmentService,
@@ -27,12 +24,6 @@ export function createIncidentSampleAssessmentRouter(
     controller.getOptions,
   );
   router.put("/:id/sample-assessments", authHandler, manage, controller.update);
-  router.get(
-    "/:id/food-trace",
-    authHandler,
-    requireResource("food-safety-incident"),
-    controller.getFoodTrace,
-  );
   return router;
 }
 

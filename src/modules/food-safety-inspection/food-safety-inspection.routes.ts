@@ -18,12 +18,6 @@ export function createFoodSafetyInspectionRouter(
   const router = Router();
   const controller = createFoodSafetyInspectionController(service);
   const manage = requirePermission(INSPECTION_PERMISSION);
-  router.get(
-    "/:id/inspection-suppliers",
-    authHandler,
-    manage,
-    controller.getSupplierOptions,
-  );
   router.post("/:id/inspections", authHandler, manage, controller.plan);
   router.patch(
     "/:id/inspections/:inspectionId",

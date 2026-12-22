@@ -36,14 +36,6 @@ export function createFoodSafetyInspectionController(
   service: FoodSafetyInspectionService = foodSafetyInspectionService,
 ) {
   return {
-    getSupplierOptions: asyncHandler(async (req, res) => {
-      const { id } = validateFoodSafetyInspectionIncidentParams(req.params);
-      privateResult(
-        res,
-        await service.getSupplierOptions(id, requirePrincipal(req)),
-        "Lấy danh sách NCC được kết luận thành công",
-      );
-    }),
     plan: asyncHandler(async (req, res) => {
       const { id } = validateFoodSafetyInspectionIncidentParams(req.params);
       privateResult(

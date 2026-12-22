@@ -289,6 +289,8 @@ Giai đoạn 3 và 4 cùng thêm kiểm tra vào điểm nhận yêu cầu cung 
 
 # v2.1: Xác nhận mẫu lưu, lỗi bếp, truy xuất theo kết quả, thông báo nhà cung cấp
 
+> **Đã thay đổi ngày 2026-12-22** bởi [specs/update-tree-map](../specs/update-tree-map/spec.md): bỏ hướng ngộ độc do bếp (E6, E12 và phần lỗi bếp trong E7, E14, E18); bỏ phần truy xuất riêng (E16–E19); nhà cung cấp và nguồn cung chỉ hiện dưới lô nguyên nhân sau khi có kết quả, áp dụng cho cả ATTP (E10, E14); trường liên đới chỉ tính từ lô nguyên nhân và chỉ có sau kết quả (E15); chế tài mới chỉ nhận ở `INSPECTION_COMPLETED`. Khi mâu thuẫn, spec đó được ưu tiên.
+
 Ngày lập: 2026-12-15. Trạng thái: kế hoạch, chưa có spec và chưa sửa code.
 
 Các mục 1-11 ở trên mô tả v2, đã triển khai ở commit `2d9299d` (spec `specs/food-safety-incident-v2/`) và được giữ nguyên làm lịch sử. Phần này bổ sung trên nền v2. Nơi nào khác với v2 thì phần này thay thế, cụ thể là D10, D15 (một phần), D17 (một phần) và cách tô đỏ trên cây.
