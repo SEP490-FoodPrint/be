@@ -348,7 +348,7 @@ function proofHarness(
     plannedPortions: 10,
     completedAt: at,
     completedByUserId: B,
-    dishes: [{ dishId: A, plannedPortions: 10 }],
+    dishes: [{ dishId: A, Dish: { name: "Thịt rim" }, plannedPortions: 10 }],
     cookingBatchLots: [
       {
         ingredientLotId: C,
@@ -921,6 +921,7 @@ function proofHarness(
     mealNames,
     deliveryRow,
     distribution,
+    batchRow,
   };
 }
 
@@ -2364,6 +2365,67 @@ void test("proofs anchored before source pinning still verify against today's da
     verifier,
   );
   assert.equal(disposedCheck.verificationStatus, "VERIFIED");
+});
+
+void test("a v4 cooking proof seals each dish name; a v3 proof re-hashes without it", async () => {
+  const h = proofHarness();
+  await h.service.prepareCookingCompleted(tx, B, B);
+  const sealed = h.versions[0].snapshot as {
+    v: number;
+    dishes: { dishId: string; name: string }[];
+  };
+  assert.equal(sealed.v, 4);
+  assert.deepEqual(
+    sealed.dishes.map((dish) => dish.name),
+    ["Thịt rim"],
+  );
+  await h.service.anchorVersion({
+    kind: "cooking-batches",
+    id: h.versions[0].id,
+  });
+  const ref = { kind: "cooking-batches" as const, versionId: h.versions[0].id };
+  assert.equal(
+    (await h.service.verify(ref, verifier)).verificationStatus,
+    "VERIFIED",
+  );
+
+  // Renaming the dish row in place (a forged edit; real edits fork a new dish) is caught.
+  h.batchRow.dishes[0].Dish.name = "Thịt rim (đã sửa)";
+  const renamed = await h.service.verify(ref, verifier);
+  assert.equal(renamed.verificationStatus, "MISMATCH");
+  assert.match(renamed.verificationResult ?? "", /dishes/);
+  assert.deepEqual(
+    renamed.verification?.differences?.map((d) => [d.label, d.before, d.after]),
+    [["Tên món", "Thịt rim", "Thịt rim (đã sửa)"]],
+  );
+
+  // A proof anchored in v3 never sealed the name, so it still re-hashes to its anchored bytes.
+  const legacy = proofHarness();
+  legacy.batchRow.dishes[0].Dish.name = "Thịt rim";
+  await legacy.service.prepareCookingCompleted(tx, B, B);
+  const row = legacy.versions[0];
+  const old = structuredClone(row.snapshot) as {
+    v: number;
+    dishes: Record<string, unknown>[];
+  };
+  old.v = 3;
+  for (const dish of old.dishes) delete dish.name;
+  Object.assign(row, {
+    snapshot: old,
+    dataHash: hashPayload(old as never),
+    payloadVersion: 3,
+  });
+  await legacy.service.anchorVersion({ kind: "cooking-batches", id: row.id });
+  legacy.batchRow.dishes[0].Dish.name = "Tên khác";
+  assert.equal(
+    (
+      await legacy.service.verify(
+        { kind: "cooking-batches", versionId: row.id },
+        verifier,
+      )
+    ).verificationStatus,
+    "VERIFIED",
+  );
 });
 
 void test("anchoring waits for a failed source and fails on a drifted one", async () => {
