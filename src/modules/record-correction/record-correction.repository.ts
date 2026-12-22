@@ -331,6 +331,52 @@ export function createRecordCorrectionRepository() {
       });
     },
 
+    /**
+     * publicId của ảnh hiện đang gắn trên phiếu kiểm nhận / mẫu lưu theo mã băm, cho yêu cầu
+     * điều chỉnh ảnh cũ chưa lưu `previousPhotoPublicId` (specs/correction-photo-preview).
+     * Khoá theo mã băm; ảnh đã bị thay thì không còn tìm thấy.
+     */
+    async findPhotoPublicIds(
+      db: Db,
+      refs: {
+        deliveryId: string | null;
+        sampleId: string | null;
+        photoHash: string;
+      }[],
+    ): Promise<Map<string, string>> {
+      const deliveries = refs.filter((r) => r.deliveryId);
+      const samples = refs.filter((r) => r.sampleId);
+      const [approvals, sampleRows] = await Promise.all([
+        deliveries.length
+          ? db.deliveryApproval.findMany({
+              where: {
+                OR: deliveries.map((r) => ({
+                  deliveryId: r.deliveryId as string,
+                  photoHash: r.photoHash,
+                })),
+              },
+              select: { photoHash: true, photoPublicId: true },
+            })
+          : [],
+        samples.length
+          ? db.retainedFoodSample.findMany({
+              where: {
+                OR: samples.map((r) => ({
+                  id: r.sampleId as string,
+                  photoHash: r.photoHash,
+                })),
+              },
+              select: { photoHash: true, photoPublicId: true },
+            })
+          : [],
+      ]);
+      const map = new Map<string, string>();
+      for (const row of [...approvals, ...sampleRows])
+        if (row.photoHash && row.photoPublicId)
+          map.set(row.photoHash, row.photoPublicId);
+      return map;
+    },
+
     async findSchoolInspectionTiers(db: Db, schoolId: string) {
       const rows = await db.schoolDeliveryInspectionRole.findMany({
         where: { schoolId },
