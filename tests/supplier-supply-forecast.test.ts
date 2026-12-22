@@ -17,6 +17,7 @@ import { createSupplierSupplyForecastRouter } from "../src/modules/supplier-supp
 import {
   createSupplierSupplyForecastService,
   isDateInContracts,
+  isWeekMealPaused,
   supplierSupplyForecastScope,
 } from "../src/modules/supplier-supply-forecast/supplier-supply-forecast.service";
 import type { AuthPrincipal } from "../src/types/auth";
@@ -768,4 +769,43 @@ void test("tuần mặc định chọn NEXT, CURRENT, LATEST hoặc NONE theo th
     assert.equal(result.defaultWeekReason, reason);
     assert.equal(result.weekStart, expected.toISOString().slice(0, 10));
   }
+});
+
+void test("tóm tắt tuần MEAL_PAUSED khi mọi ngày học trong hạn hợp đồng đều tạm dừng bán trú", () => {
+  const d = (iso: string) => new Date(`${iso}T00:00:00.000Z`);
+  const monday = d("2026-12-21");
+  const open = [{ startsOn: d("2026-09-01"), endsOn: d("2027-05-31") }];
+  // Tạm dừng khẩn từ Thứ Hai, chưa có ngày quay lại: cả tuần nghỉ bán trú.
+  assert.equal(
+    isWeekMealPaused([{ fromDate: monday, toDate: null }], open, monday),
+    true,
+  );
+  // Tạm dừng từ Thứ Tư: Thứ Hai, Thứ Ba vẫn bán trú.
+  assert.equal(
+    isWeekMealPaused(
+      [{ fromDate: d("2026-12-23"), toDate: null }],
+      open,
+      monday,
+    ),
+    false,
+  );
+  // Hợp đồng bắt đầu Thứ Tư: chỉ xét ngày trong hạn hợp đồng.
+  assert.equal(
+    isWeekMealPaused(
+      [{ fromDate: d("2026-12-23"), toDate: d("2026-12-31") }],
+      [{ startsOn: d("2026-12-23"), endsOn: null }],
+      monday,
+    ),
+    true,
+  );
+  // Không có đợt tạm dừng, hoặc tuần không có ngày nào trong hạn hợp đồng.
+  assert.equal(isWeekMealPaused([], open, monday), false);
+  assert.equal(
+    isWeekMealPaused(
+      [{ fromDate: monday, toDate: null }],
+      [{ startsOn: d("2027-01-04"), endsOn: null }],
+      monday,
+    ),
+    false,
+  );
 });

@@ -395,7 +395,11 @@ void test("TC19-4: locks used and default meals, isolates tenants and soft-delet
   await assert.rejects(patch(used.id, { name: "Tên mới" }), usedError);
   await assert.rejects(service.remove(used.id, board), usedError);
   await assert.rejects(service.remove(lunch.id, board), isHttp(409));
-  await assert.rejects(patch(afternoon.id, { isActive: false }), isHttp(409));
+  // Bữa đang có trong thực đơn từ tuần này trở đi: không dừng được.
+  await assert.rejects(
+    patch(used.id, { isActive: false }),
+    isHttp(409, /chưa dừng được/),
+  );
   assert.deepEqual(mealWrites, []);
   assert.equal(
     (await patch(lunch.id, { name: "Bữa chính" })).name,
@@ -550,7 +554,11 @@ void test("a weekly optional selection alone prevents changing, hiding, or delet
   );
   await assert.rejects(
     service.update(breakfast.id, { isActive: false }, board),
-    error,
+    {
+      statusCode: 409,
+      message:
+        "Bữa đang có trong thực đơn từ tuần này trở đi, chưa dừng được. Dừng sau khi các thực đơn đó đã qua.",
+    },
   );
   await assert.rejects(service.remove(breakfast.id, board), error);
   assert.deepEqual(mealWrites, []);
@@ -637,16 +645,8 @@ void test("TC19-5: router requires management permission for writes and school s
     403,
   );
   actor = board;
+  // Bữa mặc định được dừng (kiểm tra ở test "dừng hẳn bữa mặc định…") nhưng vẫn không xóa được.
   for (const defaultMeal of [lunch, afternoon]) {
-    assert.equal(
-      (
-        await fetch(
-          `${path}/${defaultMeal.id}`,
-          json("PATCH", { isActive: false }),
-        )
-      ).status,
-      409,
-    );
     assert.equal(
       (await fetch(`${path}/${defaultMeal.id}`, { method: "DELETE" })).status,
       409,
@@ -970,4 +970,32 @@ void test("D9: insert, reschedule and remove rank all non-deleted meals by servi
   assert.deepEqual(ranks(), [2, 3, 4, 99, 1]);
   await service.remove(middle.id, board);
   assert.deepEqual(ranks(), [1, 2, 3, 99, 1]);
+});
+
+void test("dừng hẳn bữa mặc định khi chưa có thực đơn tới, bật lại được và luôn còn ít nhất một bữa", async () => {
+  const servedAfternoon = {
+    ...afternoon,
+    servingStart: time("14:30"),
+    servingEnd: time("15:00"),
+  };
+  const { service } = fakeDatabase([lunch, servedAfternoon]);
+  const patch = (id: string, body: unknown) =>
+    service.update(id, validateSchoolMealUpdate(body), board);
+  // Bữa mặc định (Xế) được dừng khi không có thực đơn từ tuần hiện tại trở đi dùng bữa này.
+  assert.equal(
+    (await patch(afternoon.id, { isActive: false })).isActive,
+    false,
+  );
+  // Dừng bữa còn lại cuối cùng: bị chặn.
+  await assert.rejects(
+    patch(lunch.id, { isActive: false }),
+    isHttp(409, /ít nhất một bữa đang hoạt động/),
+  );
+  // Bật lại bữa đã dừng.
+  assert.equal(
+    (await patch(servedAfternoon.id, { isActive: true })).isActive,
+    true,
+  );
+  // Xóa bữa mặc định vẫn bị chặn.
+  await assert.rejects(service.remove(servedAfternoon.id, board), isHttp(409));
 });

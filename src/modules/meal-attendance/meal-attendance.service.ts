@@ -201,7 +201,10 @@ export function createMealAttendanceService(
 
   const isoOf = (date: Date) => date.toISOString().slice(0, 10);
 
-  /** Ngày học: không phải Thứ Bảy, Chủ nhật, ngày nghỉ; thuộc năm học của trường. */
+  /**
+   * Ngày học có bán trú: không phải Thứ Bảy, Chủ nhật, ngày nghỉ; thuộc năm học của trường; trường không
+   * đang tạm dừng bán trú (đợt tạm dừng khi chấm dứt hợp đồng khẩn).
+   */
   async function isSchoolDay(
     db: Prisma.TransactionClient,
     schoolId: string,
@@ -212,7 +215,25 @@ export function createMealAttendanceService(
     const year = await repository.findAcademicYearOn(db, schoolId, date);
     if (!year) return false;
     const iso = isoOf(date);
-    return !expandMenuHolidays(year.holidays, iso, iso).length;
+    if (expandMenuHolidays(year.holidays, iso, iso).length) return false;
+    return !(await repository.findActivePause(db, schoolId, date));
+  }
+
+  /** Chặn điểm danh, chốt suất vào ngày trường đang tạm dừng bán trú. */
+  async function assertNotPaused(
+    db: Prisma.TransactionClient,
+    schoolId: string,
+    date: Date,
+  ) {
+    const pause = await repository.findActivePause(db, schoolId, date);
+    if (!pause) return;
+    const range = pause.toDate
+      ? `từ ${dmy(isoOf(pause.fromDate))} đến ${dmy(isoOf(pause.toDate))}`
+      : `từ ${dmy(isoOf(pause.fromDate))}`;
+    throw new HttpError(
+      422,
+      `Trường đang tạm dừng bán trú ${range}: không điểm danh, chốt suất ăn ngày ${dmy(isoOf(date))}.`,
+    );
   }
 
   /** Ngày học gần nhất sau (`step` 1) hoặc trước (`step` −1) ngày `from`; tìm trong 31 ngày. */
@@ -366,6 +387,8 @@ export function createMealAttendanceService(
   ) {
     const year = await repository.findAcademicYearOn(db, schoolId, date);
     if (!year) return 0;
+    // Ngày tạm dừng bán trú: hệ thống không tự chốt đủ sĩ số.
+    if (await repository.findActivePause(db, schoolId, date)) return 0;
     const classes = await repository.findClassesForAutoFinalize(
       db,
       schoolId,
@@ -474,6 +497,7 @@ export function createMealAttendanceService(
     meal: { name: string; servingStart: Date | null },
   ) {
     const iso = isoOf(key.date);
+    await assertNotPaused(db, key.schoolId, key.date);
     const milestones = await repository.findAttendanceMilestones(
       db,
       key.schoolId,

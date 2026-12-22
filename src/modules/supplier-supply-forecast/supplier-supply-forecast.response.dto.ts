@@ -11,7 +11,8 @@ export interface SupplierForecastSchool {
   batch1: SupplierForecastBatchWindow | null;
   batch2: SupplierForecastBatchWindow | null;
   week: {
-    menuStatus: "OK" | "NO_MENU" | "PARTIAL_MENU";
+    /** MEAL_PAUSED: mọi ngày học trong hạn hợp đồng của tuần đều thuộc đợt tạm dừng bán trú. */
+    menuStatus: "OK" | "NO_MENU" | "PARTIAL_MENU" | "MEAL_PAUSED";
     orderedCells: number;
     totalCells: number;
   };
