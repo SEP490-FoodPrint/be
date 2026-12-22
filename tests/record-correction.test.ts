@@ -516,6 +516,14 @@ function world(at = "2026-12-02T12:00:00.000Z") {
       );
     },
     find: (_db, id) => Promise.resolve(state.rows.get(id) ?? null) as never,
+    findPhotoPublicIds: (_db, refs) =>
+      Promise.resolve(
+        new Map(
+          refs
+            .filter((r) => r.photoHash === state.primaryPhotoHash)
+            .map((r) => [r.photoHash, state.primaryPhotoPublicId ?? ""]),
+        ),
+      ),
     decide: (_tx, id, data) => {
       const row = state.rows.get(id);
       if (!row || row.status !== "PENDING") return Promise.resolve(0);
@@ -1327,4 +1335,52 @@ void test("BUG-11: số suất 2 chữ số thập phân không bị sai số s�
       RequestValidationError,
       String(value),
     );
+});
+
+// specs/correction-photo-preview: người duyệt thấy ảnh thật trước và sau khi sửa.
+void test("điều chỉnh ảnh kiểm nhận trả link ảnh cũ và mới; yêu cầu cũ tra ảnh cũ theo mã băm", async () => {
+  const saved = { ...process.env };
+  Object.assign(process.env, {
+    CLOUDINARY_CLOUD_NAME: "test-cloud",
+    CLOUDINARY_API_KEY: "test-key",
+    CLOUDINARY_API_SECRET: "test-secret",
+  });
+  try {
+    const { service, state } = world();
+    const req = await service.create(
+      {
+        kind: "DELIVERY_INSPECTION",
+        recordId: deliveryId,
+        reason: "Chụp lại ảnh rõ hơn",
+        decision: "APPROVE",
+        inspectionNote: "Đạt chuẩn",
+      },
+      bql,
+      { photoPublicId: "photo-2", photoHash: "hash-2" },
+    );
+    const change = req.changes.find((c) => c.field === "photoHash");
+    assert.equal(change?.toDisplay, "Ảnh mới đính kèm");
+    assert.match(change?.fromPhotoUrl ?? "", /photo-1/);
+    assert.match(change?.toPhotoUrl ?? "", /photo-2/);
+    assert.equal(change?.meta?.previousPhotoPublicId, "photo-1");
+
+    // Yêu cầu gửi trước khi lưu previousPhotoPublicId: tra theo mã băm ảnh đang gắn.
+    const row = state.rows.get(req.id) as {
+      changes: { meta?: Record<string, unknown> }[];
+    };
+    for (const c of row.changes) delete c.meta?.previousPhotoPublicId;
+    const legacy = await service.get(req.id, board);
+    const legacyChange = legacy.changes.find((c) => c.field === "photoHash");
+    assert.match(legacyChange?.fromPhotoUrl ?? "", /photo-1/);
+    assert.match(legacyChange?.toPhotoUrl ?? "", /photo-2/);
+
+    // Kho ảnh chưa cấu hình: chỉ mất ảnh xem trước, không lỗi.
+    process.env.CLOUDINARY_API_SECRET = "replace-me";
+    const noStore = await service.get(req.id, board);
+    const plain = noStore.changes.find((c) => c.field === "photoHash");
+    assert.equal(plain?.fromPhotoUrl, null);
+    assert.equal(plain?.toDisplay, "Ảnh mới đính kèm");
+  } finally {
+    process.env = saved;
+  }
 });
