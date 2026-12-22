@@ -539,11 +539,10 @@ export function summariseChain(
 }
 
 /**
- * The same verdict, with what only belongs inside the organisation taken out: the
- * names of changed columns, the reason sentence that lists them, and the values of a
- * change. Which part changed stays, in words (specs/verification-differences): parents
- * see "Số lượng giao của Gạo tẻ" changed, not the numbers. The result, the hashes and
- * the transaction verdict stay — they are on a public ledger anyway.
+ * The same verdict for a page without a login: the payload column names and the reason
+ * sentence that lists them are taken out; each change keeps its label and its sealed and
+ * current value (specs/public-verification-values), so parents see "Số lượng giao của
+ * Gạo tẻ: 15 kg → 16 kg". The result, the hashes and the transaction verdict stay.
  */
 export function publicVerification(
   verification: DataVerification,

@@ -40,6 +40,7 @@ import type {
   RecordCorrectionRecordParamsRequestDTO,
 } from "./record-correction.request.dto";
 import type {
+  RecordCorrectionChangeResponseDTO,
   RecordCorrectionHistoryResponseDTO,
   RecordCorrectionKind,
   RecordCorrectionResponseDTO,
@@ -47,7 +48,7 @@ import type {
   RecordCorrectionSummaryResponseDTO,
 } from "./record-correction.response.dto";
 import { summaryOf } from "./record-correction.summary";
-import type { RecordPhoto } from "../../utils/record-photo";
+import { recordPhotoUrl, type RecordPhoto } from "../../utils/record-photo";
 import {
   queueRecordCorrectionDecisionNotification,
   queueRecordCorrectionNotification,
@@ -317,10 +318,45 @@ function storedChanges(value: Prisma.JsonValue): StoredChange[] {
   return Array.isArray(value) ? (value as unknown as StoredChange[]) : [];
 }
 
+function metaText(change: StoredChange, key: string): string | null {
+  const value = change.meta?.[key];
+  return typeof value === "string" && value ? value : null;
+}
+
+/**
+ * Ảnh trước và sau của một thay đổi ảnh (specs/correction-photo-preview), để người duyệt nhìn
+ * thấy ảnh thật. Yêu cầu gửi trước khi `meta.previousPhotoPublicId` được lưu thì tra ảnh cũ
+ * theo mã băm (`legacyPhotos`).
+ */
+/** Link xem ảnh; lỗi cấu hình kho ảnh thì chỉ mất ảnh xem trước, không hỏng cả danh sách. */
+function photoUrl(publicId: string | null): string | null {
+  try {
+    return recordPhotoUrl(publicId);
+  } catch {
+    return null;
+  }
+}
+
+function withPhotoUrls(
+  change: StoredChange,
+  legacyPhotos?: ReadonlyMap<string, string>,
+): RecordCorrectionChangeResponseDTO {
+  if (change.field !== "photoHash") return change;
+  const previous =
+    metaText(change, "previousPhotoPublicId") ??
+    (change.from ? (legacyPhotos?.get(change.from) ?? null) : null);
+  return {
+    ...change,
+    fromPhotoUrl: change.from ? photoUrl(previous) : null,
+    toPhotoUrl: change.to ? photoUrl(metaText(change, "photoPublicId")) : null,
+  };
+}
+
 function toDTO(
   row: CorrectionRow,
   actor: AuthPrincipal,
   approvalBlockedReason: string | null = null,
+  legacyPhotos?: ReadonlyMap<string, string>,
 ): RecordCorrectionResponseDTO {
   const isSupplier = row.kind === "DELIVERY_DECLARATION";
   const canApprove = isSupplier
@@ -343,7 +379,9 @@ function toDTO(
     sealedAt: sealedAtOf(row),
     status: row.status as RecordCorrectionStatus,
     reason: row.reason,
-    changes: storedChanges(row.changes),
+    changes: storedChanges(row.changes).map((change) =>
+      withPhotoUrls(change, legacyPhotos),
+    ),
     requestedBy: row.requestedBy,
     requestedAt: row.requestedAt.toISOString(),
     decidedBy: row.decidedBy,
@@ -812,6 +850,7 @@ export function createRecordCorrectionService(
         meta: {
           photoPublicId: nextPhotoPublicId,
           photoHash: nextPhotoHash,
+          previousPhotoPublicId: approval.photoPublicId ?? null,
         },
       });
     }
@@ -982,6 +1021,7 @@ export function createRecordCorrectionService(
         meta: {
           photoPublicId: photo.photoPublicId,
           photoHash: photo.photoHash,
+          previousPhotoPublicId: sample.photoPublicId ?? null,
         },
       });
     }
@@ -1565,7 +1605,26 @@ export function createRecordCorrectionService(
     const blocked = await Promise.all(
       rows.map((row) => approvalBlocker(db, row)),
     );
-    return rows.map((row, i) => toDTO(row, principal, blocked[i]));
+    const legacy = rows.flatMap((row) =>
+      storedChanges(row.changes)
+        .filter(
+          (change) =>
+            change.field === "photoHash" &&
+            change.from &&
+            !metaText(change, "previousPhotoPublicId"),
+        )
+        .map((change) => ({
+          deliveryId: row.deliveryId,
+          sampleId: row.retainedFoodSampleId,
+          photoHash: change.from as string,
+        })),
+    );
+    const legacyPhotos = legacy.length
+      ? await repository.findPhotoPublicIds(db, legacy)
+      : undefined;
+    return rows.map((row, i) =>
+      toDTO(row, principal, blocked[i], legacyPhotos),
+    );
   }
 
   async function createSupplierCorrection(

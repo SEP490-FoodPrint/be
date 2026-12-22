@@ -341,33 +341,46 @@ export interface FoodSafetyIncidentMealOptionsResponseDTO {
 }
 
 /**
- * GĐ2: Cây truy xuất bất biến dựng từ snapshot mới nhất. specs/incident-sample-assessment:
- * thêm tầng `RETAINED_SAMPLE` giữa `COOKING_BATCH` và `INGREDIENT_LOT`. specs/update-tree-map:
- * `SUPPLIER`, `SOURCE_FACILITY` chỉ có dưới lô nguyên nhân khi hồ sơ có kết quả.
+ * specs/incident-trace-after-publish: hai cây có gốc `RETAINED_SAMPLE`.
+ * `affectedClassTree`: mẫu lưu → mẻ nấu → món ăn → bữa ăn → lớp học.
+ * `violatingLotTree`: mẫu lưu → nguyên liệu → NCC → nguồn cung (hai tầng cuối chỉ có sau kết quả).
  */
 export type TraceTreeNodeTypeDTO =
-  | "CLASS"
-  | "MEAL"
-  | "DISH"
-  | "COOKING_BATCH"
   | "RETAINED_SAMPLE"
-  | "INGREDIENT_LOT"
+  | "COOKING_BATCH"
+  | "DISH"
+  | "MEAL"
+  | "CLASS"
+  | "INGREDIENT"
   | "SUPPLIER"
   | "SOURCE_FACILITY";
+
+export interface TraceTreeLotDTO {
+  id: string;
+  lotCode: string;
+  quantityUsed: string;
+  unit: string;
+  expiryDate: string | null;
+}
 
 export interface TraceTreeNodeDTO {
   type: TraceTreeNodeTypeDTO;
   id: string;
   label: string;
   meta?: Record<string, unknown>;
+  /** CLASS: số suất của món này nhận từ mẻ nấu này. */
   portionCount?: number;
+  /** CLASS: suất ăn có trong phiếu báo cáo; `false` là lớp khác ăn chung mẻ. */
+  reported?: boolean;
+  /** INGREDIENT, SUPPLIER: các lô của nút; sau kết quả chỉ gồm lô nguyên nhân. */
+  lots?: TraceTreeLotDTO[];
+  /** Chính đối tượng này được kết luận là nguyên nhân; không lan theo đường đi. */
   flagged: boolean;
-  directCulprit?: boolean;
   suspended?: boolean;
   /** RETAINED_SAMPLE: món trong mẻ nấu có mẫu lưu theo snapshot. */
   hasRetainedSample?: boolean;
   retainedSampleStatus?: "STORED" | "DISPOSED" | null;
-  /** RETAINED_SAMPLE: `null` khi hồ sơ chưa có kết quả hoặc chưa xác nhận. */
+  /** RETAINED_SAMPLE: `null` khi hồ sơ chưa có kết quả hoặc hồ sơ cũ không có xác nhận. */
   assessmentStatus?: "NO_ISSUE" | "HAS_ISSUE" | null;
   assessmentDescription?: string | null;
   children: TraceTreeNodeDTO[];
@@ -383,7 +396,8 @@ export interface FoodSafetyIncidentTraceTreeResponseDTO {
   exposedPortionCount: number;
   culpritsVisible: boolean;
   culprits: FoodSafetyIncidentCulpritDTO[];
-  nodes: TraceTreeNodeDTO[];
+  affectedClassTree: TraceTreeNodeDTO[];
+  violatingLotTree: TraceTreeNodeDTO[];
 }
 
 /** GĐ2: Trường liên đới 3 mức trên toàn hệ thống. */
