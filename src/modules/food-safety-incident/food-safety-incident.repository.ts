@@ -406,6 +406,25 @@ const traceTreeIncidentSelect = {
   },
 } as const satisfies Prisma.FoodSafetyIncidentSelect;
 
+/** specs/incident-trace-after-publish (FR-004): lớp nhận món từ một mẻ nấu. */
+const batchDishServingSelect = {
+  mealAllocationId: true,
+  cookingBatchId: true,
+  dishId: true,
+  allocatedPortions: true,
+  MealAllocation: {
+    select: {
+      DailyMealPortion: {
+        select: {
+          mealDate: true,
+          ...mealCodeSelect,
+          Class: { select: { id: true, name: true } },
+        },
+      },
+    },
+  },
+} as const satisfies Prisma.MealAllocationBatchSelect;
+
 const relatedSchoolDeliveryItemSelect = {
   id: true,
   ingredientId: true,
@@ -488,6 +507,9 @@ export type OfficerIncidentTarget = {
 export type TraceSourceRow = Prisma.FoodSafetyIncidentAllocationGetPayload<{
   select: typeof traceSourceSelect;
 }>;
+export type BatchDishServingRow = Prisma.MealAllocationBatchGetPayload<{
+  select: typeof batchDishServingSelect;
+}>;
 export type IncidentTraceSnapshotRow =
   Prisma.FoodSafetyIncidentTraceSnapshotGetPayload<{
     select: typeof incidentSnapshotSelect;
@@ -568,6 +590,31 @@ export function createFoodSafetyIncidentRepository(connect = getPrisma) {
       return db.foodSafetyIncident.findFirst({
         where: { AND: [{ id }, scope] },
         select: traceTreeIncidentSelect,
+      });
+    },
+    /** Mọi suất ăn đã phát trong trường nhận món từ các (mẻ nấu, món) cho trước. */
+    findBatchDishServings(
+      db: Pick<Tx, "mealAllocationBatch">,
+      schoolId: string,
+      batchDishes: readonly { cookingBatchId: string; dishId: string }[],
+    ): Promise<BatchDishServingRow[]> {
+      return db.mealAllocationBatch.findMany({
+        where: {
+          OR: batchDishes.map(({ cookingBatchId, dishId }) => ({
+            cookingBatchId,
+            dishId,
+          })),
+          MealAllocation: {
+            status: { in: ["DISTRIBUTED", "FINALIZED"] },
+            DailyMealPortion: { Class: { schoolId } },
+          },
+        },
+        select: batchDishServingSelect,
+        orderBy: [
+          { cookingBatchId: "asc" },
+          { dishId: "asc" },
+          { mealAllocationId: "asc" },
+        ],
       });
     },
     async lockIncident(tx: Tx, id: string): Promise<void> {

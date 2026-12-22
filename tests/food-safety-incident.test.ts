@@ -975,7 +975,7 @@ void test("trace payload: MISSING without allocations, COMPLETE with full chain,
   ]);
 });
 
-void test("trace snapshot read: reporters 403, missing 404, hash recomputed", async () => {
+void test("trace snapshot read: reporters 403, board 409 before the result, missing 404, hash recomputed", async () => {
   assert.deepEqual(
     validateFoodSafetyIncidentSnapshotParams({ id: incidentId, version: "2" }),
     { id: incidentId, version: 2 },
@@ -1042,6 +1042,16 @@ void test("trace snapshot read: reporters 403, missing 404, hash recomputed", as
   const concluded = await readWith("INSPECTION_COMPLETED", [culprit]);
   assert.deepEqual(concluded.payload.suppliers, [supplier]);
   assert.equal(concluded.hashMatches, true);
+  // specs/incident-trace-after-publish (FR-001): BGH chỉ đọc được sau khi ATTP công bố kết quả.
+  const readAsBoard = (incidentStatus: string) =>
+    setup(board, {
+      snapshot: {
+        ...row,
+        Incident: { status: incidentStatus, culprits: [] },
+      } as unknown as IncidentTraceSnapshotRow,
+    }).service.getTraceSnapshot(incidentId, 1, board);
+  await assert.rejects(readAsBoard("UNDER_INSPECTION"), status(409));
+  assert.equal((await readAsBoard("INSPECTION_COMPLETED")).hashMatches, true);
   const tampered = await setup(officer, {
     snapshot: { ...row, payloadHash: `0x${"0".repeat(64)}` },
   }).service.getTraceSnapshot(incidentId, 1, officer);
