@@ -763,6 +763,7 @@ export function createBlockchainProofRepository() {
           dishes: {
             select: {
               dishId: true,
+              Dish: { select: { name: true } },
               plannedPortions: true,
               menuDishes: {
                 select: { menuDayId: true, plannedPortions: true },

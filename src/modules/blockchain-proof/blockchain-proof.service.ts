@@ -59,6 +59,7 @@ import {
 } from "./blockchain-proof.lookup";
 import {
   buildCookingCompletedPayload,
+  DISH_NAME_VERSIONS,
   buildDeliveryDeclaredPayload,
   buildDeliveryInspectedPayload,
   buildMealDistributedPayload,
@@ -648,6 +649,8 @@ export function createBlockchainProofService(
     row: Batch,
     hashFor: (lot: Batch["cookingBatchLots"][number]) => string | null,
     proofIdFor?: (lot: Batch["cookingBatchLots"][number]) => string | null,
+    // v4 seals each dish name; older anchored proofs must re-hash without it.
+    withDishNames = false,
   ) => {
     const proofIds = proofIdFor
       ? new Map(
@@ -659,6 +662,8 @@ export function createBlockchainProofService(
       : null;
     return buildCookingCompletedPayload({
       ...row,
+      dishes: row.dishes.map((dish) => ({ ...dish, name: dish.Dish.name })),
+      withDishNames,
       ...(proofIds
         ? {
             refs: {
@@ -1388,6 +1393,7 @@ export function createBlockchainProofService(
               anchored.get(`${lot.ingredientLotId}|${lot.dishId}`)?.proofId ??
               null
           : undefined,
+        anchoredV >= DISH_NAME_VERSIONS.COOKING_COMPLETED,
       );
     }
     const sample = await repo.readSample(db, row.recordId);
@@ -1682,6 +1688,7 @@ export function createBlockchainProofService(
               (lot) =>
                 hashes.get(lot.IngredientLot.DeliveryItem.deliveryId)
                   ?.proofId ?? null,
+              true,
             ),
             actorId,
           ),
@@ -1812,6 +1819,7 @@ export function createBlockchainProofService(
             batch,
             (lot) => deliveryOf(lot)?.hash ?? null,
             (lot) => deliveryOf(lot)?.proofId ?? null,
+            true,
           ),
         ),
       );

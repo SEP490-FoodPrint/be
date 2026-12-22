@@ -222,6 +222,8 @@ const FIELDS: Record<string, [label: string, kind: Kind]> = {
   batchCode: ["Mã mẻ", "text"],
   mealType: ["Bữa", "text"],
   cookingMode: ["Cách nấu", "text"],
+  // Chỉ món mang `name` trong payload (cooking v4, specs/snapshot-dish-name).
+  name: ["Tên món", "text"],
   creationMode: ["Cách tạo phiếu", "text"],
   storageLocation: ["Vị trí lưu mẫu", "text"],
   disposalNote: ["Ghi chú huỷ mẫu", "text"],

@@ -22,6 +22,10 @@ export const SOURCE_REF_VERSIONS = {
   SAMPLE_DISPOSED: 2,
   MEAL_DISTRIBUTED: 3,
 } as const;
+/** First format that also seals each dish's name (specs/snapshot-dish-name). */
+export const DISH_NAME_VERSIONS = {
+  COOKING_COMPLETED: 4,
+} as const;
 export const HASH_ALGORITHM = "KECCAK-256";
 
 type DecimalLike = { toFixed(decimalPlaces: number): string };
@@ -394,6 +398,8 @@ export type CookingCompletedInput = MealCodeSource & {
   completedByUserId: string | null;
   dishes: {
     dishId: string;
+    /** Tên món lúc nấu; chỉ ghi vào payload từ v4 (withDishNames). */
+    name?: string;
     plannedPortions: number | DecimalLike | null;
     /** Thực đơn lô phục vụ (cooking-batch-shared-planning); chỉ ghi vào payload khi có từ 2 thực đơn. */
     menuDishes?: {
@@ -417,6 +423,8 @@ export type CookingCompletedInput = MealCodeSource & {
       dishId: string;
     }) => string | null;
   };
+  /** Present with refs → v4: each dish also seals its name. */
+  withDishNames?: boolean;
 };
 
 export function buildCookingCompletedPayload(
@@ -441,7 +449,9 @@ export function buildCookingCompletedPayload(
   const shared = new Set(menus.map((row) => row.menuDayId)).size > 1;
   return {
     v: input.refs
-      ? SOURCE_REF_VERSIONS.COOKING_COMPLETED
+      ? input.withDishNames
+        ? DISH_NAME_VERSIONS.COOKING_COMPLETED
+        : SOURCE_REF_VERSIONS.COOKING_COMPLETED
       : shared
         ? 2
         : PAYLOAD_VERSION,
@@ -459,6 +469,9 @@ export function buildCookingCompletedPayload(
       .sort(byKey((dish) => dish.dishId))
       .map((dish) => ({
         dishId: dish.dishId,
+        ...(input.refs && input.withDishNames
+          ? { name: dish.name ?? null }
+          : {}),
         plannedPortions: portionValue(dish.plannedPortions),
       })),
     lots: [...input.lots]
