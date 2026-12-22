@@ -170,9 +170,9 @@ export interface FoodSafetyIncidentFullDetailDTO extends Omit<
   }[];
   traceCompleteness: TraceCompletenessDTO | null;
   traceSnapshots: FoodSafetyIncidentTraceSnapshotSummaryDTO[];
+  /** Bữa nghi ngờ đã gắn; không trả trạng thái phát (luôn là đã phát khi gắn). */
   allocations: {
     mealAllocationId: string;
-    status: "ALLOCATED" | "DISTRIBUTED" | "FINALIZED" | "CANCELLED";
     mealDate: string;
     mealType: string;
     mealName: string | null;

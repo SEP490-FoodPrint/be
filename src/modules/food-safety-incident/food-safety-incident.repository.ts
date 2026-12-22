@@ -296,7 +296,6 @@ const detailSelect = {
       mealAllocationId: true,
       MealAllocation: {
         select: {
-          status: true,
           DailyMealPortion: {
             select: {
               mealDate: true,
