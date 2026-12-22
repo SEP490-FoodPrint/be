@@ -5,7 +5,11 @@ import {
   type PolicySubject,
   type ProofPolicyGate,
 } from "../school-blockchain-policy/school-blockchain-policy.service";
-import { id as keccakId, type ContractTransactionResponse } from "ethers";
+import {
+  id as keccakId,
+  isError,
+  type ContractTransactionResponse,
+} from "ethers";
 import type { PrismaClient, Prisma } from "../../generated/prisma/client";
 import type { AuthPrincipal } from "../../types/auth";
 import {
@@ -16,8 +20,15 @@ import {
   createBlockchainProvider,
   getContractInstance,
   loadDeployment,
+  loadVaultDeployment,
   readHashFromChain,
 } from "../../utils/blockchain";
+import {
+  loadSealConfig,
+  openSealed,
+  sealSnapshot,
+  type SealConfig,
+} from "../../utils/snapshot-seal";
 import { getPrisma } from "../../utils/database";
 import { HttpError } from "../../utils/http-error";
 import {
@@ -176,6 +187,13 @@ export type ProofChain = {
     | { state: "pending" }
     | { state: "missing" }
   >;
+  /**
+   * Sends the encrypted snapshot to the vault (specs/blockchain-sealed-snapshot FR-004).
+   * "ALREADY" when this record was sealed before. Absent on chains without a vault.
+   */
+  seal?(recordId: string, blob: string): Promise<"SEALED" | "ALREADY">;
+  /** The sealed blob of a record, null when there is none or no vault (FR-005). */
+  readSealed?(recordId: string): Promise<string | null>;
 };
 
 /** Sepolia blocks are ~12s apart; the shared helper's 15s wait is too short. */
@@ -272,6 +290,69 @@ const defaultChain: ProofChain = {
         toContract,
         event,
       };
+    } finally {
+      provider.destroy();
+    }
+  },
+  async seal(recordId, blob) {
+    const deployment = loadVaultDeployment();
+    if (!deployment) throw new Error("Chưa cấu hình kho bản chụp.");
+    const provider = createBlockchainProvider();
+    try {
+      const { contract } = await getContractInstance(
+        provider,
+        true,
+        deployment,
+      );
+      const sealFn: (id: string, data: string) => Promise<unknown> =
+        contract.getFunction("seal");
+      try {
+        const tx = (await sealFn(
+          recordId,
+          blob,
+        )) as ContractTransactionResponse;
+        await tx.wait(1, receiptTimeoutMs());
+        return "SEALED";
+      } catch (error) {
+        if (
+          isError(error, "CALL_EXCEPTION") &&
+          error.revert?.name === "AlreadySealed"
+        )
+          return "ALREADY";
+        throw error;
+      }
+    } finally {
+      provider.destroy();
+    }
+  },
+  async readSealed(recordId) {
+    const deployment = loadVaultDeployment();
+    if (!deployment) return null;
+    const provider = createBlockchainProvider();
+    try {
+      const { contract } = await getContractInstance(
+        provider,
+        false,
+        deployment,
+      );
+      const sealedBlockFn: (id: string) => Promise<unknown> =
+        contract.getFunction("sealedBlock");
+      const block = Number(await sealedBlockFn(recordId));
+      if (!Number.isSafeInteger(block) || block <= 0) return null;
+      const logs = await contract.queryFilter(
+        contract.filters.SnapshotSealed(recordId),
+        block,
+        block,
+      );
+      for (const log of logs) {
+        const parsed = contract.interface.parseLog(log);
+        if (
+          parsed?.name === "SnapshotSealed" &&
+          same(String(parsed.args.recordId), recordId)
+        )
+          return String(parsed.args.blob);
+      }
+      return null;
     } finally {
       provider.destroy();
     }
@@ -469,6 +550,8 @@ export type BlockchainProofOptions = {
   now?: () => Date;
   warn?: (message: string) => void;
   readDocument?: DocumentReader;
+  /** Snapshot encryption (specs/blockchain-sealed-snapshot); null = feature off. */
+  sealConfig?: () => SealConfig | null;
 };
 
 export function createBlockchainProofService(
@@ -489,6 +572,7 @@ export function createBlockchainProofService(
   const now = options.now ?? (() => new Date());
   const warn = options.warn ?? ((message: string) => console.warn(message));
   const readDocument = options.readDocument ?? fetchDocument;
+  const sealConfig = options.sealConfig ?? (() => loadSealConfig());
 
   // Sending runs in the BullMQ anchor worker (one job at a time across processes, so
   // transactions never share a nonce). This process only wakes its own dispatcher.
@@ -855,7 +939,7 @@ export function createBlockchainProofService(
         : null;
       if (existing.onChainHash !== null) {
         const mined = prior?.state === "mined" ? prior : null;
-        if (same(existing.onChainHash, row.dataHash))
+        if (same(existing.onChainHash, row.dataHash)) {
           await repo.markConfirmed(db, ref.kind, ref.id, {
             transactionHash: mined ? row.transactionHash : null,
             blockNumber: mined ? BigInt(mined.blockNumber) : null,
@@ -863,7 +947,8 @@ export function createBlockchainProofService(
             recordedAt: now(),
             lastError: mined ? null : "Đã có trên chain, không rõ giao dịch",
           });
-        else
+          await sealConfirmed(row);
+        } else
           await repo.markFailed(
             db,
             ref.kind,
@@ -894,11 +979,86 @@ export function createBlockchainProofService(
           recordedAt: now(),
           lastError: null,
         });
+        await sealConfirmed(row);
       }
     } catch (error) {
       await repo.markFailed(db, ref.kind, ref.id, anchorError(error));
     }
     return repo.findVersion(db, ref.kind, ref.id, null);
+  }
+
+  /**
+   * Seals the encrypted snapshot of a proof whose hash is now confirmed
+   * (specs/blockchain-sealed-snapshot FR-004). Best effort: a failure only warns and
+   * never changes the proof, and a snapshot that no longer hashes to the proof's
+   * hash is never sealed. Returns what happened, for the backfill script.
+   */
+  async function sealConfirmed(
+    row: Pick<VersionRow, "id" | "snapshot" | "dataHash">,
+  ): Promise<"SEALED" | "ALREADY" | "DRIFTED" | "OFF" | "FAILED"> {
+    const config = sealConfig();
+    if (!config || !chain.seal) return "OFF";
+    const snapshot = asPayload(row.snapshot);
+    if (!same(hashPayload(snapshot), row.dataHash)) {
+      warn(
+        `[BlockchainProof] Bản chụp của bằng chứng ${row.id} không còn khớp mã băm; không niêm phong.`,
+      );
+      return "DRIFTED";
+    }
+    const recordId = proofRecordId(row.id);
+    try {
+      return await chain.seal(
+        recordId,
+        sealSnapshot(recordId, snapshot, config),
+      );
+    } catch {
+      warn(
+        `[BlockchainProof] Chưa niêm phong được bản chụp của bằng chứng ${row.id}.`,
+      );
+      return "FAILED";
+    }
+  }
+
+  /**
+   * The "before" of a MISMATCH that is backed by the chain (FR-006–FR-008): the stored
+   * snapshot while its hash still matches the chain, else the sealed copy from the vault
+   * once decrypted and re-hashed to that same hash. Null when neither can be trusted.
+   */
+  async function trustedBefore(
+    row: Pick<VersionRow, "id" | "snapshot">,
+    onChainHash: string | null,
+    cache?: ChainReadCache,
+  ): Promise<{ payload: ProofPayload; source: "SNAPSHOT" | "SEALED" } | null> {
+    if (onChainHash === null) return null;
+    const snapshot = asPayload(row.snapshot);
+    if (same(hashPayload(snapshot), onChainHash))
+      return { payload: snapshot, source: "SNAPSHOT" };
+    const opened = await openedSeal(row, cache);
+    return opened && same(hashPayload(opened), onChainHash)
+      ? { payload: opened, source: "SEALED" }
+      : null;
+  }
+
+  /** The decrypted sealed snapshot of a proof, or null (no vault, no seal, bad blob). */
+  async function openedSeal(
+    row: Pick<VersionRow, "id">,
+    cache?: ChainReadCache,
+  ): Promise<ProofPayload | null> {
+    const config = sealConfig();
+    const readSealed = chain.readSealed?.bind(chain);
+    if (!config || !readSealed) return null;
+    const recordId = proofRecordId(row.id);
+    let blob: string | null;
+    try {
+      blob = await (cache
+        ? cache.sealed(recordId, () => readSealed(recordId))
+        : readSealed(recordId));
+    } catch {
+      return null;
+    }
+    if (!blob) return null;
+    const opened = openSealed(recordId, blob, config);
+    return opened ? (opened as ProofPayload) : null;
   }
 
   /**
@@ -1030,7 +1190,63 @@ export function createBlockchainProofService(
           message: offline,
         };
       }
-    return { checks: [snapshotCheck, chainCheck, transactionCheck], unchecked };
+    const sealed = await sealedCheck(row);
+    return {
+      checks: [
+        snapshotCheck,
+        chainCheck,
+        transactionCheck,
+        ...(sealed ? [sealed] : []),
+      ],
+      unchecked,
+    };
+  }
+
+  /**
+   * Whether the encrypted copy on the vault opens and hashes to the proof's hash
+   * (specs/blockchain-sealed-snapshot FR-011). Absent while the feature is off, so the
+   * lookup reads as before (D6); skipped when the proof was never sealed; a chain error
+   * is "unchecked", never a failure.
+   */
+  async function sealedCheck(
+    row: VersionRow,
+  ): Promise<BlockchainProofLookupCheckDTO | null> {
+    const config = sealConfig();
+    if (!config || !chain.readSealed) return null;
+    const recordId = proofRecordId(row.id);
+    let blob: string | null;
+    let onChainHash: string | null;
+    try {
+      blob = await chain.readSealed(recordId);
+      onChainHash = blob ? (await chain.read(recordId)).onChainHash : null;
+    } catch {
+      return {
+        key: "sealed",
+        status: "SKIPPED",
+        message: "Không kết nối được blockchain.",
+      };
+    }
+    if (!blob)
+      return {
+        key: "sealed",
+        status: "SKIPPED",
+        message: "Bằng chứng này chưa có bản chụp mã hoá trên blockchain.",
+      };
+    const opened = openSealed(recordId, blob, config);
+    // Against the chain's hash, not the stored copy: the copy may be the tampered part.
+    return opened && same(hashPayload(opened as ProofPayload), onChainHash)
+      ? {
+          key: "sealed",
+          status: "PASS",
+          message:
+            "Bản chụp mã hoá trên blockchain giải mã ra đúng dữ liệu đã niêm phong.",
+        }
+      : {
+          key: "sealed",
+          status: "FAIL",
+          message:
+            "Bản chụp mã hoá trên blockchain không giải mã được hoặc không khớp mã băm.",
+        };
   }
 
   /**
@@ -1741,6 +1957,35 @@ export function createBlockchainProofService(
     },
     /** Sends one proof. Only the anchor worker calls this (specs/blockchain-anchor-worker). */
     anchorVersion,
+    /**
+     * Seals the encrypted snapshot of every confirmed proof of this network that has none
+     * yet (specs/blockchain-sealed-snapshot FR-010). A snapshot that no longer hashes to
+     * its proof's hash is skipped, so a tampered copy is never sealed. Operations script only.
+     */
+    async sealBackfill(): Promise<
+      Record<"SEALED" | "ALREADY" | "DRIFTED" | "FAILED", number>
+    > {
+      if (!sealConfig() || !chain.seal || !chain.readSealed)
+        throw new Error("Chưa cấu hình kho bản chụp hoặc khoá mã hoá.");
+      const tally = { SEALED: 0, ALREADY: 0, DRIFTED: 0, FAILED: 0 };
+      const db = await connect();
+      for (const row of await repo.listConfirmedForSeal(db, network())) {
+        let existing: string | null;
+        try {
+          existing = await chain.readSealed(proofRecordId(row.id));
+        } catch {
+          tally.FAILED += 1;
+          continue;
+        }
+        if (existing) {
+          tally.ALREADY += 1;
+          continue;
+        }
+        const outcome = await sealConfirmed(row);
+        if (outcome !== "OFF") tally[outcome] += 1;
+      }
+      return tally;
+    },
     /** The anchor runtime of this process listens here; returns an unsubscribe. */
     onAnchorScheduled(listener: () => void): () => void {
       wakeListeners.add(listener);
@@ -2703,13 +2948,24 @@ export function createBlockchainProofService(
       chainUnreachable = true;
     }
 
+    // Only a "before" the chain vouches for may name what changed (FR-008).
+    const before =
+      current !== null &&
+      recomputedHash !== null &&
+      onChainHash !== null &&
+      !same(recomputedHash, onChainHash)
+        ? await trustedBefore(row, onChainHash, cache)
+        : null;
     const result = classifyData({
       recomputedHash,
       onChainHash,
       storedHash: row.dataHash,
       basis: meta.basis,
       changedFields:
-        current === null ? [] : changedFields(asPayload(row.snapshot), current),
+        current === null || before === null
+          ? []
+          : changedFields(before.payload, current),
+      beforeUnknown: before === null,
       transactionCheck,
       chainUnreachable,
       unapprovedCorrection:
@@ -2725,7 +2981,7 @@ export function createBlockchainProofService(
     if (result.dataResult !== "MISMATCH" || current === null) return result;
     return {
       ...result,
-      ...(await differencesOf(db, row, current, onChainHash)),
+      ...(await differencesOf(db, current, before)),
     };
   }
 
@@ -2737,12 +2993,16 @@ export function createBlockchainProofService(
    */
   async function differencesOf(
     db: Tx,
-    row: VersionRow,
     current: ProofPayload,
-    onChainHash: string | null,
-  ): Promise<Pick<DataVerification, "differences" | "differencesTruncated">> {
-    const anchored = asPayload(row.snapshot);
-    if (!same(hashPayload(anchored), onChainHash)) return { differences: null };
+    before: { payload: ProofPayload; source: "SNAPSHOT" | "SEALED" } | null,
+  ): Promise<
+    Pick<
+      DataVerification,
+      "differences" | "differencesTruncated" | "differencesSource"
+    >
+  > {
+    if (!before) return { differences: null };
+    const anchored = before.payload;
     const { items, truncated } = payloadDifferences(anchored, current);
     const ids = mergeNameIds(collectNameIds(anchored), collectNameIds(current));
     for (const lotId of [
@@ -2759,6 +3019,7 @@ export function createBlockchainProofService(
     return {
       differences: describeDifferences(items, names, { anchored, current }),
       ...(truncated ? { differencesTruncated: true } : {}),
+      differencesSource: before.source,
     };
   }
   /**

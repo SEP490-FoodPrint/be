@@ -54,11 +54,26 @@ export function createBlockchainProvider(): JsonRpcProvider {
   return new JsonRpcProvider(rpc);
 }
 
+/**
+ * The optional snapshot vault (specs/blockchain-sealed-snapshot). Null when not
+ * configured or its deployment file is missing: the feature is simply off (D6).
+ */
+export function loadVaultDeployment(
+  configuredPath: string | undefined = process.env
+    .BLOCKCHAIN_SNAPSHOT_VAULT_DEPLOYMENT_PATH,
+): DeploymentInfo | null {
+  const path = configuredPath?.trim();
+  if (!path) return null;
+  const filePath = resolve(process.cwd(), path);
+  if (!existsSync(filePath)) return null;
+  return deploymentSchema.parse(JSON.parse(readFileSync(filePath, "utf8")));
+}
+
 export async function getContractInstance(
   provider: JsonRpcProvider,
   withSigner = false,
+  deployment: DeploymentInfo = loadDeployment(),
 ) {
-  const deployment = loadDeployment();
   const network = await provider.getNetwork();
 
   if (Number(network.chainId) !== deployment.chainId) {
