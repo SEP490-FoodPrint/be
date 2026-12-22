@@ -11,6 +11,7 @@ import { createSchoolMealRouter } from "../src/modules/school-meal/school-meal.r
 import { createSchoolMealService } from "../src/modules/school-meal/school-meal.service";
 import {
   validateSchoolMealCreate,
+  validateSchoolMealQuery,
   validateSchoolMealUpdate,
 } from "../src/modules/school-meal/school-meal.validation";
 import { createApiRouter } from "../src/routes";
@@ -315,6 +316,7 @@ void test("TC19-3: create trims the name, allocates code and ranks by serving ti
     sortOrder: 1,
     isActive: true,
     inUse: false,
+    isDeleted: false,
   });
   assert.equal("isRequired" in result, false);
   assert.equal("isRequired" in mealWrites[0].data, false);
@@ -991,4 +993,30 @@ void test("không còn bữa mặc định: Trưa, Xế dừng hoặc xóa đư�
     rows.find((row) => row.id === servedAfternoon.id)?.deletedAt instanceof
       Date,
   );
+});
+
+void test("includeDeleted=true trả cả bữa đã xóa để hiển thị tên của dữ liệu cũ", async () => {
+  const deletedBreakfast = meal(3, "MEAL_3", "Bữa sáng", {
+    deletedAt: new Date("2026-12-01T00:00:00.000Z"),
+  });
+  const { service } = fakeDatabase([lunch, afternoon, deletedBreakfast]);
+  // Mặc định: chỉ bữa chưa xóa (màn Khung giờ vận hành, ô chọn bữa).
+  assert.deepEqual(
+    (await service.list(teacher)).map(({ code }) => code),
+    ["LUNCH", "AFTERNOON"],
+  );
+  const all = await service.list(teacher, { includeDeleted: true });
+  const deleted = all.find(({ code }) => code === "MEAL_3");
+  assert.equal(all.length, 3);
+  assert.equal(deleted?.name, "Bữa sáng");
+  assert.equal(deleted?.isDeleted, true);
+  assert.equal(deleted?.inUse, false);
+  assert.ok(
+    all.filter(({ code }) => code !== "MEAL_3").every((row) => !row.isDeleted),
+  );
+  assert.deepEqual(validateSchoolMealQuery({}), { includeDeleted: false });
+  assert.deepEqual(validateSchoolMealQuery({ includeDeleted: "true" }), {
+    includeDeleted: true,
+  });
+  assert.throws(() => validateSchoolMealQuery({ includeDeleted: "yes" }));
 });

@@ -18,8 +18,8 @@ export function createSchoolMealController(service: SchoolMealService) {
       sendSuccess(res, meals, "Lấy danh sách bữa ăn quá giờ thành công.");
     }),
     list: asyncHandler(async (req, res) => {
-      validateSchoolMealQuery(req.query);
-      const meals = await service.list(requirePrincipal(req));
+      const query = validateSchoolMealQuery(req.query);
+      const meals = await service.list(requirePrincipal(req), query);
       sendSuccess(res, meals, "Lấy danh sách bữa ăn thành công.");
     }),
     create: asyncHandler(async (req, res) => {
