@@ -466,21 +466,14 @@ export function describeDifferences(
 }
 
 /**
- * What a page without a login may show: which part changed, never the values and never the
- * payload key. Two changes to the same part read as one line.
+ * What a page without a login may show: each change with its sealed and current value, so
+ * parents see what was edited (specs/public-verification-values, reversing the label-only
+ * rule of specs/verification-differences). Only the payload key is taken out.
  */
 export function publicDifferences(
   differences: DataDifference[],
 ): DataDifference[] {
-  const seen = new Set<string>();
-  const out: DataDifference[] = [];
-  for (const item of differences) {
-    const key = `${item.subject ?? ""}|${item.label}|${item.change}`;
-    if (seen.has(key)) continue;
-    seen.add(key);
-    out.push({ ...item, field: null, before: null, after: null });
-  }
-  return out;
+  return differences.map((item) => ({ ...item, field: null }));
 }
 
 /** Lot ids a payload's `materials` mention; `collectNameIds` does not look there. */

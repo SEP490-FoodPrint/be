@@ -195,41 +195,29 @@ void test("quá nhiều thay đổi thì cắt ở giới hạn và báo truncat
   assert.equal(truncated, true);
 });
 
-void test("trang công khai chỉ thấy phần nào bị sửa: không giá trị, không tên cột, không lặp dòng", () => {
+void test("trang công khai thấy phần nào bị sửa kèm giá trị trước và sau, không tên cột", () => {
   const current = inspection();
   current.items[0].actualQuantity = "16.000";
   current.items[0].lots[0].receivedQuantity = "16.000";
-  current.items[0].lots[0].unit = "g";
-  const shown = publicDifferences(describe(inspection(), current));
-  assert.deepEqual(shown, [
-    {
-      subject: "Gạo tẻ",
-      field: null,
-      label: "Số lượng giao",
-      change: "CHANGED",
-      before: null,
-      after: null,
-    },
-    {
-      subject: "Gạo tẻ · lô LO-GAOTE-01",
-      field: null,
-      label: "Số lượng nhận",
-      change: "CHANGED",
-      before: null,
-      after: null,
-    },
-    {
-      subject: "Gạo tẻ · lô LO-GAOTE-01",
-      field: null,
-      label: "Đơn vị",
-      change: "CHANGED",
-      before: null,
-      after: null,
-    },
-  ]);
+  const all = describe(inspection(), current);
+  const shown = publicDifferences(all);
+  assert.equal(shown.length, all.length);
+  assert.ok(shown.every((item) => item.field === null));
+  assert.deepEqual(
+    shown.map((item) => [item.subject, item.label, item.before, item.after]),
+    all.map((item) => [item.subject, item.label, item.before, item.after]),
+  );
+  assert.ok(
+    shown.some(
+      (item) =>
+        item.label === "Số lượng giao" &&
+        item.before !== null &&
+        item.after !== null,
+    ),
+  );
 });
 
-void test("publicVerification bỏ giá trị thay đổi, giữ null (không xác định) và không thêm khoá khi không có", () => {
+void test("publicVerification giữ giá trị thay đổi, bỏ tên cột; giữ null (không xác định) và không thêm khoá khi không có", () => {
   const base = classifyData({
     recomputedHash: "0x1",
     onChainHash: "0x2",
@@ -256,8 +244,8 @@ void test("publicVerification bỏ giá trị thay đổi, giữ null (không x�
       field: null,
       label: "Số lượng giao",
       change: "CHANGED",
-      before: null,
-      after: null,
+      before: "15 kg",
+      after: "16 kg",
     },
   ]);
   assert.deepEqual(known.changedFields, []);
