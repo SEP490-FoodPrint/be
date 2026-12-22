@@ -314,7 +314,6 @@ void test("TC19-3: create trims the name, allocates code and ranks by serving ti
     servingEnd: "08:00",
     sortOrder: 1,
     isActive: true,
-    isDefault: false,
     inUse: false,
   });
   assert.equal("isRequired" in result, false);
@@ -394,7 +393,6 @@ void test("TC19-4: locks used and default meals, isolates tenants and soft-delet
   );
   await assert.rejects(patch(used.id, { name: "Tên mới" }), usedError);
   await assert.rejects(service.remove(used.id, board), usedError);
-  await assert.rejects(service.remove(lunch.id, board), isHttp(409));
   // Bữa đang có trong thực đơn từ tuần này trở đi: không dừng được.
   await assert.rejects(
     patch(used.id, { isActive: false }),
@@ -506,11 +504,11 @@ void test("GET sorts and projects school meals, with inUse through Friday in Vi�
   );
   const friday = await service.list(teacher);
   assert.deepEqual(
-    friday.map(({ code, isDefault, inUse }) => [code, isDefault, inUse]),
+    friday.map(({ code, inUse }) => [code, inUse]),
     [
-      ["AFTERNOON", true, false],
-      ["LUNCH", true, true],
-      ["MEAL_3", false, false],
+      ["AFTERNOON", false],
+      ["LUNCH", true],
+      ["MEAL_3", false],
     ],
   );
   assert.equal(
@@ -645,13 +643,6 @@ void test("TC19-5: router requires management permission for writes and school s
     403,
   );
   actor = board;
-  // Bữa mặc định được dừng (kiểm tra ở test "dừng hẳn bữa mặc định…") nhưng vẫn không xóa được.
-  for (const defaultMeal of [lunch, afternoon]) {
-    assert.equal(
-      (await fetch(`${path}/${defaultMeal.id}`, { method: "DELETE" })).status,
-      409,
-    );
-  }
   assert.equal(mealWrites.length, 0);
   const patchedAfternoon = await fetch(
     `${path}/${afternoon.id}`,
@@ -972,30 +963,32 @@ void test("D9: insert, reschedule and remove rank all non-deleted meals by servi
   assert.deepEqual(ranks(), [1, 2, 3, 99, 1]);
 });
 
-void test("dừng hẳn bữa mặc định khi chưa có thực đơn tới, bật lại được và luôn còn ít nhất một bữa", async () => {
+void test("không còn bữa mặc định: Trưa, Xế dừng hoặc xóa được, trường luôn còn ít nhất một bữa", async () => {
   const servedAfternoon = {
     ...afternoon,
     servingStart: time("14:30"),
     servingEnd: time("15:00"),
   };
-  const { service } = fakeDatabase([lunch, servedAfternoon]);
+  const { service, rows } = fakeDatabase([lunch, servedAfternoon]);
   const patch = (id: string, body: unknown) =>
     service.update(id, validateSchoolMealUpdate(body), board);
-  // Bữa mặc định (Xế) được dừng khi không có thực đơn từ tuần hiện tại trở đi dùng bữa này.
+  // Bữa Xế được dừng khi không có thực đơn từ tuần hiện tại trở đi dùng bữa này.
   assert.equal(
-    (await patch(afternoon.id, { isActive: false })).isActive,
+    (await patch(servedAfternoon.id, { isActive: false })).isActive,
     false,
   );
-  // Dừng bữa còn lại cuối cùng: bị chặn.
-  await assert.rejects(
-    patch(lunch.id, { isActive: false }),
-    isHttp(409, /ít nhất một bữa đang hoạt động/),
-  );
-  // Bật lại bữa đã dừng.
+  // Dừng hoặc xóa bữa đang hoạt động cuối cùng: bị chặn.
+  const lastMeal = isHttp(409, /ít nhất một bữa đang hoạt động/);
+  await assert.rejects(patch(lunch.id, { isActive: false }), lastMeal);
+  await assert.rejects(service.remove(lunch.id, board), lastMeal);
+  // Bật lại rồi xóa bữa Xế (trước đây là bữa mặc định).
   assert.equal(
     (await patch(servedAfternoon.id, { isActive: true })).isActive,
     true,
   );
-  // Xóa bữa mặc định vẫn bị chặn.
-  await assert.rejects(service.remove(servedAfternoon.id, board), isHttp(409));
+  await service.remove(servedAfternoon.id, board);
+  assert.ok(
+    rows.find((row) => row.id === servedAfternoon.id)?.deletedAt instanceof
+      Date,
+  );
 });
