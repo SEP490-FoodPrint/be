@@ -393,6 +393,8 @@ async function demandContext(
   const roundDishes = new Set(occurrences.map(({ dishId }) => dishId));
   const consumerDish = new Map<string, string>();
   const consumerMeal = new Map<string, string>();
+  // Đợt 2: người dùng (món × bữa) không có suất Đợt 1, vd. món riêng cho nhóm dị ứng (FR-003).
+  const onlyBatch2 = new Set<string>();
   const entryUnits = new Map<string, string>();
   for (const meal of meals.values()) {
     const menu = await kitchenRepository.findPlanMeal(
@@ -446,6 +448,8 @@ async function demandContext(
       );
       consumerDish.set(key, dish.dishId);
       consumerMeal.set(key, meal.mealType);
+      if (round.batchNo === 2 && dishPortions > 0 && dishRound1Portions <= 0)
+        onlyBatch2.add(key);
       for (const line of lines) {
         if (shared.has(line.ingredientEntryId)) continue;
         entryUnits.set(line.ingredientEntryId, line.unit);
@@ -515,7 +519,22 @@ async function demandContext(
               .map(([key]) => key),
           ),
         )
-      : undefined;
+      : // Đợt 2 nấu chung: đơn Đợt 2 đã đặt thêm mẫu cho món chỉ có mẻ Đợt 2 (specs/batch1-min-unit-allergy-plan
+        // FR-003); giữ trước suất + mẫu cho mẻ nhỏ đó, người dùng khác chia theo nhu cầu như cũ.
+        round.batchNo === 2 &&
+          onlyBatch2.size &&
+          (await samples.cookingMode(tx, schoolId)) === "COMBINE_LOTS"
+        ? await smallBatchReservations(
+            tx,
+            schoolId,
+            demands,
+            consumerDish,
+            entryUnits,
+            new Set(
+              [...consumerDish.keys()].filter((key) => !onlyBatch2.has(key)),
+            ),
+          )
+        : undefined;
   return { ...context, demands, reserved };
 }
 
@@ -1350,6 +1369,9 @@ export async function planRoundDish(
   let skippedBatch1Planned = false;
   // Đợt 2: món đã đủ suất ở Đợt 1 (vd. suất riêng ít) thì không còn gì để lập.
   let coveredByBatch1 = false;
+  // Đợt 1: món chỉ của nhóm suất riêng (dị ứng) có 0 suất vì dị ứng tính ở Đợt 2; Đợt 2 lập mẻ cho món
+  // (specs/batch1-min-unit-allergy-plan FR-002).
+  let deferredToBatch2 = false;
   for (const [index, meal] of meals.entries()) {
     const occurrence = activeOccurrences[index];
     const configuredMeal = school.schoolMeals?.find(
@@ -1385,6 +1407,7 @@ export async function planRoundDish(
     );
     if (!portions) {
       if (round.batchNo === 2) coveredByBatch1 = true;
+      else deferredToBatch2 = true;
       continue;
     }
     const writeMeal = {
@@ -1538,7 +1561,7 @@ export async function planRoundDish(
   }
   if (!plans.length) {
     if (phase === "ROUND1_NO_FRESH") return null;
-    if (skippedBatch1Planned || coveredByBatch1)
+    if (skippedBatch1Planned || coveredByBatch1 || deferredToBatch2)
       return randomUUID().replaceAll("-", "");
     throw new HttpError(409, "Chưa có số suất của đợt cho món trong thực đơn");
   }

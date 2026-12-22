@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  applyBatch1Excess,
   applyCarryOver,
+  batch1ExcessByEntry,
   applyCountRounding,
   computeFreshDemand,
   groupSplitKey,
@@ -537,12 +539,55 @@ void test("Đợt 1 làm tròn xuống, phần lẻ để dành cho Đợt 2", (
   assert.equal(item(r, "mushroom").carryOverQuantity, 0.3);
 });
 
-void test("Đợt 1 dưới 1 đơn vị: đặt 0, toàn bộ chuyển sang Đợt 2", () => {
+// specs/batch1-min-unit-allergy-plan FR-001: mẻ Đợt 1 phải có lô của mọi nguyên liệu tươi.
+void test("Đợt 1 dưới 1 đơn vị: đặt tối thiểu 1 đơn vị, phần dư Đợt 2 trừ lại", () => {
   const rec = recipes();
   rec.get(`ga:${G1}`)!.push(line("onion", "Hành", 4));
   const r = computeFreshDemand(base({ recipes: rec }));
-  assert.equal(item(r, "onion").orderQuantity, 0);
-  assert.equal(item(r, "onion").carryOverQuantity, 0.2);
+  // 50 suất × 4 g = 0,2 kg → đặt 1 kg, dư 0,8 kg, không còn phần lẻ chuyển Đợt 2.
+  assert.equal(item(r, "onion").orderQuantity, 1);
+  assert.equal(item(r, "onion").carryOverQuantity, 0);
+  assert.equal(item(r, "onion").batch1ExcessQuantity, 0.8);
+  // Nguyên liệu đủ 1 đơn vị trở lên vẫn làm tròn xuống như cũ.
+  assert.equal(item(r, "chicken").orderQuantity, 5);
+  assert.equal(item(r, "chicken").batch1ExcessQuantity, undefined);
+
+  // Đợt 2 trừ phần dư khi Đợt 1 đã đặt thật 1 kg; đơn cũ đặt 0 thì không trừ.
+  const second = base({
+    batchNo: 2,
+    recipes: rec,
+    savedBatch1: new Map([
+      [G1, 50],
+      [G2, 40],
+    ]),
+    actual: new Map([
+      [G1, 98],
+      [G2, 79],
+    ]),
+  });
+  const items = computeFreshDemand(second).items;
+  const onion2 = items.find((i) => i.ingredientEntryId === "onion")!;
+  const applied = applyBatch1Excess(
+    items,
+    batch1ExcessByEntry(second, new Map([["onion", 1]])),
+  ).find((i) => i.ingredientEntryId === "onion")!;
+  // Nhu cầu Hành Đợt 2 (0,192 kg) nhỏ hơn phần dư 0,8 kg: Đợt 2 không đặt thêm, không âm.
+  assert.equal(onion2.orderQuantity, 0.192);
+  assert.equal(applied.orderQuantity, 0);
+  assert.equal(applied.batch1ExcessQuantity, 0.192);
+  // Thịt gà không có phần dư: giữ nguyên.
+  const chicken2 = items.find((i) => i.ingredientEntryId === "chicken")!;
+  assert.equal(
+    applyBatch1Excess(items, new Map([["onion", 0.8]])).find(
+      (i) => i.ingredientEntryId === "chicken",
+    )!.orderQuantity,
+    chicken2.orderQuantity,
+  );
+  const legacy = applyBatch1Excess(
+    items,
+    batch1ExcessByEntry(second, new Map([["onion", 0]])),
+  ).find((i) => i.ingredientEntryId === "onion")!;
+  assert.equal(legacy.orderQuantity, onion2.orderQuantity);
 });
 
 void test("Đợt 2 cộng phần lẻ Đợt 1 vào lượng đặt", () => {
@@ -974,9 +1019,11 @@ void test("Đợt 1 đặt thêm phần mẫu cho món có mẻ không đủ đ�
   // Gà: 2×50 + 1×70 = 170 g ≤ 250 g mẫu -> đặt thêm 0,25 kg. Nấm của gà 70 g > 50 g: cắt được.
   // Nấm của canh: 2×10 + 15 = 35 g ≤ 50 g -> đặt thêm 0,05 kg.
   assert.equal(item("chicken").sampleExtraQuantity, 0.25);
-  assert.equal(item("chicken").orderQuantity, 0.25);
+  // Tối thiểu 1 đơn vị đã bao cả phần mẫu: 0,17 + 0,25 ≤ 1 kg → đặt 1 kg.
+  assert.equal(item("chicken").orderQuantity, 1);
+  assert.equal(item("chicken").batch1ExcessQuantity, 0.58);
   assert.equal(item("mushroom").sampleExtraQuantity, 0.05);
-  assert.equal(item("mushroom").orderQuantity, 0.05);
+  assert.equal(item("mushroom").orderQuantity, 1);
   assert.equal(item("chicken").quantity, 0.17);
 
   // Mẻ đủ lớn: không đặt thêm.
@@ -1104,6 +1151,41 @@ void test("Đợt 1 bỏ qua dị ứng, Đợt 2 đặt món riêng theo điể
   );
   assert.equal(qty(breakfast, "shrimp"), 9.8);
   assert.equal(qty(breakfast, "pork"), 0.1);
+
+  // Nấu chung: món thay thế chỉ có mẻ Đợt 2 (1 suất, 0,1 kg ≤ mẫu 0,15 kg) nên Đợt 2 đặt thêm phần mẫu;
+  // món tôm đã có mẻ Đợt 1 thì không (specs/batch1-min-unit-allergy-plan FR-003).
+  const dishSamples = new Map([
+    ["thay", [{ ingredientEntryId: "pork", gross: 150, unit: "g" }]],
+    ["tom", [{ ingredientEntryId: "shrimp", gross: 150, unit: "g" }]],
+  ]);
+  const combine = computeFreshDemand(
+    input({
+      batchNo: 2,
+      savedBatch1: new Map([[G1, 50]]),
+      actual: new Map([[G1, 99]]),
+      dishSamples,
+      batch2SampleExtras: true,
+    }),
+  );
+  const pork = combine.items.find((i) => i.ingredientEntryId === "pork")!;
+  assert.equal(pork.sampleExtraQuantity, 0.15);
+  assert.equal(pork.orderQuantity, 0.25);
+  const shrimp = combine.items.find((i) => i.ingredientEntryId === "shrimp")!;
+  assert.equal(shrimp.sampleExtraQuantity, undefined);
+  // Nấu riêng (không bật) thì không đặt thêm: NCC lấy thêm mẫu trên lô.
+  const separate = computeFreshDemand(
+    input({
+      batchNo: 2,
+      savedBatch1: new Map([[G1, 50]]),
+      actual: new Map([[G1, 99]]),
+      dishSamples,
+    }),
+  );
+  assert.equal(qty(separate, "pork"), 0.1);
+  assert.equal(
+    separate.items.find((i) => i.ingredientEntryId === "pork")!.orderQuantity,
+    0.1,
+  );
 });
 
 // Nấu riêng theo lô: bữa giữa Đợt 1 và Đợt 2 lấy mẫu trên lô (TOP_UP), Đợt 1 không đặt thêm mẫu.

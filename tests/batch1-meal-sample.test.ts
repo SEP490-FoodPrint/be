@@ -1891,3 +1891,30 @@ void test("T24-1 roundLots: lô đang giao trừ phần lấy thêm lưu mẫu; 
   assert.equal(byId.get("incoming"), "3.2");
   assert.equal(byId.get("received"), "1.2");
 });
+
+// specs/batch1-min-unit-allergy-plan FR-002: món không có suất Đợt 1 (vd. món riêng cho nhóm dị ứng, dị ứng
+// tính ở Đợt 2) thì lập mẻ Đợt 1 bỏ qua, không báo "Chưa có số suất của đợt"; Đợt 2 lập mẻ cho món.
+void test("Đợt 1: món 0 suất được bỏ qua, không lập mẻ và không báo lỗi", async () => {
+  const harness = createRoundFlowHarness({
+    hasBatch1Meal: false,
+    cookingMode: "SEPARATE_BY_LOT",
+  });
+  harness.setDeliveryReceived();
+  (
+    harness.tx as unknown as {
+      supplyBatch1GradePortion: { findMany: () => Promise<unknown[]> };
+    }
+  ).supplyBatch1GradePortion.findMany = () =>
+    Promise.resolve([{ gradeId: "grade-1", portions: 0 }]);
+  const version = await planRoundDish(
+    harness.tx,
+    harness.round1,
+    harness.occurrences.filter(
+      (o) => o.dishId === "dish-pho",
+    ) as unknown as Parameters<typeof planRoundDish>[2],
+    "system",
+    "ROUND1",
+  );
+  assert.equal(typeof version, "string");
+  assert.equal(harness.batches.length, 0);
+});

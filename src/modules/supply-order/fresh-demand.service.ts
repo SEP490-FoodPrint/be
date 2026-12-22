@@ -100,6 +100,11 @@ export type DemandItem = {
    * đã gồm trong orderQuantity; khi lập mẻ, mẫu lấy từ phần này (specs/weekly-delivery-day-edit FR-011).
    */
   sampleExtraQuantity?: number;
+  /**
+   * Đợt 1: phần đặt dư khi làm tròn lên tối thiểu 1 đơn vị (nhu cầu Đợt 1 dưới 1 đơn vị đặt), để mẻ Đợt 1 có lô
+   * của mọi nguyên liệu tươi; Đợt 2 trừ lại phần này (specs/batch1-min-unit-allergy-plan FR-001).
+   */
+  batch1ExcessQuantity?: number;
   /** Lượng đặt: Đợt 1 = floor(quantity) + sampleExtraQuantity; Đợt 2 = quantity + carryOverQuantity + sampleCompensationQuantity. */
   orderQuantity: number;
   /** True nếu đơn vị đặt thuộc nhóm đếm được (cái, quả, gói...). */
@@ -171,6 +176,11 @@ export type CalcInput = {
    * NCC đã lấy thêm phần mẫu trên từng lô (TOP_UP, specs/batch1-meal-sample-topup).
    */
   noSampleExtraMeals?: ReadonlySet<string>;
+  /**
+   * Đợt 2 nấu chung: món không có suất Đợt 1 (món riêng cho nhóm dị ứng) chỉ có mẻ Đợt 2, mẻ quá nhỏ để cắt mẫu
+   * thì Đợt 2 đặt thêm phần mẫu (specs/batch1-min-unit-allergy-plan FR-003). Nấu riêng có TOP_UP nên không cần.
+   */
+  batch2SampleExtras?: boolean;
   menus: {
     id: string;
     title: string | null;
@@ -501,7 +511,22 @@ export function computeFreshDemand(
                     NO_ALLERGY_COUNTS,
                   );
           const quantity = mul(perPortion, portions);
-          if (input.batchNo === 1 && !input.noSampleExtraMeals?.has(mealType)) {
+          const onlyBatch2 =
+            input.batchNo === 2 &&
+            input.batch2SampleExtras === true &&
+            !isFull(mealType) &&
+            (split
+              ? dishPortionsOf(
+                  split,
+                  dish.dishId,
+                  g.batch1Portions,
+                  NO_ALLERGY_COUNTS,
+                )
+              : g.batch1Portions) <= 0;
+          if (
+            (input.batchNo === 1 && !input.noSampleExtraMeals?.has(mealType)) ||
+            onlyBatch2
+          ) {
             const key = `${dish.dishId}|${mealType}|${line.ingredientEntryId}`;
             const total = dishTotals.get(key) ?? {
               dishId: dish.dishId,
@@ -552,7 +577,7 @@ export function computeFreshDemand(
   if (errors.length) throw new HttpError(422, errors.join(". "));
 
   const sampleExtras =
-    input.batchNo === 1
+    input.batchNo === 1 || input.batch2SampleExtras
       ? smallBatchSampleExtras(dishTotals, input.dishSamples)
       : new Map<string, number>();
   for (const item of items.values()) {
@@ -561,23 +586,43 @@ export function computeFreshDemand(
       // Phần bữa đặt đủ giữ nguyên (đơn vị đếm làm tròn lên) vì nấu trước khi hàng Đợt 2 về.
       const full = fullQuantity.get(item.ingredientEntryId) ?? 0;
       const half = Math.max(0, add(item.quantity, -full));
-      const whole = Math.floor(half + 1e-9);
       const fullOrder = isCountUnit(item.unit)
         ? Math.ceil(Math.max(0, full - 1e-9))
         : full;
-      item.orderQuantity = add(whole, fullOrder);
-      item.carryOverQuantity = Math.max(0, Number((half - whole).toFixed(3)));
+      const floored = Math.floor(half + 1e-9);
+      item.orderQuantity = add(floored, fullOrder);
+      item.carryOverQuantity = Math.max(0, Number((half - floored).toFixed(3)));
       const extra = sampleExtras.get(item.ingredientEntryId) ?? 0;
+      let rounded = 0;
       if (extra > 0) {
         // Đơn vị đếm làm tròn lên nguyên đơn vị; đơn vị cân đo làm tròn lên 3 chữ số.
+        rounded = isCountUnit(item.unit)
+          ? Math.ceil(extra - 1e-9)
+          : Math.ceil(extra * 1000 - 1e-6) / 1000;
+        item.sampleExtraQuantity = rounded;
+        item.orderQuantity = add(item.orderQuantity, rounded);
+      }
+      // Tối thiểu 1 đơn vị khi Đợt 1 có nhu cầu mà làm tròn xuống thành 0 (vd. 0,8 kg thịt viên) để mẻ Đợt 1
+      // luôn có lô của nguyên liệu; 1 đơn vị đã bao phần mẫu đặt thêm. Phần dư Đợt 2 trừ lại
+      // (specs/batch1-min-unit-allergy-plan FR-001).
+      if (floored === 0 && half > 1e-6 && fullOrder <= 0) {
+        const needed = add(half, rounded);
+        const order = needed <= 1 + 1e-9 ? 1 : add(rounded, 1);
+        item.orderQuantity = order;
+        item.carryOverQuantity = 0;
+        const excess = Number((order - needed).toFixed(3));
+        if (excess > 0) item.batch1ExcessQuantity = excess;
+      }
+    } else {
+      item.orderQuantity = item.quantity;
+      const extra = sampleExtras.get(item.ingredientEntryId) ?? 0;
+      if (extra > 0) {
         const rounded = isCountUnit(item.unit)
           ? Math.ceil(extra - 1e-9)
           : Math.ceil(extra * 1000 - 1e-6) / 1000;
         item.sampleExtraQuantity = rounded;
         item.orderQuantity = add(item.orderQuantity, rounded);
       }
-    } else {
-      item.orderQuantity = item.quantity;
     }
     const count = isCountUnit(item.unit);
     item.isCountUnit = count;
@@ -623,6 +668,81 @@ export function applyCarryOver(
     byEntry.set(c.ingredientEntryId, item);
   }
   return [...byEntry.values()].sort((a, b) => a.name.localeCompare(b.name));
+}
+
+/** Đợt 2: trừ phần Đợt 1 đã đặt dư do làm tròn lên tối thiểu 1 đơn vị; lượng đặt không âm. */
+export function applyBatch1Excess(
+  items: DemandItem[],
+  excess: ReadonlyMap<string, number>,
+): DemandItem[] {
+  return items.map((item) => {
+    const value = excess.get(item.ingredientEntryId) ?? 0;
+    if (!(value > 0)) return item;
+    const applied = Math.min(value, item.orderQuantity);
+    return {
+      ...item,
+      batch1ExcessQuantity: Number(applied.toFixed(3)),
+      orderQuantity: Number((item.orderQuantity - applied).toFixed(3)),
+    };
+  });
+}
+
+/**
+ * Phần dư Đợt 1 theo nguyên liệu: tính lại Đợt 1 với mốc suất đã lưu. `ordered` = lượng Đợt 1 đã đặt thật;
+ * chỉ trừ khi Đợt 1 đã đặt đủ phần làm tròn lên (đơn cũ làm tròn xuống 0 thì không trừ nhầm).
+ */
+export function batch1ExcessByEntry(
+  input: CalcInput,
+  ordered: ReadonlyMap<string, number> | null,
+): Map<string, number> {
+  const recomputed = computeFreshDemand({
+    ...input,
+    batchNo: 1,
+    actual: null,
+    actualByMeal: null,
+  }).items;
+  const excess = new Map<string, number>();
+  for (const item of recomputed) {
+    if (!(item.batch1ExcessQuantity && item.batch1ExcessQuantity > 0)) continue;
+    if (
+      ordered &&
+      (ordered.get(item.ingredientEntryId) ?? 0) < item.orderQuantity - 0.0005
+    )
+      continue;
+    excess.set(item.ingredientEntryId, item.batch1ExcessQuantity);
+  }
+  return excess;
+}
+
+async function batch1OrderedByEntry(
+  tx: Tx,
+  schoolId: string,
+  day: Date,
+): Promise<Map<string, number> | null> {
+  if (!tx.supplyRequestItem?.findMany) return null;
+  const rows = await tx.supplyRequestItem.findMany({
+    where: {
+      SupplyRequest: {
+        schoolId,
+        requestedDeliveryDate: day,
+        orderType: "DIRECT_USE",
+        batchNo: 1,
+        status: { notIn: ["DRAFT", "CANCELLED"] },
+      },
+    },
+    select: { ingredientEntryId: true, requestedQuantity: true },
+  });
+  if (!rows.length) return null;
+  const ordered = new Map<string, number>();
+  for (const row of rows)
+    ordered.set(
+      row.ingredientEntryId,
+      add(
+        ordered.get(row.ingredientEntryId) ?? 0,
+        Number(row.requestedQuantity),
+      ),
+    );
+  return ordered;
 }
 
 /** Đợt 2: cộng phần bù lưu mẫu của Đợt 1 (V5) vào lượng đặt; đơn vị đổi về đơn vị đặt. */
@@ -969,18 +1089,30 @@ async function loadDemandCalculation(
             groupSplits.set(groupSplitKey(menu.id, gradeId, mealType), split);
         }
     }
-  const dishSamples =
-    batchNo === 1 ? await loadDishSamples(tx, schoolId, dishIds) : undefined;
+  const cookingMode =
+    (batchNo === 1 && fullBatch1Meals.size > 0) || batchNo === 2
+      ? await tx.school
+          ?.findUnique({
+            where: { id: schoolId },
+            select: { cookingMode: true },
+          })
+          .then((row) => row?.cookingMode)
+      : undefined;
   // Nấu riêng theo lô: bữa giữa Đợt 1 và Đợt 2 lấy mẫu trên lô (TOP_UP), Đợt 1 không đặt thêm mẫu.
   const separate =
     batchNo === 1 &&
     fullBatch1Meals.size > 0 &&
-    (await tx.school
-      ?.findUnique({ where: { id: schoolId }, select: { cookingMode: true } })
-      .then((row) => row?.cookingMode)) === "SEPARATE_BY_LOT";
+    cookingMode === "SEPARATE_BY_LOT";
+  // Nấu chung: Đợt 2 đặt thêm mẫu cho món chỉ có mẻ Đợt 2 (FR-003).
+  const batch2SampleExtras = batchNo === 2 && cookingMode === "COMBINE_LOTS";
+  const dishSamples =
+    batchNo === 1 || batch2SampleExtras
+      ? await loadDishSamples(tx, schoolId, dishIds)
+      : undefined;
   return {
     batchNo,
     ...(separate ? { noSampleExtraMeals: fullBatch1Meals } : {}),
+    ...(batch2SampleExtras ? { batch2SampleExtras } : {}),
     fullBatch1Meals,
     fullMealPortions,
     groupSplits,
@@ -1168,6 +1300,7 @@ export async function loadFreshDemand(
         fullBatch1Meals,
       ),
     ]);
+    const ordered = await batch1OrderedByEntry(tx, schoolId, day);
     result.items = await addBatch2SampleCompensation(
       tx,
       schoolId,
@@ -1175,6 +1308,12 @@ export async function loadFreshDemand(
       applyCarryOver(result.items, carryRows),
       batch1OnlyFreshIngredients(menuInputs, recipes, fullBatch1Meals),
     );
+    // Chưa có đơn Đợt 1 (ngày không đồ tươi Đợt 1) thì không có gì để trừ.
+    if (ordered)
+      result.items = applyBatch1Excess(
+        result.items,
+        batch1ExcessByEntry({ ...input, legacyBatch1, actual: null }, ordered),
+      );
     result.items = applyCountRounding(result.items, 2);
     return {
       date,
@@ -1265,16 +1404,24 @@ export async function loadForecastDemand(
         grade.meals = grade.meals?.filter(
           (meal) => !input.fullBatch1Meals.has(meal.mealType),
         );
+      // Dự trù: đã có đơn Đợt 1 thì đối chiếu lượng đã đặt, chưa có thì giả định Đợt 1 sẽ làm tròn lên.
+      const ordered = await batch1OrderedByEntry(tx, schoolId, day);
       result.items = applyCountRounding(
-        await addBatch2SampleCompensation(
-          tx,
-          schoolId,
-          day,
-          applyCarryOver(
-            items,
-            carry.filter((row) => !batch1Only.has(row.ingredientEntryId)),
+        applyBatch1Excess(
+          await addBatch2SampleCompensation(
+            tx,
+            schoolId,
+            day,
+            applyCarryOver(
+              items,
+              carry.filter((row) => !batch1Only.has(row.ingredientEntryId)),
+            ),
+            batch1Only,
           ),
-          batch1Only,
+          batch1ExcessByEntry(
+            { ...input, legacyBatch1: true, actual: null },
+            ordered,
+          ),
         ),
         batchNo,
       );
