@@ -2,6 +2,11 @@ import { createHash, randomUUID } from "node:crypto";
 import { v2 as cloudinary } from "cloudinary";
 import type { UploadApiResponse } from "cloudinary";
 import { HttpError } from "./http-error";
+import {
+  cloudinaryNowSeconds,
+  refreshCloudinaryClock,
+} from "./cloudinary-clock";
+import { logUploadError } from "./upload-error-log";
 import { uuid } from "./auth-validation";
 import type { OnboardingProfile } from "../modules/auth/onboarding.validation";
 
@@ -38,8 +43,10 @@ function configuredCloudinary() {
     [CLOUDINARY_CLOUD_NAME, CLOUDINARY_API_KEY, CLOUDINARY_API_SECRET].some(
       (value) => value.startsWith("replace-"),
     )
-  )
+  ) {
+    logUploadError("document storage", new Error("Cloudinary not configured"));
     throw new HttpError(503, "Chưa lưu được tệp. Vui lòng thử lại sau.");
+  }
   cloudinary.config({
     cloud_name: CLOUDINARY_CLOUD_NAME,
     api_key: CLOUDINARY_API_KEY,
@@ -133,6 +140,7 @@ export const documentStorage: DocumentStorage = {
     const publicId = `foodprint/onboarding/${uuid(userId)}/${id}.${format}`;
     try {
       const sdk = configuredCloudinary();
+      refreshCloudinaryClock();
       await new Promise<UploadApiResponse>((resolve, reject) => {
         const stream = sdk.uploader.upload_stream(
           {
@@ -143,7 +151,15 @@ export const documentStorage: DocumentStorage = {
             timeout: 30000,
           },
           (error, result) => {
-            if (error || !result) reject(new Error("Document upload failed"));
+            if (error)
+              // Lỗi Cloudinary là object thường: giữ thông điệp và mã HTTP để ghi log.
+              reject(
+                Object.assign(new Error(error.message), {
+                  name: error.name,
+                  http_code: error.http_code,
+                }),
+              );
+            else if (!result) reject(new Error("Document upload failed"));
             else resolve(result);
           },
         );
@@ -171,6 +187,11 @@ export const documentStorage: DocumentStorage = {
       };
     } catch (error) {
       if (error instanceof HttpError) throw error;
+      logUploadError("document upload", error, {
+        field: file.fieldname,
+        bytes: file.size,
+        mimeType: file.mimetype,
+      });
       throw new HttpError(503, "Chưa lưu được tệp. Vui lòng thử lại sau.");
     }
   },
@@ -181,15 +202,13 @@ export const documentStorage: DocumentStorage = {
     });
   },
   download(document) {
-    return configuredCloudinary().utils.private_download_url(
-      document.publicId,
-      "",
-      {
-        resource_type: "raw",
-        type: "authenticated",
-        expires_at: Math.floor(Date.now() / 1000) + 60,
-        attachment: false,
-      },
-    );
+    const sdk = configuredCloudinary();
+    refreshCloudinaryClock();
+    return sdk.utils.private_download_url(document.publicId, "", {
+      resource_type: "raw",
+      type: "authenticated",
+      expires_at: cloudinaryNowSeconds() + 60,
+      attachment: false,
+    });
   },
 };

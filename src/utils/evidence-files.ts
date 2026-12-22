@@ -4,6 +4,10 @@ import multer from "multer";
 import { v2 as cloudinary } from "cloudinary";
 import type { UploadApiResponse } from "cloudinary";
 import { z } from "zod";
+import {
+  cloudinaryNowSeconds,
+  refreshCloudinaryClock,
+} from "./cloudinary-clock";
 import { HttpError } from "./http-error";
 import { RequestValidationError } from "./request-validation";
 
@@ -219,6 +223,7 @@ function configuredCloudinary() {
 export const cloudinaryEvidenceStorage: EvidenceStorage = {
   async upload(file, publicId) {
     const sdk = configuredCloudinary();
+    refreshCloudinaryClock();
     await new Promise<UploadApiResponse>((resolve, reject) => {
       const stream = sdk.uploader.upload_stream(
         {
@@ -246,10 +251,12 @@ export const cloudinaryEvidenceStorage: EvidenceStorage = {
     });
   },
   url(publicId) {
-    return configuredCloudinary().utils.private_download_url(publicId, "", {
+    const sdk = configuredCloudinary();
+    refreshCloudinaryClock();
+    return sdk.utils.private_download_url(publicId, "", {
       resource_type: "raw",
       type: "authenticated",
-      expires_at: Math.floor(Date.now() / 1000) + EVIDENCE_URL_TTL_SECONDS,
+      expires_at: cloudinaryNowSeconds() + EVIDENCE_URL_TTL_SECONDS,
       attachment: false,
     });
   },

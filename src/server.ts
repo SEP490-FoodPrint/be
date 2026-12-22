@@ -19,6 +19,7 @@ import { startBatch1AttendanceRuntime } from "./modules/meal-attendance/batch1-a
 import { startAutoSendRuntime } from "./modules/supply-order/auto-send.runtime";
 import { startContractTerminationRuntime } from "./modules/contract-termination/contract-termination.runtime";
 import { startWasteRateApplyRuntime } from "./modules/waste-rate-request/waste-rate-request.runtime";
+import { startCloudinaryClock } from "./utils/cloudinary-clock";
 
 const PORT = Number(process.env.PORT || 5000);
 let emailRuntime: Awaited<ReturnType<typeof startEmailRuntime>> | undefined;
@@ -94,6 +95,8 @@ const startServer = async () => {
   supplyWeekDispatchRuntime = startSupplyWeekDispatchRuntime();
   batch1AttendanceRuntime = startBatch1AttendanceRuntime();
   autoSendRuntime = startAutoSendRuntime();
+  // Đo độ lệch giờ với Cloudinary ngay khi chạy để link tải ảnh/tài liệu có hạn đúng.
+  if (process.env.CLOUDINARY_CLOUD_NAME) void startCloudinaryClock();
   // Hết ngày hiệu lực: đóng hợp đồng, áp dụng bảng ghép nguyên liệu (specs/supplier-contract-termination)
   contractTerminationRuntime = startContractTerminationRuntime();
   // Áp dụng tỷ lệ hao hụt BGH đã duyệt khi nguyên liệu mở khoá (TASK-30)
