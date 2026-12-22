@@ -21,3 +21,9 @@
 - [x] T009 Hai tab, nút mẫu lưu, nút lớp, toàn màn hình (FR-008).
 - [x] T010 Hộp thoại chế tài đọc `violatingLotTree`.
 - [x] T011 Test FE, build, kiểm tra trên trình duyệt theo từng vai trò.
+
+## Phase 4: Cây điều tra trước kết quả (FR-009)
+
+- [x] T012 BE: `investigationTree`, bỏ nhánh trước kết quả của hai cây gốc mẫu lưu, sửa unit test, integration test và tài liệu.
+- [x] T013 FE: một cây không tab trước kết quả, hai tab sau kết quả; test, build, kiểm tra trên trình duyệt.
+- [x] T014 BE: giới hạn số suất ăn của lớp theo số suất đã chốt, kèm unit test (FR-010).

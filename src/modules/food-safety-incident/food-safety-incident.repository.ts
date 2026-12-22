@@ -67,6 +67,7 @@ const listSelect = {
       mealAllocationId: true,
       MealAllocation: {
         select: {
+          DailyMealPortion: { select: { totalPortions: true } },
           mealAllocationBatches: {
             select: { dishId: true, allocatedPortions: true },
           },
@@ -307,6 +308,7 @@ const detailSelect = {
           DailyMealPortion: {
             select: {
               mealDate: true,
+              totalPortions: true,
               ...mealCodeSelect,
               schoolMeal: mealNameSelect,
               Class: { select: { id: true, name: true } },

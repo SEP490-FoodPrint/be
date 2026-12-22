@@ -341,9 +341,11 @@ export interface FoodSafetyIncidentMealOptionsResponseDTO {
 }
 
 /**
- * specs/incident-trace-after-publish: hai cây có gốc `RETAINED_SAMPLE`.
+ * specs/incident-trace-after-publish.
+ * Chưa có kết quả, `investigationTree`: lớp học → bữa ăn → món ăn → mẻ nấu → mẫu lưu → lô nguyên liệu.
+ * Có kết quả, hai cây có gốc `RETAINED_SAMPLE`:
  * `affectedClassTree`: mẫu lưu → mẻ nấu → món ăn → bữa ăn → lớp học.
- * `violatingLotTree`: mẫu lưu → nguyên liệu → NCC → nguồn cung (hai tầng cuối chỉ có sau kết quả).
+ * `violatingLotTree`: mẫu lưu → nguyên liệu → NCC → nguồn cung.
  */
 export type TraceTreeNodeTypeDTO =
   | "RETAINED_SAMPLE"
@@ -352,6 +354,7 @@ export type TraceTreeNodeTypeDTO =
   | "MEAL"
   | "CLASS"
   | "INGREDIENT"
+  | "INGREDIENT_LOT"
   | "SUPPLIER"
   | "SOURCE_FACILITY";
 
@@ -368,11 +371,14 @@ export interface TraceTreeNodeDTO {
   id: string;
   label: string;
   meta?: Record<string, unknown>;
-  /** CLASS: số suất của món này nhận từ mẻ nấu này. */
+  /**
+   * `affectedClassTree`, CLASS: số suất của món này nhận từ mẻ nấu này.
+   * `investigationTree`: số suất của lớp (CLASS), số suất lớp nhận từ mẻ (COOKING_BATCH).
+   */
   portionCount?: number;
-  /** CLASS: suất ăn có trong phiếu báo cáo; `false` là lớp khác ăn chung mẻ. */
+  /** `affectedClassTree`, CLASS: suất ăn có trong phiếu báo cáo; `false` là lớp khác ăn chung mẻ. */
   reported?: boolean;
-  /** INGREDIENT, SUPPLIER: các lô của nút; sau kết quả chỉ gồm lô nguyên nhân. */
+  /** INGREDIENT, SUPPLIER: các lô nguyên nhân của nút. */
   lots?: TraceTreeLotDTO[];
   /** Chính đối tượng này được kết luận là nguyên nhân; không lan theo đường đi. */
   flagged: boolean;
@@ -396,7 +402,11 @@ export interface FoodSafetyIncidentTraceTreeResponseDTO {
   exposedPortionCount: number;
   culpritsVisible: boolean;
   culprits: FoodSafetyIncidentCulpritDTO[];
+  /** Rỗng khi hồ sơ đã có kết quả. */
+  investigationTree: TraceTreeNodeDTO[];
+  /** Rỗng khi hồ sơ chưa có kết quả. */
   affectedClassTree: TraceTreeNodeDTO[];
+  /** Rỗng khi hồ sơ chưa có kết quả. */
   violatingLotTree: TraceTreeNodeDTO[];
 }
 
