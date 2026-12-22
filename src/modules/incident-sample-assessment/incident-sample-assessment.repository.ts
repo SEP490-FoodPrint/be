@@ -32,18 +32,7 @@ export type StoredSampleAssessmentRow = {
   ingredientLotIds: string[];
 };
 
-export type StoredMealAssessmentRow = {
-  mealDate: Date;
-  schoolMealId: string;
-  kitchenFault: boolean;
-  kitchenFaultDescription: string | null;
-  revision: number;
-};
-
-export type StoredAssessments = {
-  samples: StoredSampleAssessmentRow[];
-  meals: StoredMealAssessmentRow[];
-};
+export type StoredAssessments = { samples: StoredSampleAssessmentRow[] };
 
 export type SchoolMealRow = {
   id: string;
@@ -83,16 +72,9 @@ export type AssessmentWriteInput = {
     description: string | null;
     ingredientLotIds: readonly string[];
   }[];
-  meals: readonly {
-    mealDate: string;
-    schoolMealId: string;
-    kitchenFaultDescription: string | null;
-  }[];
 };
 
 export type EmailRecipient = { fullName: string; email: string };
-
-const mealDateValue = (day: string) => new Date(`${day}T00:00:00.000Z`);
 
 export function createIncidentSampleAssessmentRepository(connect = getPrisma) {
   return {
@@ -112,17 +94,6 @@ export function createIncidentSampleAssessmentRepository(connect = getPrisma) {
     ): Promise<AssessmentIncidentRow | null> {
       return db.foodSafetyIncident.findFirst({
         where: { id, recipientCommuneFoodSafetyUnitId: unitId },
-        select: assessmentIncidentSelect,
-      });
-    },
-    /** Phạm vi đọc như cây truy xuất (`listScopes["food-safety-incident"]`). */
-    findScopedIncident(
-      db: Pick<Tx, "foodSafetyIncident">,
-      id: string,
-      scope: Prisma.FoodSafetyIncidentWhereInput,
-    ): Promise<AssessmentIncidentRow | null> {
-      return db.foodSafetyIncident.findFirst({
-        where: { AND: [{ id }, scope] },
         select: assessmentIncidentSelect,
       });
     },
@@ -159,48 +130,30 @@ export function createIncidentSampleAssessmentRepository(connect = getPrisma) {
       });
     },
     async findAssessments(
-      db: Pick<
-        Tx,
-        | "foodSafetyIncidentSampleAssessment"
-        | "foodSafetyIncidentMealAssessment"
-      >,
+      db: Pick<Tx, "foodSafetyIncidentSampleAssessment">,
       incidentId: string,
     ): Promise<StoredAssessments> {
-      const [samples, meals] = await Promise.all([
-        db.foodSafetyIncidentSampleAssessment.findMany({
-          where: { incidentId },
-          select: {
-            cookingBatchId: true,
-            dishId: true,
-            status: true,
-            description: true,
-            inspectionId: true,
-            revision: true,
-            lots: {
-              select: { ingredientLotId: true },
-              orderBy: { ingredientLotId: "asc" },
-            },
+      const samples = await db.foodSafetyIncidentSampleAssessment.findMany({
+        where: { incidentId },
+        select: {
+          cookingBatchId: true,
+          dishId: true,
+          status: true,
+          description: true,
+          inspectionId: true,
+          revision: true,
+          lots: {
+            select: { ingredientLotId: true },
+            orderBy: { ingredientLotId: "asc" },
           },
-          orderBy: [{ cookingBatchId: "asc" }, { dishId: "asc" }],
-        }),
-        db.foodSafetyIncidentMealAssessment.findMany({
-          where: { incidentId },
-          select: {
-            mealDate: true,
-            schoolMealId: true,
-            kitchenFault: true,
-            kitchenFaultDescription: true,
-            revision: true,
-          },
-          orderBy: [{ mealDate: "asc" }, { schoolMealId: "asc" }],
-        }),
-      ]);
+        },
+        orderBy: [{ cookingBatchId: "asc" }, { dishId: "asc" }],
+      });
       return {
         samples: samples.map(({ lots, ...row }) => ({
           ...row,
           ingredientLotIds: lots.map((lot) => lot.ingredientLotId),
         })),
-        meals,
       };
     },
     /** Đợt COMPLETED mới nhất của hồ sơ (nhận finding AT_FAULT suy ra, Q3). */
@@ -252,9 +205,6 @@ export function createIncidentSampleAssessmentRepository(connect = getPrisma) {
       await tx.foodSafetyIncidentSampleAssessment.deleteMany({
         where: { incidentId: data.incidentId },
       });
-      await tx.foodSafetyIncidentMealAssessment.deleteMany({
-        where: { incidentId: data.incidentId },
-      });
       const samples = data.samples.map((item) => ({
         ...item,
         id: randomUUID(),
@@ -288,19 +238,6 @@ export function createIncidentSampleAssessmentRepository(connect = getPrisma) {
             data: lots,
           });
       }
-      if (data.meals.length)
-        await tx.foodSafetyIncidentMealAssessment.createMany({
-          data: data.meals.map((meal) => ({
-            incidentId: data.incidentId,
-            mealDate: mealDateValue(meal.mealDate),
-            schoolMealId: meal.schoolMealId,
-            kitchenFault: meal.kitchenFaultDescription !== null,
-            kitchenFaultDescription: meal.kitchenFaultDescription,
-            revision: data.revision,
-            assessedByUserId: data.assessedByUserId,
-            assessedAt: data.at,
-          })),
-        });
     },
     /** Culprit suy ra từ lô bị chọn: chỉ hệ thống ghi bảng này. */
     async replaceDerivedCulprits(

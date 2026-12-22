@@ -12700,27 +12700,12 @@ void test("authorization with real PostgreSQL, scoped HTTP APIs and concurrent a
           unlinkReason: "Ngừng hợp tác",
         },
       });
-      const options = await request(
-        `${route}/${parentIncident}/inspection-suppliers`,
-        receiver,
-      );
-      assert.equal(options.status, 200);
-      assert.equal(data(options).source, "SCHOOL_RELATIONSHIP");
-      assert.deepEqual(
-        (data(options).items as Record<string, unknown>[]).map(
-          (item) => item.id,
-        ),
-        [supplierA.id],
-      );
-      assert.equal(
-        (
-          await request(
-            `${route}/${parentIncident}/inspection-suppliers`,
-            foreignOfficer,
-          )
-        ).status,
-        404,
-      );
+      for (const removed of ["inspection-suppliers", "food-trace"])
+        assert.equal(
+          (await request(`${route}/${parentIncident}/${removed}`, receiver))
+            .status,
+          404,
+        );
       assert.deepEqual(
         data(await request(`${route}/${parentIncident}`, receiver))
           .allowedActions,

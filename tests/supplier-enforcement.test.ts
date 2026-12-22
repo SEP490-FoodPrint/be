@@ -133,7 +133,7 @@ function setup() {
     intake: "ACTIVE" as string,
     incidents: new Map([
       [incidentA, { status: "INSPECTION_COMPLETED" }],
-      [incidentB, { status: "UNDER_INSPECTION" }],
+      [incidentB, { status: "INSPECTION_COMPLETED" }],
     ]),
     inspections: new Map([
       [
@@ -378,6 +378,10 @@ function setup() {
               evidenceInspectionId: found.evidenceInspectionId,
               decisionStatus: found.decisionStatus,
               executionStatus: found.executionStatus,
+              Incident: {
+                status:
+                  state.incidents.get(found.incidentId)?.status ?? "CLOSED",
+              },
             }
           : null,
       );
@@ -718,8 +722,16 @@ void test("PR6b request rules: supplier, evidence, duplicates, restore precondit
   assert.equal(pause.decisionStatus, "PENDING");
   assert.equal(pause.executionStatus, "NOT_APPLIED");
   await assert.rejects(f.request(incidentA, "PAUSE_INTAKE"), status(409));
-  f.state.incidents.set(incidentB, { status: "SUBMITTED_TO_AUTHORITY" });
-  await assert.rejects(f.request(incidentB, "PAUSE_INTAKE"), status(409));
+  // specs/update-tree-map (FR-005): chỉ nhận chế tài mới khi đã có kết quả và chưa đóng.
+  for (const incidentStatus of [
+    "SUBMITTED_TO_AUTHORITY",
+    "AUTHORITY_ACKNOWLEDGED",
+    "UNDER_INSPECTION",
+    "CLOSED",
+  ]) {
+    f.state.incidents.set(incidentB, { status: incidentStatus });
+    await assert.rejects(f.request(incidentB, "PAUSE_INTAKE"), status(409));
+  }
   await assert.rejects(
     f.service.request(
       "60000000-0000-4000-8000-000000000099",
@@ -744,6 +756,20 @@ void test("PR6b request rules: supplier, evidence, duplicates, restore precondit
     ),
     status(403),
   );
+});
+
+void test("update-tree-map (FR-005): a request made before the result waits for the result; RESTORE still works after closing", async () => {
+  const f = setup();
+  const pause = await f.request(incidentA, "PAUSE_INTAKE");
+  f.state.incidents.set(incidentA, { status: "UNDER_INSPECTION" });
+  await assert.rejects(f.approve(pause.id), status(409));
+  assert.equal(f.state.intake, "ACTIVE");
+  f.state.incidents.set(incidentA, { status: "INSPECTION_COMPLETED" });
+  await f.approve(pause.id);
+  assert.equal(f.state.intake, "PAUSED_FOR_FOOD_SAFETY_INSPECTION");
+  f.state.incidents.set(incidentA, { status: "CLOSED" });
+  await f.approve((await f.request(incidentA, "RESTORE")).id);
+  assert.equal(f.state.intake, "ACTIVE");
 });
 
 void test("PR6b approve PAUSE then reject twice-decided and duplicate restriction", async () => {

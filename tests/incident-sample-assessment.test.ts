@@ -7,7 +7,6 @@ import type { Prisma, PrismaClient } from "../src/generated/prisma/client";
 import { globalErrorHandler } from "../src/middlewares/error.middleware";
 import type {
   FoodSafetyIncidentRepository,
-  RelatedSchoolDeliveryItemRow,
   TraceTreeIncidentRow,
 } from "../src/modules/food-safety-incident/food-safety-incident.repository";
 import type {
@@ -16,8 +15,8 @@ import type {
 } from "../src/modules/food-safety-incident/food-safety-incident.response.dto";
 import {
   buildTraceTreeFromSnapshot,
-  classifyRelatedSchools,
   createFoodSafetyIncidentService,
+  selectCausalLots,
 } from "../src/modules/food-safety-incident/food-safety-incident.service";
 import type {
   IncidentSampleAssessmentRepository,
@@ -26,7 +25,6 @@ import type {
 import { createIncidentSampleAssessmentRouter } from "../src/modules/incident-sample-assessment/incident-sample-assessment.routes";
 import {
   buildAssessmentScope,
-  buildFoodTrace,
   checkAssessmentsAgainstScope,
   computeMealConclusions,
   createIncidentSampleAssessmentService,
@@ -232,7 +230,6 @@ function payload(): TracePayloadV2DTO {
 }
 
 const ISSUE = "Mẫu canh phát hiện vi khuẩn E.coli vượt ngưỡng";
-const KITCHEN = "Chè để ngoài tủ mát quá 6 giờ trước khi chia";
 
 /** Lô thịt "Có vấn đề" ở mẫu canh nhưng "Không có vấn đề" ở mẫu thịt kho; bữa xế chỉ có lỗi bếp. */
 const scenario = {
@@ -259,13 +256,6 @@ const scenario = {
       description: null,
     },
   ],
-  mealAssessments: [
-    {
-      mealDate: DAY,
-      schoolMealId: mealSnack,
-      kitchenFaultDescription: KITCHEN,
-    },
-  ],
 };
 
 const allNoIssue = {
@@ -275,7 +265,6 @@ const allNoIssue = {
     ingredientLotIds: [] as string[],
     description: null,
   })),
-  mealAssessments: [] as typeof scenario.mealAssessments,
 };
 
 function walk(nodes: TraceTreeNodeDTO[]): TraceTreeNodeDTO[] {
@@ -296,7 +285,7 @@ function findPath(
   return current!;
 }
 
-void test("validation: sampleAssessments/mealAssessments normalize, reject duplicates, wrong HAS_ISSUE/NO_ISSUE shape and unknown fields", () => {
+void test("validation: sampleAssessments normalize, reject duplicates, wrong HAS_ISSUE/NO_ISSUE shape and unknown fields", () => {
   const parsed = validateUpdateIncidentSampleAssessments({
     sampleAssessments: [
       {
@@ -312,13 +301,6 @@ void test("validation: sampleAssessments/mealAssessments normalize, reject dupli
         status: "HAS_ISSUE",
         ingredientLotIds: [lot1.toUpperCase()],
         description: `  ${ISSUE}  `,
-      },
-    ],
-    mealAssessments: [
-      {
-        mealDate: DAY,
-        schoolMealId: mealSnack,
-        kitchenFaultDescription: ` ${KITCHEN} `,
       },
     ],
   });
@@ -337,13 +319,6 @@ void test("validation: sampleAssessments/mealAssessments normalize, reject dupli
         status: "HAS_ISSUE",
         ingredientLotIds: [lot1],
         description: ISSUE,
-      },
-    ],
-    mealAssessments: [
-      {
-        mealDate: DAY,
-        schoolMealId: mealSnack,
-        kitchenFaultDescription: KITCHEN,
       },
     ],
   });
@@ -405,12 +380,11 @@ void test("validation: sampleAssessments/mealAssessments normalize, reject dupli
       () =>
         validateUpdateIncidentSampleAssessments({
           sampleAssessments: [sample],
-          mealAssessments: [],
         }),
       invalid(field),
       field,
     );
-  // Trùng mục / trùng bữa báo theo chỉ số; nhiều lỗi được trả cùng lúc.
+  // Trùng mục báo theo chỉ số.
   assert.throws(
     () =>
       validateUpdateIncidentSampleAssessments({
@@ -418,64 +392,26 @@ void test("validation: sampleAssessments/mealAssessments normalize, reject dupli
           item({ status: "NO_ISSUE" }),
           item({ status: "NO_ISSUE" }),
         ],
-        mealAssessments: [
-          {
-            mealDate: DAY,
-            schoolMealId: mealSnack,
-            kitchenFaultDescription: KITCHEN,
-          },
-          {
-            mealDate: DAY,
-            schoolMealId: mealSnack,
-            kitchenFaultDescription: KITCHEN,
-          },
-        ],
       }),
-    invalid("sampleAssessments.1", "mealAssessments.1"),
+    invalid("sampleAssessments.1"),
   );
-  for (const [meal, field] of [
-    [
-      {
-        mealDate: "2026-02-30",
-        schoolMealId: mealSnack,
-        kitchenFaultDescription: KITCHEN,
-      },
-      "mealAssessments.0.mealDate",
-    ],
-    [
-      {
-        mealDate: DAY,
-        schoolMealId: mealSnack,
-        kitchenFaultDescription: "ngắn",
-      },
-      "mealAssessments.0.kitchenFaultDescription",
-    ],
-    [
-      {
-        mealDate: DAY,
-        schoolMealId: "khong-phai-uuid",
-        kitchenFaultDescription: KITCHEN,
-      },
-      "mealAssessments.0.schoolMealId",
-    ],
-  ] as const)
-    assert.throws(
-      () =>
-        validateUpdateIncidentSampleAssessments({
-          sampleAssessments: [],
-          mealAssessments: [meal],
-        }),
-      invalid(field),
-    );
-  assert.throws(
-    () => validateUpdateIncidentSampleAssessments({}),
-    invalid("sampleAssessments", "mealAssessments"),
-  );
+  // specs/update-tree-map (FR-006): lỗi tại bếp không còn được nhận.
   assert.throws(
     () =>
       validateUpdateIncidentSampleAssessments({
         sampleAssessments: [],
         mealAssessments: [],
+      }),
+    invalid("mealAssessments"),
+  );
+  assert.throws(
+    () => validateUpdateIncidentSampleAssessments({}),
+    invalid("sampleAssessments"),
+  );
+  assert.throws(
+    () =>
+      validateUpdateIncidentSampleAssessments({
+        sampleAssessments: [],
         atFaultSupplierIds: [],
       }),
     invalid("atFaultSupplierIds"),
@@ -524,7 +460,7 @@ void test("scope (E1): one item per (cooking batch, dish), grouped by the school
   );
 });
 
-void test("scope check: missing, extra, foreign lot and foreign meal are reported with field paths", () => {
+void test("scope check: missing, extra and foreign lot are reported with field paths", () => {
   const scope = buildAssessmentScope(payload(), schoolMeals);
   assert.deepEqual(checkAssessmentsAgainstScope(scope, scenario), []);
   const issues = checkAssessmentsAgainstScope(scope, {
@@ -533,13 +469,6 @@ void test("scope check: missing, extra, foreign lot and foreign meal are reporte
       { ...scenario.sampleAssessments[1], ingredientLotIds: [lot1, lot3] },
       { ...scenario.sampleAssessments[2], cookingBatchId: batch1 },
     ],
-    mealAssessments: [
-      {
-        mealDate: "2026-11-23",
-        schoolMealId: mealLunch,
-        kitchenFaultDescription: KITCHEN,
-      },
-    ],
   });
   assert.deepEqual(
     issues.map((issue) => issue.field),
@@ -547,7 +476,6 @@ void test("scope check: missing, extra, foreign lot and foreign meal are reporte
       "sampleAssessments.1.ingredientLotIds.1",
       "sampleAssessments.2",
       "sampleAssessments",
-      "mealAssessments.0",
     ],
   );
   assert.match(issues[2].message, /Chè đậu \(mẻ FP-CB-00003\)/);
@@ -560,7 +488,7 @@ void test("conclusions (E7), derived targets, sanction guard (Q1) and supplier l
     [...computeMealConclusions(scope, next)],
     [
       [`${DAY}:${mealLunch}`, "HAS_ISSUE"],
-      [`${DAY}:${mealSnack}`, "HAS_ISSUE"],
+      [`${DAY}:${mealSnack}`, "NO_ISSUE"],
     ],
   );
   assert.deepEqual(
@@ -571,7 +499,7 @@ void test("conclusions (E7), derived targets, sanction guard (Q1) and supplier l
     [
       ...computeMealConclusions(
         scope,
-        normalizeStored({ samples: [], meals: [] }),
+        normalizeStored({ samples: [] }),
       ).values(),
     ],
     [null, null],
@@ -637,7 +565,7 @@ void test("conclusions (E7), derived targets, sanction guard (Q1) and supplier l
   assert.deepEqual(diffSupplierLots(scope, next, normalizeInput(scenario)), []);
 });
 
-void test("trace tree (E11, E12): RETAINED_SAMPLE level, path-based flags for a lot used in two samples, kitchen fault flags only meal and class", () => {
+void test("trace tree (E11, E12): RETAINED_SAMPLE level, path-based flags for a lot used in two samples, supplier and source only below causal lots after the result", () => {
   const assessments = {
     samples: scenario.sampleAssessments.map((item) => ({
       cookingBatchId: item.cookingBatchId,
@@ -646,20 +574,6 @@ void test("trace tree (E11, E12): RETAINED_SAMPLE level, path-based flags for a 
       description: item.description,
       ingredientLotIds: item.ingredientLotIds,
     })),
-    meals: [
-      {
-        mealDate: DAY,
-        mealCode: "LUNCH",
-        kitchenFault: false,
-        description: null,
-      },
-      {
-        mealDate: DAY,
-        mealCode: "SNACK",
-        kitchenFault: true,
-        description: KITCHEN,
-      },
-    ],
   };
   // Culprit cũ (NCC rau) bị bỏ qua khi phiếu đã có dòng xác nhận.
   const legacyCulprits = [
@@ -672,7 +586,7 @@ void test("trace tree (E11, E12): RETAINED_SAMPLE level, path-based flags for a 
   ];
   const { nodes } = buildTraceTreeFromSnapshot(payload(), {
     culprits: legacyCulprits,
-    culpritsVisible: true,
+    hasResult: true,
     assessments,
   });
   const classNode = nodes[0];
@@ -680,7 +594,6 @@ void test("trace tree (E11, E12): RETAINED_SAMPLE level, path-based flags for a 
   const [lunch, snack] = classNode.children;
   assert.equal(lunch.id, allocLunch);
   assert.equal(lunch.flagged, true);
-  assert.equal(lunch.kitchenFault, false);
 
   // Thịt kho: mẫu "Không có vấn đề" → lô thịt dưới nhánh này không đỏ.
   const meatSample = findPath([lunch], allocLunch, dish1, batch1, sample1);
@@ -690,6 +603,8 @@ void test("trace tree (E11, E12): RETAINED_SAMPLE level, path-based flags for a 
   assert.equal(meatSample.flagged, false);
   assert.equal(meatSample.children[0].id, lot1);
   assert.equal(meatSample.children[0].flagged, false);
+  // Cùng lô thịt nhưng ở mẫu không phải nguyên nhân: không nêu NCC.
+  assert.deepEqual(meatSample.children[0].children, []);
   assert.equal(findPath([lunch], allocLunch, dish1).flagged, false);
 
   // Canh cải: mẫu "Có vấn đề" chọn lô thịt → chỉ nhánh lô thịt (NCC, nguồn cung) đỏ.
@@ -708,13 +623,11 @@ void test("trace tree (E11, E12): RETAINED_SAMPLE level, path-based flags for a 
   assert.equal(meatInSoup.children[0].children[0].flagged, true); // nguồn cung
   const vegInSoup = soupSample.children.find((node) => node.id === lot2)!;
   assert.equal(vegInSoup.flagged, false);
-  assert.equal(vegInSoup.children[0].flagged, false); // NCC rau không đỏ dù là culprit cũ
+  assert.deepEqual(vegInSoup.children, []); // NCC rau không được nêu dù là culprit cũ
   assert.equal(findPath([lunch], allocLunch, dish2, batch2).flagged, true);
 
-  // Bữa xế: chỉ lỗi bếp → bữa và lớp đỏ, món/mẻ/mẫu/lô không đỏ.
-  assert.equal(snack.flagged, true);
-  assert.equal(snack.kitchenFault, true);
-  assert.equal(snack.kitchenFaultDescription, KITCHEN);
+  // Bữa xế: không có mẫu nguyên nhân → cả nhánh không đỏ.
+  assert.equal(snack.flagged, false);
   const beanSample = findPath([snack], allocSnack, dish3, batch3);
   assert.equal(beanSample.flagged, false);
   assert.equal(beanSample.children.length, 1);
@@ -723,10 +636,10 @@ void test("trace tree (E11, E12): RETAINED_SAMPLE level, path-based flags for a 
   assert.equal(beanSample.children[0].hasRetainedSample, false);
   for (const node of walk(snack.children)) assert.equal(node.flagged, false);
 
-  // E14: người xem chưa được thấy → không đỏ, không trạng thái xác nhận, vẫn thấy nhãn mẫu lưu.
+  // Chưa có kết quả → không đỏ, không trạng thái xác nhận, không NCC/nguồn cung, vẫn thấy nhãn mẫu lưu.
   const hidden = buildTraceTreeFromSnapshot(payload(), {
     culprits: legacyCulprits,
-    culpritsVisible: false,
+    hasResult: false,
     assessments,
   });
   for (const node of walk(hidden.nodes)) {
@@ -735,10 +648,8 @@ void test("trace tree (E11, E12): RETAINED_SAMPLE level, path-based flags for a 
       assert.equal(node.assessmentStatus, null);
       assert.equal(node.assessmentDescription, null);
     }
-    if (node.type === "MEAL") {
-      assert.equal(node.kitchenFault, null);
-      assert.equal(node.kitchenFaultDescription, null);
-    }
+    assert.notEqual(node.type, "SUPPLIER");
+    assert.notEqual(node.type, "SOURCE_FACILITY");
   }
   assert.equal(
     findPath(hidden.nodes, class1A, allocLunch, dish2, batch2, sample2)
@@ -747,7 +658,7 @@ void test("trace tree (E11, E12): RETAINED_SAMPLE level, path-based flags for a 
   );
 });
 
-void test("getTraceTree (E14): reporter sees no assessment before the result, sees it after INSPECTION_COMPLETED", async () => {
+void test("getTraceTree: no role sees assessments, supplier or source before the result; all see them after INSPECTION_COMPLETED", async () => {
   const rowOf = (incidentStatus: string) =>
     ({
       id: incidentId,
@@ -780,14 +691,6 @@ void test("getTraceTree (E14): reporter sees no assessment before the result, se
           lots: [{ ingredientLotId: lot1 }],
         },
       ],
-      mealAssessments: [
-        {
-          mealDate: new Date(`${DAY}T00:00:00.000Z`),
-          kitchenFault: true,
-          kitchenFaultDescription: KITCHEN,
-          schoolMeal: { code: "SNACK" },
-        },
-      ],
     }) as unknown as TraceTreeIncidentRow;
   let current = rowOf("UNDER_INSPECTION");
   const service = createFoodSafetyIncidentService(
@@ -800,143 +703,32 @@ void test("getTraceTree (E14): reporter sees no assessment before the result, se
     () => Promise.resolve({} as PrismaClient),
     () => NOW,
   );
-  const before = await service.getTraceTree(incidentId, teacher);
-  for (const node of walk(before.nodes)) {
-    assert.equal(node.flagged, false);
-    if (node.type === "RETAINED_SAMPLE")
-      assert.equal(node.assessmentStatus, null);
-    if (node.type === "MEAL") assert.equal(node.kitchenFault, null);
+  for (const actor of [teacher, board, officer]) {
+    const before = await service.getTraceTree(incidentId, actor);
+    assert.equal(before.culpritsVisible, false);
+    assert.doesNotMatch(
+      JSON.stringify(before),
+      /NCC Thịt Sạch|NCC Rau Quả|Trang trại Minh Tâm/,
+    );
+    for (const node of walk(before.nodes)) {
+      assert.equal(node.flagged, false);
+      if (node.type === "RETAINED_SAMPLE")
+        assert.equal(node.assessmentStatus, null);
+    }
   }
-  const officerView = await service.getTraceTree(incidentId, officer);
-  assert.equal(
-    findPath(officerView.nodes, class1A, allocLunch, dish2, batch2, sample2)
-      .assessmentStatus,
-    "HAS_ISSUE",
-  );
   current = rowOf("INSPECTION_COMPLETED");
-  const after = await service.getTraceTree(incidentId, teacher);
-  const snack = findPath(after.nodes, class1A, allocSnack);
-  assert.equal(snack.kitchenFault, true);
-  assert.equal(snack.flagged, true);
-});
-
-void test("food trace (E16-E19): all lots before the result; after it NO_ISSUE meal empty, kitchen-only meal shows the fault, issue meal shows selected lots", () => {
-  const scope = buildAssessmentScope(payload(), schoolMeals);
-  const deliveries = new Map([
-    [
-      delivery1,
-      {
-        receivedAt: new Date("2026-11-22T01:00:00.000Z"),
-        arrivedAt: null,
-        createdAt: NOW,
-      },
-    ],
-  ]);
-  const before = buildFoodTrace(
-    scope,
-    normalizeInput(scenario),
-    false,
-    deliveries,
-  );
-  assert.equal(before.hasResult, false);
-  assert.deepEqual(
-    before.meals.map((meal) => [
-      meal.conclusion,
-      meal.kitchenFault,
-      meal.items.length,
-    ]),
-    [
-      [null, null, 3],
-      [null, null, 1],
-    ],
-  );
-  assert.deepEqual(before.meals[0].items[0], {
-    ingredientName: "Rau cải",
-    lotCode: "LOT-VEG-02",
-    dishName: "Canh cải",
-    cookingBatchCode: "FP-CB-00002",
-    delivery: null,
-    supplier: { id: supplier2, name: "NCC Rau Quả" },
-    sourceFacility: null,
-  });
-
-  // (1) bữa NO_ISSUE → items rỗng; (2) chỉ lỗi bếp → kitchenFault + items rỗng.
-  const after = buildFoodTrace(
-    scope,
-    normalizeInput(scenario),
-    true,
-    deliveries,
-  );
-  const [lunch, snack] = after.meals;
-  assert.equal(snack.conclusion, "HAS_ISSUE");
-  assert.deepEqual(snack.kitchenFault, { description: KITCHEN });
-  assert.deepEqual(snack.items, []);
-  // (3) bữa có mẫu "Có vấn đề": chỉ lô bị chọn của mục đó.
-  assert.equal(lunch.conclusion, "HAS_ISSUE");
-  assert.equal(lunch.kitchenFault, null);
-  assert.deepEqual(lunch.items, [
-    {
-      ingredientName: "Thịt heo",
-      lotCode: "LOT-MEAT-01",
-      dishName: "Canh cải",
-      cookingBatchCode: "FP-CB-00002",
-      delivery: {
-        code: "DN-LOT-MEAT-01",
-        deliveredAt: "2026-11-22T01:00:00.000Z",
-      },
-      supplier: { id: supplier1, name: "NCC Thịt Sạch" },
-      sourceFacility: {
-        id: source1,
-        name: "Trang trại Minh Tâm",
-        facilityCode: "SF-001",
-      },
-    },
-  ]);
-  const clean = buildFoodTrace(
-    scope,
-    normalizeInput(allNoIssue),
-    true,
-    deliveries,
-  );
-  assert.deepEqual(
-    clean.meals.map((meal) => [meal.conclusion, meal.items.length]),
-    [
-      ["NO_ISSUE", 0],
-      ["NO_ISSUE", 0],
-    ],
-  );
-  const both = buildFoodTrace(
-    scope,
-    normalizeInput({
-      ...scenario,
-      mealAssessments: [
-        {
-          mealDate: DAY,
-          schoolMealId: mealLunch,
-          kitchenFaultDescription: KITCHEN,
-        },
-      ],
-    }),
-    true,
-    deliveries,
-  );
-  assert.deepEqual(both.meals[0].kitchenFault, { description: KITCHEN });
-  assert.equal(both.meals[0].items.length, 1);
-  assert.equal(both.meals[1].conclusion, "NO_ISSUE");
-  // Phiếu cũ có kết quả nhưng chưa có dòng xác nhận: không lọc, không kết luận.
-  const legacy = buildFoodTrace(
-    scope,
-    normalizeStored({ samples: [], meals: [] }),
-    true,
-    deliveries,
-  );
-  assert.deepEqual(
-    legacy.meals.map((meal) => [meal.conclusion, meal.items.length]),
-    [
-      [null, 3],
-      [null, 1],
-    ],
-  );
+  for (const actor of [teacher, officer]) {
+    const after = await service.getTraceTree(incidentId, actor);
+    assert.equal(
+      findPath(after.nodes, class1A, allocLunch, dish2, batch2, sample2)
+        .assessmentStatus,
+      "HAS_ISSUE",
+    );
+    // Chỉ NCC và nguồn cung của lô nguyên nhân; NCC rau không được nêu.
+    assert.match(JSON.stringify(after), /NCC Thịt Sạch/);
+    assert.match(JSON.stringify(after), /Trang trại Minh Tâm/);
+    assert.doesNotMatch(JSON.stringify(after), /NCC Rau Quả/);
+  }
 });
 
 type Captured = {
@@ -965,18 +757,6 @@ function storedFrom(
       revision,
       ingredientLotIds: item.ingredientLotIds,
     })),
-    meals: [mealLunch, mealSnack].map((schoolMealId) => {
-      const fault = input.mealAssessments.find(
-        (meal) => meal.schoolMealId === schoolMealId,
-      );
-      return {
-        mealDate: new Date(`${DAY}T00:00:00.000Z`),
-        schoolMealId,
-        kitchenFault: Boolean(fault),
-        kitchenFaultDescription: fault?.kitchenFaultDescription ?? null,
-        revision,
-      };
-    }),
   };
 }
 
@@ -1009,11 +789,9 @@ function assessmentSetup(
     findIncident: () => Promise.resolve(incident),
     findOfficerIncident: (_db: unknown, _id: string, unit: string) =>
       Promise.resolve(unit === unitId ? incident : null),
-    findScopedIncident: () => Promise.resolve(incident),
     findLatestSnapshotPayload: () => Promise.resolve(payload()),
     findSchoolMeals: () => Promise.resolve(schoolMeals),
-    findAssessments: () =>
-      Promise.resolve(options.stored ?? { samples: [], meals: [] }),
+    findAssessments: () => Promise.resolve(options.stored ?? { samples: [] }),
     findLatestCompletedInspectionId: () =>
       Promise.resolve(
         options.completedInspectionId === undefined
@@ -1134,14 +912,7 @@ void test("save on result: writes the whole set, derives culprits + AT_FAULT fin
     ),
     [sample1, sample2, null],
   );
-  assert.deepEqual(replaced.meals, [
-    { mealDate: DAY, schoolMealId: mealLunch, kitchenFaultDescription: null },
-    {
-      mealDate: DAY,
-      schoolMealId: mealSnack,
-      kitchenFaultDescription: KITCHEN,
-    },
-  ]);
+  assert.ok(!("meals" in replaced));
   assert.deepEqual(f.captured.culprits, [
     { lotIds: [lot1], supplierIds: [supplier1], sourceFacilityIds: [source1] },
   ]);
@@ -1157,10 +928,13 @@ void test("save on result: writes the whole set, derives culprits + AT_FAULT fin
   ]);
   const boardMail = f.captured.emails[0];
   assert.match(boardMail.subject, /FP-IC-77777/);
-  assert.match(boardMail.text, /Bữa trưa ngày 22\/11\/2026: Có vấn đề/);
   assert.match(
     boardMail.text,
-    /Bữa xế ngày 22\/11\/2026: Có vấn đề \(có lỗi chế biến/,
+    /Bữa trưa ngày 22\/11\/2026: là bữa ăn nguyên nhân/,
+  );
+  assert.match(
+    boardMail.text,
+    /Bữa xế ngày 22\/11\/2026: không phải bữa ăn nguyên nhân/,
   );
   const supplierMail = f.captured.emails[2];
   for (const expected of [
@@ -1193,7 +967,6 @@ void test("save on result: writes the whole set, derives culprits + AT_FAULT fin
       mode: "RESULT",
       resultSummary: null,
       sampleAssessments: scenario.sampleAssessments.slice(0, 2),
-      mealAssessments: [],
     }),
     invalid("sampleAssessments"),
   );
@@ -1218,7 +991,6 @@ void test("edit (PUT): replaces the set with a new revision, keeps first inspect
     response.meals[0].items.find((item) => item.dishId === dish2)?.assessment,
     { status: "HAS_ISSUE", ingredientLotIds: [lot2], description: ISSUE },
   );
-  assert.deepEqual(response.meals[1].kitchenFault, { description: KITCHEN });
   assert.equal(f.captured.replaced[0].revision, 2);
   assert.equal(f.captured.replaced[0].inspectionId, inspectionId);
   assert.deepEqual(f.captured.culprits, [
@@ -1253,7 +1025,7 @@ void test("edit (PUT): replaces the set with a new revision, keeps first inspect
   assert.match(cleared.captured.emails[0].subject, /điều chỉnh/);
   assert.match(
     cleared.captured.emails[0].text,
-    /Bữa trưa ngày 22\/11\/2026: Không có vấn đề/,
+    /Bữa trưa ngày 22\/11\/2026: không phải bữa ăn nguyên nhân/,
   );
 });
 
@@ -1346,7 +1118,6 @@ void test("options: scope with stored assessments; editable while UNDER_INSPECTI
     mealDate: DAY,
     schoolMealId: mealLunch,
     mealName: "Bữa trưa",
-    kitchenFault: null,
     items: [
       {
         cookingBatchId: batch2,
@@ -1392,7 +1163,6 @@ void test("options: scope with stored assessments; editable while UNDER_INSPECTI
   const done = await closed.service.getOptions(incidentId, officer);
   assert.equal(done.editable, false);
   assert.equal(done.hasResult, true);
-  assert.deepEqual(done.meals[1].kitchenFault, { description: KITCHEN });
   assert.deepEqual(done.meals[0].items[0].assessment, {
     status: "HAS_ISSUE",
     ingredientLotIds: [lot1],
@@ -1400,83 +1170,33 @@ void test("options: scope with stored assessments; editable while UNDER_INSPECTI
   });
 });
 
-void test("related schools (E15): linkedToIssue only after the result, linked schools first", () => {
-  const makeItem = (
-    id: string,
-    schoolId: string,
-    schoolName: string,
-    supplierId: string,
-    lotCode: string,
-  ): RelatedSchoolDeliveryItemRow => ({
-    id,
-    ingredientId: `ing-${lotCode}`,
-    ingredientNameSnapshot: lotCode,
+void test("related schools (FR-004): seeds are the concluded lots; legacy culprits fall back to supplier or source", () => {
+  const culprit = (extra: Record<string, string>) => ({
+    nodeType: "INGREDIENT_LOT" as const,
+    ingredientLotId: null,
+    supplierId: null,
     sourceFacilityId: null,
-    sourceFacilityNameSnapshot: null,
-    Ingredient: { name: lotCode },
-    SourceFacility: null,
-    Delivery: {
-      id: `del-${id}`,
-      schoolId,
-      supplierId,
-      receivedAt: new Date("2026-11-22T02:00:00.000Z"),
-      arrivedAt: null,
-      createdAt: NOW,
-      School: { id: schoolId, name: schoolName, location: null },
-      Supplier: { id: supplierId, name: supplierId },
-    },
-    ingredientLots: [
-      {
-        id: `lot-${id}`,
-        lotCode,
-        sourceFacilityId: null,
-        SourceFacility: null,
-      },
-    ],
+    ...extra,
   });
-  const seeds = [
-    {
-      lotCode: "LOT-MEAT-01",
-      ingredientId: "ing-LOT-MEAT-01",
-      supplierId: supplier1,
-      sourceFacilityId: null,
-      deliveryDate: DAY,
-      selected: true,
-    },
-    {
-      lotCode: "LOT-VEG-02",
-      ingredientId: "ing-LOT-VEG-02",
-      supplierId: supplier2,
-      sourceFacilityId: null,
-      deliveryDate: DAY,
-      selected: false,
-    },
-  ];
-  const candidates = [
-    makeItem("1", "school-b", "Trường B", supplier2, "LOT-VEG-02"),
-    makeItem("2", "school-c", "Trường C", supplier1, "LOT-MEAT-01"),
-  ];
-  const before = classifyRelatedSchools(schoolA, seeds, candidates);
+  const ids = (culprits: Parameters<typeof selectCausalLots>[1]) =>
+    selectCausalLots(payload().ingredientLots, culprits)
+      .map((lot) => lot.id)
+      .sort();
+  assert.deepEqual(ids([]), []);
+  // Culprit suy ra gồm lô + NCC + nguồn cung: chỉ lấy đúng lô.
   assert.deepEqual(
-    before.map((item) => [item.schoolName, item.linkedToIssue]),
-    [
-      ["Trường B", false],
-      ["Trường C", false],
-    ],
+    ids([
+      culprit({ ingredientLotId: lot1 }),
+      culprit({ supplierId: supplier1 }),
+      culprit({ supplierId: supplier2 }),
+    ]),
+    [lot1],
   );
-  const after = classifyRelatedSchools(schoolA, seeds, candidates, [], {
-    hasResult: true,
-  });
-  assert.deepEqual(
-    after.map((item) => [item.schoolName, item.linkedToIssue]),
-    [
-      ["Trường C", true],
-      ["Trường B", false],
-    ],
-  );
+  assert.deepEqual(ids([culprit({ supplierId: supplier2 })]), [lot2, lot3]);
+  assert.ok(ids([culprit({ sourceFacilityId: source1 })]).includes(lot1));
 });
 
-void test("routes: options/edit need food_safety_inspection.manage, PUT body validated with field paths, food-trace uses the incident resource", async (context: TestContext) => {
+void test("routes: options/edit need food_safety_inspection.manage, PUT body validated with field paths, food-trace is removed", async (context: TestContext) => {
   const calls: string[] = [];
   const service = {
     getOptions: () => {
@@ -1486,10 +1206,6 @@ void test("routes: options/edit need food_safety_inspection.manage, PUT body val
     update: () => {
       calls.push("update");
       return Promise.resolve({ editable: true, hasResult: true, meals: [] });
-    },
-    getFoodTrace: () => {
-      calls.push("food-trace");
-      return Promise.resolve({ hasResult: false, meals: [] });
     },
   } as unknown as IncidentSampleAssessmentService;
   let actor = officer;
@@ -1532,7 +1248,6 @@ void test("routes: options/edit need food_safety_inspection.manage, PUT body val
           ingredientLotIds: [lot1],
         },
       ],
-      mealAssessments: [],
     }),
   });
   assert.equal(rejected.status, 400);
@@ -1549,10 +1264,9 @@ void test("routes: options/edit need food_safety_inspection.manage, PUT body val
     body: JSON.stringify(allNoIssue),
   });
   assert.equal(updated.status, 200);
-  assert.equal((await fetch(`${base}/food-trace`)).status, 200);
-  assert.deepEqual(calls, ["options", "update", "food-trace"]);
+  assert.equal((await fetch(`${base}/food-trace`)).status, 404);
+  assert.deepEqual(calls, ["options", "update"]);
 
   actor = board;
   assert.equal((await fetch(`${base}/sample-assessment-options`)).status, 403);
-  assert.equal((await fetch(`${base}/food-trace`)).status, 200);
 });

@@ -4,10 +4,7 @@ import {
   requestUuidSchema,
 } from "../../utils/request-validation";
 import { requiredEvidenceFilesSchema } from "../../utils/evidence-files";
-import {
-  multipartMealAssessmentsField,
-  multipartSampleAssessmentsField,
-} from "../incident-sample-assessment/incident-sample-assessment.validation";
+import { multipartSampleAssessmentsField } from "../incident-sample-assessment/incident-sample-assessment.validation";
 
 export const INSPECTION_CONCLUSIONS = [
   "SUPPLIER_AT_FAULT",
@@ -70,8 +67,8 @@ export const planFoodSafetyInspectionSchema = z.strictObject({
 /**
  * US2: ATTP ghi kết quả một lần (Q26) — specs/simplified-inspection-result: file kết quả
  * bắt buộc và tóm tắt kết luận. specs/incident-sample-assessment: thay `atFaultSupplierIds`/
- * `culprits` bằng xác nhận mẫu lưu (`sampleAssessments`) và lỗi tại bếp theo bữa
- * (`mealAssessments`), cả hai là chuỗi JSON mảng (rỗng/không gửi = `[]`); NCC vi phạm được suy ra.
+ * `culprits` bằng xác nhận mẫu lưu (`sampleAssessments`), chuỗi JSON mảng
+ * (rỗng/không gửi = `[]`); NCC và nguồn cung liên quan được suy ra.
  * `INSPECTION_CONCLUSIONS` / `SUPPLIER_FINDINGS` chỉ còn mô tả dữ liệu kết quả cũ trong response.
  */
 export const recordFoodSafetyInspectionResultSchema = z.strictObject({
@@ -81,7 +78,6 @@ export const recordFoodSafetyInspectionResultSchema = z.strictObject({
     .min(10, { error: "Tóm tắt kết luận cần ít nhất 10 ký tự" })
     .max(4000, { error: "Tóm tắt kết luận chỉ nhận tối đa 4000 ký tự" }),
   sampleAssessments: multipartSampleAssessmentsField,
-  mealAssessments: multipartMealAssessmentsField,
   files: requiredEvidenceFilesSchema(
     "Cần đính kèm ít nhất 1 tệp kết quả kiểm tra",
   ),

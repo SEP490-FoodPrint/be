@@ -458,19 +458,6 @@ void test("validation: multipart strings, optional files ≤ 5 on report/direct,
     invalid("files"),
   );
   const result = { resultSummary: "Phát hiện thịt quá hạn sử dụng" };
-  const kitchen = {
-    mealDate: "2026-11-20",
-    schoolMealId: supplierId,
-    kitchenFaultDescription: "Thức ăn để nguội quá 4 giờ",
-  };
-  assert.deepEqual(
-    validateRecordFoodSafetyInspectionResult({
-      ...result,
-      mealAssessments: JSON.stringify([kitchen]),
-      files: [pdf],
-    }).mealAssessments,
-    [kitchen],
-  );
   assert.throws(
     () =>
       validateRecordFoodSafetyInspectionResult({
@@ -760,11 +747,6 @@ function inspectionSetup(
       }),
     findInspection: () =>
       Promise.resolve({ id: inspectionId, status: inspectionStatus }),
-    snapshotPayloads: () =>
-      Promise.resolve([{ suppliers: [{ id: supplierId }] }]),
-    suppliersByIds: (_db: unknown, ids: string[]) =>
-      Promise.resolve(ids.map((id) => ({ id, name: id }))),
-    schoolSuppliers: () => Promise.resolve([]),
     recordResult: () => {
       calls.push("result");
       return Promise.resolve(1);
@@ -800,7 +782,6 @@ void test("inspection result: INSPECTION_RESULT files bound to the inspection; r
   const body = {
     resultSummary: "Phát hiện thịt quá hạn sử dụng",
     sampleAssessments: [],
-    mealAssessments: [],
   };
   const memory = memoryStorage();
   const f = inspectionSetup(memory.storage);
@@ -946,16 +927,6 @@ void test("routes: multipart report and inspection result reach the service with
   );
   const result = new FormData();
   result.set("resultSummary", "Phát hiện thịt quá hạn sử dụng");
-  result.set(
-    "mealAssessments",
-    JSON.stringify([
-      {
-        mealDate: "2026-11-20",
-        schoolMealId: supplierId,
-        kitchenFaultDescription: "Thức ăn để nguội quá 4 giờ",
-      },
-    ]),
-  );
   result.append(
     "files",
     new Blob([PDF], { type: "application/pdf" }),
@@ -968,10 +939,8 @@ void test("routes: multipart report and inspection result reach the service with
   assert.equal(recorded.status, 200);
   const input = received[2] as {
     sampleAssessments: unknown[];
-    mealAssessments: { schoolMealId: string }[];
     files: EvidenceFile[];
   };
   assert.deepEqual(input.sampleAssessments, []);
-  assert.equal(input.mealAssessments[0].schoolMealId, supplierId);
   assert.equal(input.files[0].mimeType, "application/pdf");
 });

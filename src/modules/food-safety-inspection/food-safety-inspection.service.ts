@@ -39,7 +39,6 @@ import type {
   FoodSafetyIncidentCloseResponseDTO,
   FoodSafetyInspectionActionResponseDTO,
   FoodSafetyInspectionDTO,
-  FoodSafetyInspectionSupplierOptionsResponseDTO,
 } from "./food-safety-inspection.response.dto";
 
 type Tx = Prisma.TransactionClient;
@@ -61,21 +60,6 @@ function assertOfficer(p: AuthPrincipal): string {
   if (!isOfficer(p)) throw new HttpError(403, ONLY_OFFICER);
   assertPermission(p, INSPECTION_PERMISSION);
   return p.communeFoodSafetyUnitId;
-}
-
-/** NCC trong payload snapshot (`payload.suppliers[].id`), bỏ qua dữ liệu không đúng dạng. */
-export function snapshotSupplierIds(payloads: readonly unknown[]): string[] {
-  const ids = new Set<string>();
-  for (const payload of payloads) {
-    if (!payload || typeof payload !== "object") continue;
-    const suppliers = (payload as { suppliers?: unknown }).suppliers;
-    if (!Array.isArray(suppliers)) continue;
-    for (const supplier of suppliers) {
-      const id = (supplier as { id?: unknown } | null)?.id;
-      if (typeof id === "string") ids.add(id);
-    }
-  }
-  return [...ids].sort();
 }
 
 function mapInspection(
@@ -152,24 +136,6 @@ export function createFoodSafetyInspectionService(
     });
   }
 
-  async function supplierOptions(
-    db: Parameters<FoodSafetyInspectionRepository["snapshotPayloads"]>[0],
-    target: InspectionIncidentTarget,
-  ): Promise<FoodSafetyInspectionSupplierOptionsResponseDTO> {
-    const ids = snapshotSupplierIds(
-      await repository.snapshotPayloads(db, target.id),
-    );
-    if (ids.length)
-      return {
-        source: "SNAPSHOT",
-        items: await repository.suppliersByIds(db, ids),
-      };
-    return {
-      source: "SCHOOL_RELATIONSHIP",
-      items: await repository.schoolSuppliers(db, target.schoolId),
-    };
-  }
-
   async function readInspection(tx: Tx, id: string) {
     const row = await repository.readInspection(tx, id);
     if (!row)
@@ -183,17 +149,6 @@ export function createFoodSafetyInspectionService(
   });
 
   return {
-    async getSupplierOptions(
-      id: string,
-      principal: AuthPrincipal,
-    ): Promise<FoodSafetyInspectionSupplierOptionsResponseDTO> {
-      const unitId = assertOfficer(principal);
-      const db = await database();
-      const target = await repository.findOfficerTarget(db, id, unitId);
-      if (!target) throw new HttpError(404, NOT_FOUND);
-      return supplierOptions(db, target);
-    },
-
     /**
      * US1: lập đoàn kiểm tra; AUTHORITY_ACKNOWLEDGED → UNDER_INSPECTION. Mỗi hồ sơ một đoàn
      * (specs/simplified-inspection-result): hồ sơ đã có đoàn (UNDER_INSPECTION) → 409, sửa đoàn qua `updateTeam`.
@@ -280,7 +235,7 @@ export function createFoodSafetyInspectionService(
 
     /**
      * US2: ghi kết quả một lần (file + tóm tắt + xác nhận mẫu lưu theo bữa); hết đợt PLANNED →
-     * INSPECTION_COMPLETED. NCC vi phạm, culprit và email được suy ra trong cùng transaction.
+     * INSPECTION_COMPLETED. NCC liên quan, nguyên nhân và email được suy ra trong cùng transaction.
      */
     async recordResult(
       id: string,
@@ -350,7 +305,6 @@ export function createFoodSafetyInspectionService(
               mode: "RESULT",
               resultSummary: body.resultSummary,
               sampleAssessments: body.sampleAssessments,
-              mealAssessments: body.mealAssessments,
             });
             return {
               incidentStatus,
