@@ -2234,6 +2234,7 @@ void test("supplier onboarding with real login, PostgreSQL migration, files, con
         schoolPartners.data.items as { id: string; status: string }[]
       ).find((p) => p.status === "ACTIVE");
       assert(activePartner);
+      // BUG-14: tạm dừng thủ công đã bỏ (404); mô phỏng liên kết SUSPENDED cũ để kiểm tra khôi phục.
       assert.equal(
         (
           await call(
@@ -2243,8 +2244,16 @@ void test("supplier onboarding with real login, PostgreSQL migration, files, con
             { reason: "Compatibility check suspend" },
           )
         ).status,
-        200,
+        404,
       );
+      await db.schoolSupplierRelationship.update({
+        where: { id: activePartner.id },
+        data: {
+          status: "SUSPENDED",
+          suspendedAt: new Date(),
+          suspensionReason: "Compatibility check suspend",
+        },
+      });
       assert.equal(
         (
           await call(
