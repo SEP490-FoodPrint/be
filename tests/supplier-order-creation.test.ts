@@ -148,14 +148,22 @@ void test("TASK-30: hệ thống tự cộng phần lưu mẫu một lần rồi
       supplyRequestItem: { update: () => Promise.resolve({}) },
     }) as unknown as Prisma.TransactionClient;
   const at = new Date("2026-12-10T01:00:00Z");
-  assert.equal(await applySampleTopUp(makeDb(null), deliveryId, at), true);
+  assert.equal(
+    await applySampleTopUp(makeDb(null), deliveryId, at, "user-1"),
+    true,
+  );
   assert.deepEqual(increments, ["lot-1:0.5"]);
+  // DB đòi người và thời điểm xác nhận cùng có (deliveries_top_up_confirmed_check).
   assert.deepEqual(stageData, {
     preparationStage: "READY_TO_DISPATCH",
     topUpConfirmedAt: at,
+    topUpConfirmedByUserId: "user-1",
   });
   increments.length = 0;
-  assert.equal(await applySampleTopUp(makeDb(at), deliveryId, at), true);
+  assert.equal(
+    await applySampleTopUp(makeDb(at), deliveryId, at, "user-1"),
+    true,
+  );
   assert.deepEqual(increments, []);
   assert.deepEqual(stageData, { preparationStage: "READY_TO_DISPATCH" });
 });
