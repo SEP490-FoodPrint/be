@@ -26,3 +26,21 @@
 3. `src/utils/cloudinary-client.ts`: ghi log khi thiếu cấu hình, lỗi và quá thời gian.
 4. `src/utils/cloudinary-clock.ts`: đo độ lệch giờ, ghi đè `cloudinary.utils.timestamp`; `server.ts` bật lúc khởi động; tải lên và link tải gọi đo lại chạy nền.
 5. `tests/helpers/run-local-tests.ts`: đọc `.env` khi thiếu `.env.test.local`; suite unit chạy bằng node.
+
+## Phần E - Đợt 1 theo tuần quá giờ giao vẫn nhận
+
+1. `src/modules/delivery/delivery.service.ts`: bỏ `deliveryDeadlineMissed` và bước chặn trong `arrive`.
+2. Test: `tests/delivery-inspection-tiers.test.ts`, `tests/ut-confirm-delivery-arrival.test.ts`.
+
+## Phần G - Điều chỉnh khai báo giao hàng tới khi mẻ vào nấu
+
+1. `src/utils/delivery-cooking.ts`: `deliveryCookingStarted`, `DELIVERY_COOKING_STARTED_MESSAGE`.
+2. `src/modules/record-correction/record-correction.service.ts`: bỏ `assertWithinWindow` và `stepThreeStarted` cho khai báo; kiểm tra đã vào nấu khi tạo và duyệt.
+3. `src/modules/supplier-order/supplier-order.service.ts`, `.response.dto.ts`: trả `cookingStarted` ở chi tiết chuyến.
+4. FE `DeliveryDetailView.jsx`: điều kiện nút theo `cookingStarted`, nhãn khóa khi đã vào nấu.
+5. Test: `tests/record-correction.test.ts`, `tests/delivery-cooking.test.ts` (thêm vào `test:unit`).
+6. `src/modules/record-correction/record-correction.repository.ts`: khi đổi nguồn, cập nhật tên/mã nguồn lưu sẵn của dòng hàng; không chạm mẻ nấu.
+7. `src/modules/supply-round/round-dish-planning.ts` (`applyBatchSample`): gom lô theo nguồn, mỗi nguồn một mẫu.
+8. `record-correction.service.ts`: `assertNoSourceSplit`; `supplier-order.service.ts`: `assertRedeliveryMatches` (repository trả dòng hàng của chuyến bị từ chối).
+9. `src/modules/supply-round/batch-source-merge.ts`: `mergeSameSourceBatches`, gọi cuối `applyDeclaration` khi đổi nguồn.
+10. Test: `tests/source-change-rules.test.ts`, cập nhật `tests/supply-round.test.ts`.

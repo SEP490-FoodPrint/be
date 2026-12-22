@@ -7,6 +7,10 @@ import {
   withSchoolTransaction,
 } from "../../utils/authorization";
 import { HttpError } from "../../utils/http-error";
+import {
+  DELIVERY_COOKING_STARTED_MESSAGE,
+  deliveryCookingStarted,
+} from "../../utils/delivery-cooking";
 import { formatStorageUnitLabel } from "../../utils/storage-unit-label";
 import {
   auditLogService,
@@ -188,20 +192,53 @@ function stepThreeStarted(lots: StepThreeLot[]): boolean {
   );
 }
 
-function assertDeclarationCorrectable(delivery: {
-  status: string;
-  deliveryItems: { ingredientLots: StepThreeLot[] }[];
-}) {
+function assertDeclarationCorrectable(delivery: { status: string }) {
   if (!DECLARATION_CORRECTABLE_STATUSES.has(delivery.status))
     throw new HttpError(
       409,
       "Chuyến giao chưa khai báo hoặc đã hủy, không thể điều chỉnh khai báo.",
     );
-  if (stepThreeStarted(delivery.deliveryItems.flatMap((i) => i.ingredientLots)))
-    throw new HttpError(
-      409,
-      "Nguyên liệu của chuyến giao đã đưa vào mẻ nấu, không thể điều chỉnh khai báo.",
-    );
+  // Lô đã vào mẻ (lập mẻ) hay đã giữ kho vẫn sửa khai báo được; chỉ chặn khi mẻ đã vào nấu
+  // (`deliveryCookingStarted`, specs/supply-round-qa-fixes phần G).
+}
+
+/**
+ * Đổi nguồn cung chỉ được đổi sang một cơ sở khác, không tách một nguồn thành nhiều nguồn: các dòng hàng cùng
+ * nguyên liệu và cùng nguồn cũ phải đổi về cùng một cơ sở (specs/supply-round-qa-fixes FR-G006).
+ */
+export function assertNoSourceSplit(
+  items: readonly {
+    id: string;
+    ingredientEntryId?: string | null;
+    sourceFacilityId: string | null;
+    Ingredient?: { name: string } | null;
+  }[],
+  changes: readonly { deliveryItemId: string; sourceFacilityId?: string }[],
+) {
+  const next = new Map(
+    changes
+      .filter((change) => change.sourceFacilityId !== undefined)
+      .map((change) => [change.deliveryItemId, change.sourceFacilityId!]),
+  );
+  const groups = new Map<string, { name: string; targets: Set<string> }>();
+  for (const item of items) {
+    if (!item.sourceFacilityId) continue;
+    const ingredient =
+      item.ingredientEntryId ?? item.Ingredient?.name ?? item.id;
+    const key = `${ingredient}|${item.sourceFacilityId}`;
+    const group = groups.get(key) ?? {
+      name: item.Ingredient?.name ?? "nguyên liệu",
+      targets: new Set<string>(),
+    };
+    group.targets.add(next.get(item.id) ?? item.sourceFacilityId);
+    groups.set(key, group);
+  }
+  for (const group of groups.values())
+    if (group.targets.size > 1)
+      throw new HttpError(
+        409,
+        `Không tách một nguồn cung thành nhiều nguồn: các dòng ${group.name} cùng nguồn phải đổi sang cùng một cơ sở.`,
+      );
 }
 
 async function withSupplierTransaction<T>(
@@ -474,6 +511,7 @@ export function createRecordCorrectionService(
       { kind: "DELIVERY_DECLARATION" }
     >,
   ): Promise<StoredChange[]> {
+    assertNoSourceSplit(delivery.deliveryItems, input.items ?? []);
     const changes: StoredChange[] = [];
     if (
       input.vehiclePlate !== undefined &&
@@ -1213,6 +1251,9 @@ export function createRecordCorrectionService(
     );
     if (!delivery) throw new HttpError(404, "Không tìm thấy chuyến giao.");
     assertDeclarationCorrectable(delivery);
+    // Duyệt yêu cầu của nhân viên cũng chặn khi mẻ đã vào nấu (phần G).
+    if (await deliveryCookingStarted(db, recordId))
+      throw new HttpError(409, DELIVERY_COOKING_STARTED_MESSAGE);
     const latest = await repository.latestProof(
       db,
       "DELIVERY_DECLARATION",
@@ -1553,9 +1594,10 @@ export function createRecordCorrectionService(
             "Không tìm thấy chuyến giao của nhà cung cấp.",
           );
         assertDeclarationCorrectable(delivery);
-        const sealedAt =
-          delivery.blockchainProofs[0]?.createdAt ?? delivery.updatedAt;
-        assertWithinWindow(sealedAt, now());
+        // Khai báo sửa được tới khi mẻ dùng hàng của chuyến vào nấu, không giới hạn 2 ngày
+        // (specs/supply-round-qa-fixes phần G).
+        if (await deliveryCookingStarted(tx, input.recordId))
+          throw new HttpError(409, DELIVERY_COOKING_STARTED_MESSAGE);
         if (await repository.findPending(tx, input.kind, input.recordId))
           throw new HttpError(
             409,

@@ -54,6 +54,7 @@
 - **FR-B001**: `computeFreshDemand` Đợt 1: làm tròn xuống ra 0 mà nhu cầu > 0 (và không có phần bữa đặt đủ) thì đặt 1 đơn vị, ghi `batch1ExcessQuantity`. Đợt 2 (`loadFreshDemand`, `loadForecastDemand`) trừ phần dư qua `batch1ExcessByEntry` + `applyBatch1Excess`, chỉ khi lượng Đợt 1 đã đặt thật đủ phần làm tròn lên (dự trù chưa có đơn thì giả định có).
 - **FR-B002**: `planRoundDish` Đợt 1: món 0 suất được bỏ qua (`deferredToBatch2`), kế hoạch món xong không có mẻ.
 - **FR-B003**: Nấu chung: `CalcInput.batch2SampleExtras` cho Đợt 2 đặt thêm mẫu với món không có suất Đợt 1; `demandContext` Đợt 2 giữ trước suất + mẫu cho các người dùng đó (`smallBatchReservations`).
+- **FR-B004**: Lưu mẫu mỗi nguồn cung (cơ sở cung ứng) của nguyên liệu trong mẻ một phần mẫu, thay cho mỗi lô một mẫu: hai lô cùng nguồn (vd. Đợt 1 và Đợt 2 gộp một mẻ) chung một mẫu, lô không khai cơ sở là một nguồn riêng (người dùng chốt 23/12/2026).
 
 ### Ngoài phạm vi
 
@@ -101,3 +102,36 @@
 ### Success Criteria _(mandatory)_
 
 - **SC-D001**: `tests/upload-error-log.test.ts`, `tests/cloudinary-clock.test.ts`, `tests/local-test-database.test.ts` qua; `npm run test:local` (unit, migrations, authorization, lifecycle, supplier-orders) qua; `tsc`, ESLint, Prettier sạch.
+
+## Phần E - Đợt 1 theo tuần quá giờ giao vẫn nhận
+
+**Input**: Đơn Đợt 1 theo tuần có hạn giao (ngày giao + giờ giao của đơn, mặc định mốc "Nhận đơn hàng đợt 1"); quá hạn thì không xác nhận xe đến nên không kiểm tra được. Người dùng muốn như Đợt 2: quá giờ vẫn nhận và kiểm tra bình thường (23/12/2026).
+
+### Requirements _(mandatory)_
+
+- **FR-E001**: `arrive` không còn chặn đơn có `weekId` khi quá giờ giao; bỏ `deliveryDeadlineMissed`.
+- **FR-E002**: Kiểm tra nguyên liệu sau khi xe đến không phụ thuộc giờ giao (như cũ).
+
+### Success Criteria _(mandatory)_
+
+- **SC-E001**: `tests/delivery-inspection-tiers.test.ts`, `tests/ut-confirm-delivery-arrival.test.ts`: đơn tuần đến trễ giờ giao vẫn `ARRIVED`.
+
+## Phần G - Điều chỉnh khai báo giao hàng tới khi mẻ vào nấu
+
+**Input**: Quản trị NCC không thấy nút "Điều chỉnh khai báo" ở màn Chi tiết đơn giao hàng (dùng chung với nhân viên NCC) vì nút bị ẩn sau 2 ngày kể từ niêm phong; BE còn chặn ngay khi lô được đưa vào mẻ hoặc giữ kho. Người dùng chốt (23/12/2026): sửa được tới khi mẻ dùng hàng của chuyến vào nấu (bếp bấm bắt đầu nấu), bỏ giới hạn 2 ngày; quản trị NCC sửa thì áp dụng ngay.
+
+### Requirements _(mandatory)_
+
+- **FR-G001**: `deliveryCookingStarted` (src/utils/delivery-cooking.ts): chuyến có lô nằm trong mẻ có `cookingStartedAt` hoặc `COMPLETED` (kể cả lô Đợt 2 đã gộp vào mẻ qua phần gộp) là đã vào nấu.
+- **FR-G002**: Tạo yêu cầu `DELIVERY_DECLARATION` bỏ giới hạn 2 ngày và bỏ chặn "lô đã vào mẻ / đã giữ kho"; chặn khi đã vào nấu (409). Quản trị NCC duyệt yêu cầu của nhân viên cũng chặn khi đã vào nấu.
+- **FR-G003**: Chi tiết chuyến giao cho NCC trả `cookingStarted`; FE hiện nút khi trạng thái cho phép và chưa vào nấu, đã vào nấu thì hiện nhãn "Đã vào nấu · khóa điều chỉnh".
+- **FR-G004**: Quản trị NCC (có quyền duyệt) điều chỉnh thì áp dụng ngay như trước; điều chỉnh phía trường (kiểm nhận, mẫu lưu, phân bổ) giữ giới hạn 2 ngày.
+- **FR-G005**: Đổi nguồn cập nhật cả tên/mã nguồn lưu sẵn của dòng hàng (`sourceFacilityNameSnapshot`, `sourceFacilityCodeSnapshot`); mẻ giữ nguyên trừ trường hợp FR-G008.
+- **FR-G006**: Điều chỉnh khai báo chỉ được đổi nguồn sang cơ sở khác, không tách một nguồn thành nhiều nguồn (các dòng cùng nguyên liệu, cùng nguồn cũ phải về cùng cơ sở).
+- **FR-G007**: Chuyến giao lại thay chuyến bị từ chối, theo từng mặt hàng: cùng tổng lượng (lượng gốc không tính phần lấy thêm cho mẫu); số cơ sở không nhiều hơn; giữ số cơ sở thì lượng từng nguồn giữ nguyên, chỉ đổi cơ sở; gộp về ít cơ sở hơn được.
+- **FR-G008**: Điều chỉnh khai báo làm hai nguồn thành một: gộp các mẻ (nấu riêng) cùng món, cùng bữa có cùng khóa nguồn thành một (giữ mẻ số nhỏ nhất, chuyển dòng lô, suất theo thực đơn, phần gộp Đợt 2, phân bổ; phần mẫu đã giữ để nguyên, không hiện phần dư; mẻ bị gộp hủy). Mẻ nào trong nhóm đã vào nấu thì chặn cả điều chỉnh.
+
+### Success Criteria _(mandatory)_
+
+- **SC-G002**: `tests/source-change-rules.test.ts` (chặn tách nguồn, quy tắc giao lại, gộp mẻ và chặn khi mẻ đã nấu), `tests/supply-round.test.ts` (cùng nguồn một mẫu) qua.
+- **SC-G001**: `tests/record-correction.test.ts` (lô vào mẻ chưa nấu vẫn sửa; đã vào nấu chặn tạo và duyệt), `tests/delivery-cooking.test.ts` qua.

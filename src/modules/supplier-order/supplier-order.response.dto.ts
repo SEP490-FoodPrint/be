@@ -77,6 +77,8 @@ export interface SupplierOrderDetailDTO extends SupplierOrderSummaryDTO {
   dispatchDueAt?: string | null;
   /** Lock state of the declaration once dispatched (specs/sealed-record-lock). */
   declarationSeal: SealViewDTO;
+  /** Có mẻ dùng hàng của chuyến đã vào nấu: không điều chỉnh khai báo được nữa (phần G). */
+  cookingStarted?: boolean;
   items: SupplierOrderItemDTO[];
   topUpLots?: {
     ingredientLotId: string;

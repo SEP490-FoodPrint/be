@@ -421,6 +421,12 @@ export interface SupplierOrderRepository {
     creationMode: DeliveryCreationMode | null;
     supplyRequestId: string | null;
     alreadyReplaced: boolean;
+    /** Dòng hàng của chuyến bị từ chối (lượng gốc = giao − phần lấy thêm cho mẫu). */
+    items?: {
+      supplyRequestItemId: string | null;
+      sourceFacilityId: string | null;
+      quantity: Prisma.Decimal;
+    }[];
   } | null>;
   /** Cấp mã chuyến giao mới FP-DE-NNNNN (hậu tố Feistel) trong transaction tạo chuyến giao. */
   allocateDeliveryNo(db: Prisma.TransactionClient): Promise<string>;
@@ -559,6 +565,14 @@ export const supplierOrderRepository: SupplierOrderRepository = {
           status: true,
           creationMode: true,
           supplyRequestId: true,
+          deliveryItems: {
+            select: {
+              supplyRequestItemId: true,
+              sourceFacilityId: true,
+              actualQuantity: true,
+              sampleTopUpQuantity: true,
+            },
+          },
         },
       }),
       db.delivery.findFirst({
@@ -570,9 +584,15 @@ export const supplierOrderRepository: SupplierOrderRepository = {
       }),
     ]);
     if (!target) return null;
+    const { deliveryItems, ...rest } = target;
     return {
-      ...target,
+      ...rest,
       alreadyReplaced: replacement !== null,
+      items: deliveryItems.map((item) => ({
+        supplyRequestItemId: item.supplyRequestItemId,
+        sourceFacilityId: item.sourceFacilityId,
+        quantity: item.actualQuantity.sub(item.sampleTopUpQuantity),
+      })),
     };
   },
 

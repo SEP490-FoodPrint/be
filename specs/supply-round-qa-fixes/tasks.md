@@ -26,3 +26,21 @@
 - [x] TD004 Test `tests/upload-error-log.test.ts` (SC-D001).
 - [x] TD005 Ký Cloudinary theo giờ Cloudinary (`src/utils/cloudinary-clock.ts`) (FR-D004).
 - [x] TD006 `test:local` dùng `.env`, suite unit chạy bằng node (FR-D005).
+
+## Phần E - Đợt 1 theo tuần quá giờ giao vẫn nhận
+
+- [x] TE001 Bỏ chặn quá hạn giao khi xác nhận xe đến cho đơn tuần (FR-E001, FR-E002).
+- [x] TE002 Cập nhật test (SC-E001).
+
+## Phần G - Điều chỉnh khai báo giao hàng tới khi mẻ vào nấu
+
+- [x] TG001 Hàm kiểm tra mẻ đã vào nấu (FR-G001).
+- [x] TG002 Đổi quy tắc tạo/duyệt điều chỉnh khai báo (FR-G002, FR-G004).
+- [x] TG003 Trả `cookingStarted` và đổi điều kiện nút ở FE (FR-G003).
+- [x] TG004 Test (SC-G001).
+- [x] TG005 Đổi nguồn cập nhật tên/mã nguồn lưu sẵn, mẻ giữ nguyên (FR-G005).
+- [x] TB004 Lưu mẫu mỗi nguồn cung trong mẻ một mẫu (FR-B004).
+- [x] TG006 Chặn tách nguồn khi điều chỉnh khai báo (FR-G006).
+- [x] TG007 Quy tắc chuyến giao lại (FR-G007).
+- [x] TG008 Gộp mẻ khi hai nguồn thành một, chặn khi mẻ đã nấu (FR-G008).
+- [x] TG009 Test (SC-G002).

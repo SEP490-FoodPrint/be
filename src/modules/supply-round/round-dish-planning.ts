@@ -746,9 +746,9 @@ async function takeSampleFromLeftovers(
 
 /**
  * Lấy phần lưu mẫu cho một mẻ đã ghi vào DB (spec 7.3, V1, V14, V36):
- * Mỗi lô của nguyên liệu trong mẻ một phần mẫu (hai lô khác nguồn lưu hai mẫu):
- * - CUT: trừ khỏi phần ăn trên từng lô (lô không tăng).
- * - TOP_UP: cộng phần mẫu trên từng lô đang chờ giao của mẻ (NCC lấy thêm).
+ * Mỗi nguồn cung của nguyên liệu trong mẻ một phần mẫu (hai nguồn lưu hai mẫu, cùng nguồn một mẫu):
+ * - CUT: trừ khỏi phần ăn trên lô lớn nhất của nguồn (lô không tăng).
+ * - TOP_UP: cộng phần mẫu trên một lô đang chờ giao của nguồn (NCC lấy thêm).
  * - STOCK: giữ thêm từ tồn kho còn trống.
  * Nguyên liệu tồn kho không đủ để cắt/không có lô chờ giao thì giữ từ tồn kho.
  */
@@ -803,9 +803,11 @@ export async function applyBatchSample(
           IngredientLot: {
             select: {
               status: true,
+              sourceFacilityId: true,
               DeliveryItem: {
                 select: {
                   ingredientEntryId: true,
+                  sourceFacilityId: true,
                   SupplyRequestItem: { select: { ingredientEntryId: true } },
                 },
               },
@@ -950,34 +952,54 @@ export async function applyBatchSample(
         await takeFromStock(line.gross, true);
         continue;
       }
-      // CUT/TOP_UP: mỗi lô của nguyên liệu trong mẻ một phần mẫu — hai lô khác nguồn lưu hai mẫu.
+      // CUT/TOP_UP: mỗi nguồn cung (cơ sở cung ứng) của nguyên liệu trong mẻ một phần mẫu; hai lô cùng nguồn
+      // (vd. Đợt 1 và Đợt 2) chung một mẫu, lô không khai cơ sở là một nguồn riêng
+      // (specs/supply-round-qa-fixes FR-B004).
+      const sources = new Map<string, typeof candidates>();
+      for (const row of candidates) {
+        const facility =
+          row.IngredientLot.sourceFacilityId ??
+          row.IngredientLot.DeliveryItem.sourceFacilityId;
+        const key = facility ? `src:${facility}` : `lot:${row.ingredientLotId}`;
+        sources.set(key, [...(sources.get(key) ?? []), row]);
+      }
       let sampled = 0;
       const missing: string[] = [];
-      for (const row of candidates) {
-        const need = needIn(line, row.unit);
-        if (wanted === "CUT" && row.quantityUsed.gt(need)) {
+      for (const rowsOfSource of sources.values()) {
+        // `candidates` đã xếp lô lớn trước: cắt trên lô lớn nhất còn đủ lượng của nguồn.
+        const cutRow =
+          wanted === "CUT"
+            ? rowsOfSource.find((row) =>
+                row.quantityUsed.gt(needIn(line, row.unit)),
+              )
+            : undefined;
+        const topUpRow =
+          wanted === "TOP_UP"
+            ? rowsOfSource.find((row) => row.IngredientLot.status === "BLOCKED")
+            : undefined;
+        if (cutRow) {
+          const need = needIn(line, cutRow.unit);
           await tx.cookingBatchLot.update({
-            where: where(row.ingredientLotId),
+            where: where(cutRow.ingredientLotId),
             data: {
               quantityUsed: { decrement: need },
               sampleQuantity: { increment: need },
             },
           });
-          row.quantityUsed = row.quantityUsed.sub(need);
-          addCut(cut, line.ingredientEntryId, need, row.unit);
+          cutRow.quantityUsed = cutRow.quantityUsed.sub(need);
+          addCut(cut, line.ingredientEntryId, need, cutRow.unit);
           sampled += 1;
-        } else if (
-          wanted === "TOP_UP" &&
-          row.IngredientLot.status === "BLOCKED"
-        ) {
+        } else if (topUpRow) {
           await tx.cookingBatchLot.update({
-            where: where(row.ingredientLotId),
-            data: { sampleQuantity: { increment: need } },
+            where: where(topUpRow.ingredientLotId),
+            data: {
+              sampleQuantity: { increment: needIn(line, topUpRow.unit) },
+            },
           });
           sampled += 1;
-        } else missing.push(row.ingredientLotId);
+        } else missing.push(rowsOfSource[0].ingredientLotId);
       }
-      // Lô quá nhỏ để cắt (vd. món riêng vài suất) hoặc lô đã nhận trong mẻ TOP_UP: lấy mẫu dự phòng.
+      // Nguồn quá nhỏ để cắt (vd. món riêng vài suất) hoặc chỉ có lô đã nhận trong mẻ TOP_UP: lấy mẫu dự phòng.
       if (!candidates.length) await fallback(true);
       for (const lotId of missing) {
         await fallback(sampled === 0, lotId);

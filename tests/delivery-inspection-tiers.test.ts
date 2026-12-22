@@ -1047,26 +1047,24 @@ void test("Ảnh kiểm nhận: duyệt chính và Không đạt bắt buộc �
 });
 
 // ==========================================
-// Hạn giao đơn Đợt 1 theo tuần (specs/batch1-weekly-shared-time FR-006)
+// Đơn Đợt 1 theo tuần đến trễ giờ giao vẫn nhận (specs/supply-round-qa-fixes phần E)
 // ==========================================
-void test("đơn Đợt 1 theo tuần: quá hạn giao thì không xác nhận xe đến; đúng hoặc sớm hơn thì nhận", async () => {
+void test("đơn Đợt 1 theo tuần: quá giờ giao hay đúng giờ đều xác nhận xe đến bình thường", async () => {
   // Giờ test: 2026-11-19T06:00Z = 13:00 giờ Việt Nam.
   const weekly = (time: string) => ({
     weekId: uid(700),
     requestedDeliveryDate: new Date("2026-11-19T00:00:00.000Z"),
     requestedDeliveryTime: new Date(`1970-01-01T${time}:00.000Z`),
   });
+  // Giờ giao 06:15, xe tới 13:00: vẫn nhận.
   const late = createInspectionFixture({ supplyRequest: weekly("06:15") });
-  await assert.rejects(
-    late.service.arrive(late.deliveryId, {}, {}, kitchenPrincipal),
-    (err: unknown) => {
-      assert(err instanceof HttpError);
-      assert.equal(err.statusCode, 409);
-      assert.match(err.message, /quá hạn giao 06:15 ngày 19\/11\/2026/);
-      return true;
-    },
+  const lateResult = await late.service.arrive(
+    late.deliveryId,
+    {},
+    {},
+    kitchenPrincipal,
   );
-  assert.equal(late.getStatus(), "IN_TRANSIT");
+  assert.equal(lateResult.status, "ARRIVED");
 
   const onTime = createInspectionFixture({ supplyRequest: weekly("13:00") });
   const result = await onTime.service.arrive(

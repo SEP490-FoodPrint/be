@@ -113,7 +113,10 @@ const supplierAdmin = supplierPrincipal(
   ],
 );
 
-function database(actors: AuthPrincipal[]): PrismaClient {
+function database(
+  actors: AuthPrincipal[],
+  cooking: { started: boolean } = { started: false },
+): PrismaClient {
   let current: AuthPrincipal = actors[0];
   const identity = (actor: AuthPrincipal) => ({
     id: actor.id,
@@ -143,6 +146,11 @@ function database(actors: AuthPrincipal[]): PrismaClient {
     },
     school: { findUnique: () => Promise.resolve({ status: "ACTIVE" }) },
     supplier: { findUnique: () => Promise.resolve({ status: "ACTIVE" }) },
+    // Mẻ dùng hàng của chuyến đã vào nấu (specs/supply-round-qa-fixes phần G).
+    ingredientLot: {
+      findFirst: () =>
+        Promise.resolve(cooking.started ? { id: "lot-in-cooking" } : null),
+    },
   };
   return {
     $transaction: (operation: (client: typeof tx) => Promise<unknown>) =>
@@ -194,6 +202,7 @@ function world(at = "2026-12-02T12:00:00.000Z") {
     ],
     classAllergies: [] as { classId: string; ingredientId: string }[],
     proofStatus: "CONFIRMED" as string | null,
+    cooking: { started: false },
     proofVersion: 1,
     rows: new Map<string, Record<string, unknown>>(),
     prepared: [] as string[],
@@ -209,7 +218,10 @@ function world(at = "2026-12-02T12:00:00.000Z") {
   const repo: Partial<RecordCorrectionRepository> = {
     connect: () =>
       Promise.resolve(
-        database([bql, kitchen, board, supplierStaff, supplierAdmin]),
+        database(
+          [bql, kitchen, board, supplierStaff, supplierAdmin],
+          state.cooking,
+        ),
       ),
     lockDelivery: () => Promise.resolve(),
     lockSample: () => Promise.resolve(),
@@ -730,39 +742,54 @@ void test("quy trình 1 (giao hàng): nhân viên NCC gửi -> admin NCC duyệt
   assert.equal(afterArrival.status, "APPROVED");
   assert.equal(state.driverName, "Trần Văn B");
 
-  // Lô đã đưa vào mẻ nấu (bước 3 đã bắt đầu) -> chặn
+  // Phần G: lô đã vào mẻ (lập mẻ) hay đã giữ kho mà bếp chưa bắt đầu nấu -> vẫn sửa được.
   lot.cookingBatchLots.push({ cookingBatchId: batch1Id });
-  await assert.rejects(
-    service.create(
-      {
-        kind: "DELIVERY_DECLARATION",
-        recordId: deliveryId,
-        reason: "Sửa muộn",
-        vehiclePlate: "30A-000.00",
-      },
-      supplierAdmin,
-    ),
-    { statusCode: 409, message: /mẻ nấu/ },
-  );
-  lot.cookingBatchLots.length = 0;
-
-  // Lô đã bị trừ kho (đã dùng một phần) -> chặn
   lot.availableQuantity = D(4);
+  const beforeCooking = await service.create(
+    {
+      kind: "DELIVERY_DECLARATION",
+      recordId: deliveryId,
+      reason: "Sửa trước khi nấu",
+      vehiclePlate: "30A-000.00",
+    },
+    supplierAdmin,
+  );
+  assert.equal(beforeCooking.status, "APPROVED");
+
+  // Nhân viên gửi yêu cầu, sau đó bếp bắt đầu nấu -> admin duyệt bị chặn.
+  const staffPending = await service.create(
+    {
+      kind: "DELIVERY_DECLARATION",
+      recordId: deliveryId,
+      reason: "Nhân viên sửa tài xế",
+      driverName: "Lê Văn C",
+    },
+    supplierStaff,
+  );
+  assert.equal(staffPending.status, "PENDING");
+  state.cooking.started = true;
+  await assert.rejects(service.approve(staffPending.id, supplierAdmin), {
+    statusCode: 409,
+    message: /đã vào nấu/,
+  });
+
+  // Mẻ đã vào nấu -> chặn tạo yêu cầu mới (kể cả admin).
   await assert.rejects(
     service.create(
       {
         kind: "DELIVERY_DECLARATION",
         recordId: deliveryId,
         reason: "Sửa muộn",
-        vehiclePlate: "30A-000.00",
+        vehiclePlate: "30A-000.01",
       },
       supplierAdmin,
     ),
-    { statusCode: 409, message: /mẻ nấu/ },
+    { statusCode: 409, message: /đã vào nấu/ },
   );
+  state.cooking.started = false;
+  lot.cookingBatchLots.length = 0;
   lot.availableQuantity = D(10);
 
-  // Chuyến đã hủy -> chặn
   state.supplierDeliveryStatus = "CANCELLED";
   await assert.rejects(
     service.create(
