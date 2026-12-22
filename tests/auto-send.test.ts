@@ -248,7 +248,7 @@ void test("runtime does not overlap runs, schedules the next run and stop waits 
   assert.deepEqual(delays, [8 * 60 * 1000], "đã dừng thì không hẹn thêm");
 });
 
-// specs/auto-send-clock-jump: chỉnh giờ máy (vd. lùi về 07:56 để thử mốc 08:00) thì hẹn lại theo giờ mới.
+// specs/supply-round-qa-fixes phần C: chỉnh giờ máy (vd. lùi về 07:56 để thử mốc 08:00) thì hẹn lại theo giờ mới.
 void test("runtime: giờ máy bị chỉnh thì chạy lại ngay và hẹn theo giờ mới; giờ không đổi thì không làm gì", async () => {
   let wall = vn("2026-12-22", "08:07").getTime();
   let real = 0;

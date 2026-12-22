@@ -1,0 +1,103 @@
+# Feature Specification: Sửa lỗi đặt hàng, lập mẻ, nhập tự động và tải tệp (đợt QA 21–22/12)
+
+**Feature Branch**: `fix/supply-round-qa-fixes`
+
+**Created**: 2026-12-22
+
+**Status**: Approved (User duyệt 21–22/12/2026)
+
+**Input**: Gộp các bản sửa phát hiện khi thử luồng ngày 21–22/12 trên DB local thành một nhánh. Mỗi phần giữ nguyên yêu cầu và tiêu chí của bản sửa tương ứng.
+
+## Phần A - Tự cộng lưu mẫu ghi cả người xác nhận (Đợt 2 kẹt lập mẻ)
+
+**Created**: 2026-12-22
+
+**Status**: Approved (User duyệt 22/12/2026)
+
+**Input**: Đợt 2 ngày 22/12 (DB local, trường nấu riêng): NCC thấy "Đang chờ: Trường xử lý kế hoạch món Sữa ngô; Bánh bí đỏ mặn" dù cả hai NCC đã khai báo lô. Khi chuyến đủ điều kiện sẵn sàng giao, `applySampleTopUp` ghi `top_up_confirmed_at` mà không ghi `top_up_confirmed_by_user_id`, vi phạm `deliveries_top_up_confirmed_check`; transaction lập mẻ bị hủy, món kẹt `WAITING_SUPPLIERS`.
+
+### Requirements _(mandatory)_
+
+- **FR-A001**: `applySampleTopUp(db, deliveryId, confirmedAt, actorId)` ghi cả `topUpConfirmedByUserId = actorId` cùng `topUpConfirmedAt`.
+- **FR-A002**: `refreshStages` nhận `actorId` từ bước gọi (NCC khai báo lô, kho duyệt hoặc đồng bộ kế hoạch).
+
+### Success Criteria _(mandatory)_
+
+- **SC-A001**: `tests/supplier-order-creation.test.ts` kiểm tra có người xác nhận; test lập mẻ qua; `npm run test:unit`, `tsc`, ESLint, Prettier sạch.
+- **SC-A002**: Chạy đồng bộ Đợt 2 ngày 22/12 trên DB local: Bánh bí đỏ mặn, Sữa ngô `APPROVED`, hai chuyến `READY_TO_DISPATCH`.
+
+## Phần B - Đợt 1 tối thiểu 1 đơn vị và lập mẻ khi dị ứng chỉ ở Đợt 2
+
+**Created**: 2026-12-21
+
+**Status**: Approved (User duyệt 21/12/2026)
+
+**Input**: Ngày 21/12 (DB local) Đợt 1 nhận đủ hàng nhưng vòng Đợt 1 kẹt `IN_REVIEW`, không tạo được đơn Đợt 2: "Thịt kho tàu" (món riêng nhóm dị ứng) báo "Chưa có số suất của đợt cho món trong thực đơn"; "bánh mì kẹp thịt" báo "Không đủ nguyên liệu trong kho: Thịt viên sạch" vì Thịt viên 0,8 kg bị làm tròn xuống 0 ở Đợt 1.
+
+### Clarifications
+
+#### Session 2026-12-21
+
+- Đợt 1 vẫn làm tròn xuống số nguyên của đơn vị đặt; riêng khi kết quả là 0 mà Đợt 1 có nhu cầu thì đặt 1 đơn vị (1 đơn vị đã bao phần mẫu đặt thêm). Đợt 2 trừ lại phần dư.
+- Món không có suất Đợt 1 (dị ứng tính ở Đợt 2, specs/allergy-batch2-only) được bỏ qua khi lập mẻ Đợt 1; Đợt 2 lập mẻ cho món.
+- Nấu chung: món chỉ có mẻ Đợt 2 mà mẻ quá nhỏ để cắt mẫu thì đơn Đợt 2 đặt thêm phần mẫu và lập mẻ giữ trước phần đó (trước đây Đợt 1 làm việc này). Nấu riêng có NCC lấy thêm mẫu trên lô (TOP_UP).
+
+### User Scenarios & Testing _(mandatory)_
+
+1. **Given** Đợt 1 cần 0,8 kg thịt viên, **When** tính đơn Đợt 1, **Then** đặt 1 kg, phần lẻ chuyển Đợt 2 là 0, phần dư 0,2 kg.
+2. **Given** Đợt 1 đã đặt 1 kg, **When** tính đơn Đợt 2, **Then** lượng Đợt 2 trừ 0,2 kg (không âm). Đơn cũ Đợt 1 đặt 0 kg thì không trừ.
+3. **Given** món thay thế chỉ thuộc nhóm suất riêng, **When** lập mẻ Đợt 1, **Then** không báo lỗi, không có mẻ; vòng Đợt 1 lên `READY` khi các món khác xong.
+4. **Given** trường nấu chung, món thay thế 1 suất ở Đợt 2, **When** tính đơn Đợt 2, **Then** đặt thêm một phần mẫu; món đã có mẻ Đợt 1 thì không.
+
+### Requirements _(mandatory)_
+
+- **FR-B001**: `computeFreshDemand` Đợt 1: làm tròn xuống ra 0 mà nhu cầu > 0 (và không có phần bữa đặt đủ) thì đặt 1 đơn vị, ghi `batch1ExcessQuantity`. Đợt 2 (`loadFreshDemand`, `loadForecastDemand`) trừ phần dư qua `batch1ExcessByEntry` + `applyBatch1Excess`, chỉ khi lượng Đợt 1 đã đặt thật đủ phần làm tròn lên (dự trù chưa có đơn thì giả định có).
+- **FR-B002**: `planRoundDish` Đợt 1: món 0 suất được bỏ qua (`deferredToBatch2`), kế hoạch món xong không có mẻ.
+- **FR-B003**: Nấu chung: `CalcInput.batch2SampleExtras` cho Đợt 2 đặt thêm mẫu với món không có suất Đợt 1; `demandContext` Đợt 2 giữ trước suất + mẫu cho các người dùng đó (`smallBatchReservations`).
+
+### Ngoài phạm vi
+
+- Không đổi dữ liệu ngày 21/12 đã giao: sau khi chạy bản sửa, mở lại màn Đợt 1/Đợt 2 để hệ thống lập lại các món lỗi (bánh mì vẫn thiếu Thịt viên ở Đợt 1 vì đơn cũ đã đặt 0 kg).
+
+### Success Criteria _(mandatory)_
+
+- **SC-B001**: `tests/fresh-demand.test.ts`, `tests/batch1-meal-sample.test.ts` và các test lập mẻ, đặt hàng qua; `npm run test:unit`, `tsc`, ESLint, Prettier sạch.
+
+## Phần C - Nhập tự động hẹn lại khi giờ máy bị chỉnh
+
+**Created**: 2026-12-22
+
+**Status**: Approved (User duyệt 22/12/2026)
+
+**Input**: Thử mốc "Tạo yêu cầu nhập hàng đợt 2" 08:00 bằng cách chỉnh giờ máy về 07:56: tới 07:58 không có đơn Đợt 2. Runtime hẹn lượt kế tiếp bằng `setTimeout` (đếm thời gian trôi thật, tối đa 30 phút) nên giờ máy đổi thì lượt hẹn cũ lỡ khoảng [mốc − 2 phút, mốc] và không gửi bù sau mốc.
+
+### Requirements _(mandatory)_
+
+- **FR-C001**: `startAutoSendRuntime` có nhịp mỗi 1 phút so thời gian trôi theo giờ máy với thời gian trôi thật (`performance.now()`); lệch quá 1 phút thì hủy lượt hẹn cũ, chạy một lượt ngay (chỉ gửi nếu đang trong khoảng mốc) và hẹn lại theo giờ mới.
+- **FR-C002**: Nhịp so giờ không đọc DB; giờ không đổi thì không làm gì; đang có lượt chạy thì để lượt đó hẹn lại theo giờ mới; `stop()` hủy cả nhịp.
+- **FR-C003**: Không đổi nghiệp vụ gửi đơn (`auto-send.service.ts`): vẫn chỉ gửi trong [mốc − 2 phút, mốc], không gửi sau mốc.
+
+### Success Criteria _(mandatory)_
+
+- **SC-C001**: `tests/auto-send.test.ts` (chỉnh giờ lùi về 07:56 thì chạy lại và hẹn 2 phút tới 07:58) qua; `npm run test:unit`, `tsc`, ESLint, Prettier sạch.
+
+## Phần D - Log lỗi tải tệp và ký Cloudinary theo giờ Cloudinary
+
+**Created**: 2026-12-22
+
+**Status**: Approved (User duyệt 22/12/2026)
+
+**Input**: Kiểm tra nguyên liệu báo "Chưa lưu được tệp. Vui lòng thử lại sau." trên bản local dù cấu hình Cloudinary đúng; lỗi gốc bị nuốt nên không biết nguyên nhân.
+
+### Requirements _(mandatory)_
+
+- **FR-D001**: `documentStorage.upload` (ảnh hồ sơ, ảnh ghi nhận như kiểm tra nguyên liệu) giữ lỗi gốc của Cloudinary và ghi log `[upload] document upload failed` gồm tên lỗi, mã HTTP, thông điệp, trường, kích thước, loại tệp.
+- **FR-D002**: `cloudinaryTransport` ghi log khi thiếu cấu hình, lỗi tải lên và quá thời gian.
+- **FR-D003**: Log che `CLOUDINARY_API_SECRET`, `CLOUDINARY_API_KEY`; thông điệp tối đa 500 ký tự. Câu báo cho người dùng giữ nguyên.
+
+- **FR-D004**: Log cho thấy nguyên nhân là `400 Stale request` do giờ máy lệch (chỉnh lùi để thử mốc thời gian). Server đo độ lệch giờ với Cloudinary (header `Date`, khi khởi động và tối đa 10 phút một lần, chạy nền) và cho SDK ký mọi yêu cầu (tải lên, xóa, link tải có hạn) theo giờ Cloudinary; lệch dưới 1 phút coi như không lệch. Test không bật nên không gọi mạng.
+- **FR-D005**: `npm run test:local` dùng `.env` khi không có `.env.test.local`: chỉ đọc `DATABASE_URL`, `REDIS_URL` (loopback), không nạp khóa khác. Suite `unit` chạy thẳng `node --import tsx --test` thay vì spawn `npm` (không chạy trên Windows).
+
+### Success Criteria _(mandatory)_
+
+- **SC-D001**: `tests/upload-error-log.test.ts`, `tests/cloudinary-clock.test.ts`, `tests/local-test-database.test.ts` qua; `npm run test:local` (unit, migrations, authorization, lifecycle, supplier-orders) qua; `tsc`, ESLint, Prettier sạch.

@@ -1892,7 +1892,7 @@ void test("T24-1 roundLots: lô đang giao trừ phần lấy thêm lưu mẫu; 
   assert.equal(byId.get("received"), "1.2");
 });
 
-// specs/batch1-min-unit-allergy-plan FR-002: món không có suất Đợt 1 (vd. món riêng cho nhóm dị ứng, dị ứng
+// specs/supply-round-qa-fixes FR-B002: món không có suất Đợt 1 (vd. món riêng cho nhóm dị ứng, dị ứng
 // tính ở Đợt 2) thì lập mẻ Đợt 1 bỏ qua, không báo "Chưa có số suất của đợt"; Đợt 2 lập mẻ cho món.
 void test("Đợt 1: món 0 suất được bỏ qua, không lập mẻ và không báo lỗi", async () => {
   const harness = createRoundFlowHarness({

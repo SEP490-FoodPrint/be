@@ -1,7 +1,7 @@
 import { v2 as cloudinary } from "cloudinary";
 
 /**
- * Ký yêu cầu Cloudinary theo giờ của Cloudinary (specs/upload-error-log FR-004). Cloudinary từ chối yêu cầu
+ * Ký yêu cầu Cloudinary theo giờ của Cloudinary (specs/supply-round-qa-fixes FR-D004). Cloudinary từ chối yêu cầu
  * ký lệch quá 1 giờ ("Stale request") và link tải có hạn tính theo giờ thật; khi giờ máy lệch (vd. chỉnh lùi
  * để thử mốc thời gian) thì tải ảnh, xem tài liệu đều hỏng. Lấy giờ từ header `Date` của Cloudinary,
  * tối đa 10 phút một lần; lệch dưới 1 phút coi như không lệch.

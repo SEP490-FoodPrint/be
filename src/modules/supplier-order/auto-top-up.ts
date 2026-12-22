@@ -23,7 +23,7 @@ export function plannedTopUp(lot: TopUpLot) {
  * dòng giao và dòng đơn rồi cho chuyến sẵn sàng giao (thay bước NCC xác nhận bổ sung lưu mẫu).
  * Chỉ cộng một lần: chuyến đã có `topUpConfirmedAt` thì chỉ chuyển giai đoạn.
  * `actorId`: người làm bước khiến chuyến sẵn sàng (NCC khai báo lô, kho duyệt/đồng bộ); DB đòi người và thời điểm
- * xác nhận cùng có (`deliveries_top_up_confirmed_check`, specs/auto-top-up-confirmed-by).
+ * xác nhận cùng có (`deliveries_top_up_confirmed_check`, specs/supply-round-qa-fixes phần A).
  */
 export async function applySampleTopUp(
   db: SupplierOrderDb,

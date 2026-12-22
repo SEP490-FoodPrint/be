@@ -539,7 +539,7 @@ void test("Đợt 1 làm tròn xuống, phần lẻ để dành cho Đợt 2", (
   assert.equal(item(r, "mushroom").carryOverQuantity, 0.3);
 });
 
-// specs/batch1-min-unit-allergy-plan FR-001: mẻ Đợt 1 phải có lô của mọi nguyên liệu tươi.
+// specs/supply-round-qa-fixes FR-B001: mẻ Đợt 1 phải có lô của mọi nguyên liệu tươi.
 void test("Đợt 1 dưới 1 đơn vị: đặt tối thiểu 1 đơn vị, phần dư Đợt 2 trừ lại", () => {
   const rec = recipes();
   rec.get(`ga:${G1}`)!.push(line("onion", "Hành", 4));
@@ -1153,7 +1153,7 @@ void test("Đợt 1 bỏ qua dị ứng, Đợt 2 đặt món riêng theo điể
   assert.equal(qty(breakfast, "pork"), 0.1);
 
   // Nấu chung: món thay thế chỉ có mẻ Đợt 2 (1 suất, 0,1 kg ≤ mẫu 0,15 kg) nên Đợt 2 đặt thêm phần mẫu;
-  // món tôm đã có mẻ Đợt 1 thì không (specs/batch1-min-unit-allergy-plan FR-003).
+  // món tôm đã có mẻ Đợt 1 thì không (specs/supply-round-qa-fixes FR-B003).
   const dishSamples = new Map([
     ["thay", [{ ingredientEntryId: "pork", gross: 150, unit: "g" }]],
     ["tom", [{ ingredientEntryId: "shrimp", gross: 150, unit: "g" }]],

@@ -519,7 +519,7 @@ async function demandContext(
               .map(([key]) => key),
           ),
         )
-      : // Đợt 2 nấu chung: đơn Đợt 2 đã đặt thêm mẫu cho món chỉ có mẻ Đợt 2 (specs/batch1-min-unit-allergy-plan
+      : // Đợt 2 nấu chung: đơn Đợt 2 đã đặt thêm mẫu cho món chỉ có mẻ Đợt 2 (specs/supply-round-qa-fixes phần B
         // FR-003); giữ trước suất + mẫu cho mẻ nhỏ đó, người dùng khác chia theo nhu cầu như cũ.
         round.batchNo === 2 &&
           onlyBatch2.size &&
@@ -1370,7 +1370,7 @@ export async function planRoundDish(
   // Đợt 2: món đã đủ suất ở Đợt 1 (vd. suất riêng ít) thì không còn gì để lập.
   let coveredByBatch1 = false;
   // Đợt 1: món chỉ của nhóm suất riêng (dị ứng) có 0 suất vì dị ứng tính ở Đợt 2; Đợt 2 lập mẻ cho món
-  // (specs/batch1-min-unit-allergy-plan FR-002).
+  // (specs/supply-round-qa-fixes FR-B002).
   let deferredToBatch2 = false;
   for (const [index, meal] of meals.entries()) {
     const occurrence = activeOccurrences[index];

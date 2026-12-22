@@ -7,7 +7,7 @@ import { autoSendService, type AutoSendService } from "./auto-send.service";
 export const AUTO_SEND_REFRESH_MS = 30 * 60 * 1000;
 
 /**
- * Nhịp so giờ (specs/auto-send-clock-jump): setTimeout đếm thời gian trôi thật, nên khi giờ máy bị chỉnh (vd. lùi
+ * Nhịp so giờ (specs/supply-round-qa-fixes phần C): setTimeout đếm thời gian trôi thật, nên khi giờ máy bị chỉnh (vd. lùi
  * để thử mốc) lượt hẹn cũ không còn đúng mốc. Mỗi phút so thời gian trôi theo đồng hồ với thời gian trôi thật;
  * lệch quá ngưỡng thì chạy lại ngay (chỉ gửi nếu đang trong khoảng mốc) và hẹn lại theo giờ mới. Không đọc DB.
  */

@@ -1,5 +1,5 @@
 /**
- * Ghi log lỗi gốc khi tải tệp lên Cloudinary thất bại (specs/upload-error-log). Người dùng vẫn thấy câu chung;
+ * Ghi log lỗi gốc khi tải tệp lên Cloudinary thất bại (specs/supply-round-qa-fixes phần D). Người dùng vẫn thấy câu chung;
  * log chỉ gồm tên lỗi, mã HTTP và thông điệp của Cloudinary, không có khóa bí mật.
  */
 const SECRET_KEYS = ["CLOUDINARY_API_SECRET", "CLOUDINARY_API_KEY"] as const;

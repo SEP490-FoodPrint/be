@@ -102,7 +102,7 @@ export type DemandItem = {
   sampleExtraQuantity?: number;
   /**
    * Đợt 1: phần đặt dư khi làm tròn lên tối thiểu 1 đơn vị (nhu cầu Đợt 1 dưới 1 đơn vị đặt), để mẻ Đợt 1 có lô
-   * của mọi nguyên liệu tươi; Đợt 2 trừ lại phần này (specs/batch1-min-unit-allergy-plan FR-001).
+   * của mọi nguyên liệu tươi; Đợt 2 trừ lại phần này (specs/supply-round-qa-fixes FR-B001).
    */
   batch1ExcessQuantity?: number;
   /** Lượng đặt: Đợt 1 = floor(quantity) + sampleExtraQuantity; Đợt 2 = quantity + carryOverQuantity + sampleCompensationQuantity. */
@@ -178,7 +178,7 @@ export type CalcInput = {
   noSampleExtraMeals?: ReadonlySet<string>;
   /**
    * Đợt 2 nấu chung: món không có suất Đợt 1 (món riêng cho nhóm dị ứng) chỉ có mẻ Đợt 2, mẻ quá nhỏ để cắt mẫu
-   * thì Đợt 2 đặt thêm phần mẫu (specs/batch1-min-unit-allergy-plan FR-003). Nấu riêng có TOP_UP nên không cần.
+   * thì Đợt 2 đặt thêm phần mẫu (specs/supply-round-qa-fixes FR-B003). Nấu riêng có TOP_UP nên không cần.
    */
   batch2SampleExtras?: boolean;
   menus: {
@@ -604,7 +604,7 @@ export function computeFreshDemand(
       }
       // Tối thiểu 1 đơn vị khi Đợt 1 có nhu cầu mà làm tròn xuống thành 0 (vd. 0,8 kg thịt viên) để mẻ Đợt 1
       // luôn có lô của nguyên liệu; 1 đơn vị đã bao phần mẫu đặt thêm. Phần dư Đợt 2 trừ lại
-      // (specs/batch1-min-unit-allergy-plan FR-001).
+      // (specs/supply-round-qa-fixes FR-B001).
       if (floored === 0 && half > 1e-6 && fullOrder <= 0) {
         const needed = add(half, rounded);
         const order = needed <= 1 + 1e-9 ? 1 : add(rounded, 1);
