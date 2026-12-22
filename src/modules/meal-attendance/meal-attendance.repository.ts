@@ -123,6 +123,23 @@ export function createMealAttendanceRepository() {
         select: assignedClassSelect,
       });
     },
+    /** Đợt tạm dừng bán trú của trường còn hiệu lực vào ngày `date` (specs/meal-pause-on-urgent-termination). */
+    findActivePause(
+      db: Prisma.TransactionClient,
+      schoolId: string,
+      date: Date,
+    ) {
+      return db.schoolMealPause.findFirst({
+        where: {
+          schoolId,
+          status: "ACTIVE",
+          fromDate: { lte: date },
+          OR: [{ toDate: null }, { toDate: { gte: date } }],
+        },
+        select: { fromDate: true, toDate: true },
+        orderBy: { fromDate: "asc" },
+      });
+    },
     findAcademicYearOn(
       tx: Prisma.TransactionClient,
       schoolId: string,

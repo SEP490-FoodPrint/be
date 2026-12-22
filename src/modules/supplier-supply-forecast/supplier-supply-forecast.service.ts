@@ -152,9 +152,38 @@ type WeekSchool = Awaited<
   ReturnType<typeof loadSupplierSchoolWeekSummaries>
 >["schools"][number];
 
+/**
+ * Cả tuần nghỉ bán trú: mọi ngày Thứ Hai–Thứ Sáu trong hạn hợp đồng đều thuộc một đợt tạm dừng.
+ * Cùng quy tắc với chi tiết ngày (MEAL_PAUSED), để tóm tắt tuần không báo thiếu thực đơn.
+ */
+export function isWeekMealPaused(
+  pauses: readonly { fromDate: Date; toDate: Date | null }[],
+  contracts: readonly SupplierContractDates[],
+  weekStart: Date,
+): boolean {
+  if (!pauses.length) return false;
+  const days = Array.from(
+    { length: 5 },
+    (_, offset) => new Date(weekStart.getTime() + offset * 86_400_000),
+  ).filter((day) => isDateInContracts(day, contracts));
+  return (
+    days.length > 0 &&
+    days.every((day) =>
+      pauses.some(
+        ({ fromDate, toDate }) =>
+          fromDate <= day && (toDate === null || day <= toDate),
+      ),
+    )
+  );
+}
+
 function menuStatus(
   week: WeekSchool | undefined,
+  contracts: readonly SupplierContractDates[],
+  weekStart: Date,
 ): SupplierForecastSchool["week"]["menuStatus"] {
+  if (week && isWeekMealPaused(week.mealPauses, contracts, weekStart))
+    return "MEAL_PAUSED";
   if (!week?.weeklyMenus.length) return "NO_MENU";
   if (week.weeklyMenus.some((menu) => menu.isSchoolWide)) return "OK";
   const approvedGrades = new Set(
@@ -242,7 +271,7 @@ export function createSupplierSupplyForecastService(
             school.windows.get("DELIVERY_RECEIPT_BATCH_2"),
           ),
           week: {
-            menuStatus: menuStatus(week),
+            menuStatus: menuStatus(week, school.contracts, weekStart),
             orderedCells: orderCounts.get(school.schoolId) ?? 0,
             totalCells: menuDates.size * 2,
           },

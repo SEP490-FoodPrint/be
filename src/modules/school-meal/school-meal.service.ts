@@ -178,6 +178,7 @@ export function createSchoolMealService(
     id: string,
     /** Bữa đang dùng vẫn cho sửa khi thay đổi chỉ bổ sung giờ còn thiếu. */
     onlyFillsMissingTimes?: (meal: SchoolMealRow) => boolean,
+    inUseMessage = "Bữa đang được thực đơn sử dụng, không sửa/xóa được.",
   ) {
     const meal = await repository.find(
       tx,
@@ -190,10 +191,7 @@ export function createSchoolMealService(
       (meal.menuDayDishs.length || meal.weeklyMenuOptionalMeals.length) &&
       !onlyFillsMissingTimes?.(meal)
     )
-      throw new HttpError(
-        409,
-        "Bữa đang được thực đơn sử dụng, không sửa/xóa được.",
-      );
+      throw new HttpError(409, inUseMessage);
     return meal;
   }
 
@@ -336,9 +334,11 @@ export function createSchoolMealService(
               sameTime(current.servingStart, input.servingStart)) &&
             (current.servingEnd === null ||
               sameTime(current.servingEnd, input.servingEnd)),
+          // Dừng bữa: thực đơn từ tuần hiện tại trở đi đã dùng bữa thì chặn; thực đơn quá khứ giữ nguyên.
+          input.isActive === false
+            ? "Bữa đang có trong thực đơn từ tuần này trở đi, chưa dừng được. Dừng sau khi các thực đơn đó đã qua."
+            : undefined,
         );
-        if (input.isActive === false && isLegacyMealCode(meal.code))
-          throw new HttpError(409, "Không thể ẩn bữa ăn mặc định.");
 
         const fields: MealSettings = {
           name: input.name ?? meal.name,
@@ -355,6 +355,17 @@ export function createSchoolMealService(
         validateTimes(fields);
         const meals = await repository.listForValidation(tx, schoolId);
         const others = meals.filter((other) => other.id !== id);
+        // Dừng hẳn một bữa (kể cả bữa mặc định) khi trường vẫn còn bữa khác đang hoạt động; quy tắc
+        // "sau Đợt 2 phải còn ít nhất 1 bữa" do validateTimeline kiểm tra (bữa đã dừng không tính).
+        if (
+          !fields.isActive &&
+          meal.isActive &&
+          !others.some((other) => other.isActive && other.deletedAt === null)
+        )
+          throw new HttpError(
+            409,
+            "Trường phải còn ít nhất một bữa đang hoạt động.",
+          );
         validateAgainstOtherMeals(fields, others);
         await validateTimeline(tx, schoolId, others, fields);
         const updated = await repository.update(tx, schoolId, id, fields);

@@ -51,6 +51,8 @@ const time = (hhmm: string) => new Date(`1970-01-01T${hhmm}:00.000Z`);
 
 export interface CalendarFixture {
   holidays?: unknown[];
+  /** Đợt tạm dừng bán trú còn hiệu lực vào ngày khai suất. */
+  pause?: { fromDate: Date; toDate: Date | null } | null;
   hasYear?: boolean;
   hasMenu?: boolean;
   missingSchoolMeal?: boolean;
@@ -169,6 +171,9 @@ export function database(
       findMany: () => Promise.resolve(calendar.windows ?? []),
     },
     user: { findUnique: () => Promise.resolve(identity) },
+    schoolMealPause: {
+      findFirst: () => Promise.resolve(calendar.pause ?? null),
+    },
     schoolAcademicYear: {
       findFirst: () =>
         Promise.resolve(

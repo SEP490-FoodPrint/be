@@ -980,3 +980,47 @@ void test("T21-5 Bổ sung 1: lớp chỉ có hasMenu khi bữa có món trong n
   ];
   assert.equal(await read(class1, "MEAL_3"), false);
 });
+
+void test("GVCN không điểm danh, chốt suất ngày trường đang tạm dừng bán trú", async () => {
+  for (const pause of [
+    { fromDate: new Date("2026-11-02T00:00:00.000Z"), toDate: null },
+    {
+      fromDate: new Date("2026-11-04T00:00:00.000Z"),
+      toDate: new Date("2026-11-06T00:00:00.000Z"),
+    },
+  ]) {
+    for (const status of ["NONE", "DRAFT"] as const) {
+      const { db, writes } = database(status, { pause });
+      const service = createMealAttendanceService(
+        undefined,
+        () => Promise.resolve(db),
+        undefined,
+        clock,
+      );
+      const run =
+        status === "DRAFT"
+          ? service.finalize(DEMAND_ID, teacher)
+          : service.saveDraft(draftInput(), teacher);
+      await assert.rejects(run, {
+        statusCode: 422,
+        message:
+          /Trường đang tạm dừng bán trú từ .*: không điểm danh, chốt suất ăn ngày 04\/11\/2026\./,
+      });
+      assert.equal(writes.length, 0);
+    }
+  }
+});
+
+void test("hệ thống không tự chốt đủ sĩ số vào ngày tạm dừng bán trú", async () => {
+  const { db, writes } = database("NONE", {
+    pause: { fromDate: DATE, toDate: null },
+  });
+  const service = createMealAttendanceService(
+    undefined,
+    () => Promise.resolve(db),
+    undefined,
+    clock,
+  );
+  assert.equal(await service.autoFinalizeDay(teacher.schoolId!, DATE), 0);
+  assert.equal(writes.length, 0);
+});
