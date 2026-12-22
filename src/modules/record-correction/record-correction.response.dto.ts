@@ -74,6 +74,11 @@ export type RecordCorrectionResponseDTO = {
     transactionStatus: "PREPARED" | "SUBMITTED" | "CONFIRMED" | "FAILED";
     transactionHash: string | null;
   } | null;
+  /**
+   * Yêu cầu chờ duyệt không còn duyệt được nữa (bước sau đã bắt đầu, bản ghi đã đổi...):
+   * lý do đọc lúc xem; null khi còn duyệt được hoặc không còn chờ duyệt.
+   */
+  approvalBlockedReason: string | null;
   /** Người đang xem được làm gì với yêu cầu này. */
   allowedActions: ("APPROVE" | "REJECT" | "WITHDRAW")[];
 };
