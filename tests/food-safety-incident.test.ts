@@ -709,6 +709,38 @@ void test("forward: JSON-only from PENDING_SCHOOL_REVIEW, reuses snapshot v1 whe
   );
 });
 
+void test("detail: suspected meals omit the allocation distribution status", async () => {
+  const f = setup(board, {
+    detail: detailRow({
+      foodSafetyIncidentAllocations: [
+        {
+          mealAllocationId: allocationId,
+          MealAllocation: {
+            DailyMealPortion: {
+              mealDate: new Date("2026-11-21T00:00:00.000Z"),
+              schoolMeal: { code: "LUNCH", name: "Bữa trưa" },
+              Class: { id: classId, name: "1A" },
+            },
+            mealAllocationBatches: [],
+          },
+        },
+      ],
+    }),
+  });
+  const result = await f.service.getOne(incidentId, board);
+  assert.equal(result.view, "FULL");
+  assert.deepEqual(result.allocations, [
+    {
+      mealAllocationId: allocationId,
+      mealDate: "2026-11-21",
+      mealType: "LUNCH",
+      mealName: "Bữa trưa",
+      classId,
+      className: "1A",
+    },
+  ]);
+});
+
 void test("direct: BGH needs create and forward; record starts SUBMITTED_TO_AUTHORITY with snapshot v1 and forwarding", async () => {
   const f = setup(board);
   await f.service.createDirect(
