@@ -48,7 +48,10 @@ function school(p: AuthPrincipal): string {
   return p.schoolId;
 }
 export function schoolMealReadScope(principal: AuthPrincipal): string {
-  return school(principal);
+  const schoolId = school(principal);
+  if (principal.role === ROLES.SCHOOL_ADMINISTRATION)
+    throw new HttpError(403, "Bạn không có quyền thực hiện thao tác này");
+  return schoolId;
 }
 export function schoolMealOverdueScope(principal: AuthPrincipal) {
   if (principal.orgType === ORG_TYPES.SUPPLIER) {
@@ -558,8 +561,15 @@ export const listScopes = {
     if (p.orgType === "SYSTEM") return {};
     if (p.orgType === "SCHOOL")
       return { contractItem: { contract: { schoolId: school(p) } } };
-    if (p.orgType === "SUPPLIER")
+    if (p.orgType === "SUPPLIER") {
+      if (p.role !== ROLES.INGREDIENT_SUPPLIER_ADMIN) {
+        throw new HttpError(
+          403,
+          "Chỉ quản trị viên nhà cung cấp mới được xem yêu cầu bổ sung nguồn cung.",
+        );
+      }
       return { contractItem: { contract: { supplierId: supplier(p) } } };
+    }
     throw new HttpError(403, "Bạn không có quyền xem nội dung này.");
   },
   /** PR6b: System Admin xem mọi yêu cầu; cán bộ ATTP chỉ hồ sơ đơn vị đang nhận. */
@@ -686,6 +696,28 @@ export function ingredientManagementScope(
       "Chỉ quản trị nhà cung cấp được quản lý nguyên liệu",
     );
   assertPermission(principal, "ingredient.manage");
+  return { supplierId: principal.supplierId };
+}
+/**
+ * UC-63-3: quản trị và nhân viên NCC xem, tìm nguyên liệu của chính NCC (chỉ đọc).
+ * Thêm, sửa, đổi trạng thái và tải ảnh vẫn dùng `ingredientManagementScope` (chỉ quản trị NCC).
+ */
+export function ingredientCatalogViewScope(
+  principal: AuthPrincipal,
+): IngredientManagementScope {
+  if (
+    (principal.role !== ROLES.INGREDIENT_SUPPLIER_ADMIN &&
+      principal.role !== ROLES.INGREDIENT_SUPPLIER_STAFF) ||
+    principal.orgType !== ORG_TYPES.SUPPLIER ||
+    !principal.supplierId ||
+    principal.schoolId ||
+    principal.communeFoodSafetyUnitId
+  )
+    throw new HttpError(
+      403,
+      "Chỉ tài khoản nhà cung cấp được xem danh mục nguyên liệu",
+    );
+  assertPermission(principal, "ingredient.manage", "ingredient.view");
   return { supplierId: principal.supplierId };
 }
 

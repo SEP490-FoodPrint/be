@@ -665,10 +665,23 @@ void test("supplier onboarding with real login, PostgreSQL migration, files, con
           where: { schoolId: schoolA, supplierId: supplierA, status: "ACTIVE" },
         },
       );
+      // BUG-14: tạm dừng/ngừng liên kết thủ công đã bỏ (trường dùng Chấm dứt hợp đồng).
+      for (const action of ["suspend", "unlink"])
+        assert.equal(
+          (
+            await call(
+              `/supplier-partnerships/${relationship.id}/${action}`,
+              tokenA,
+              "POST",
+              { reason: "TEST removed action" },
+            )
+          ).status,
+          404,
+        );
       assert.equal(
         (
           await call(
-            `/supplier-partnerships/${relationship.id}/suspend`,
+            `/supplier-partnerships/${relationship.id}/resume`,
             tokenB,
             "POST",
             { reason: "forged" },
@@ -679,7 +692,7 @@ void test("supplier onboarding with real login, PostgreSQL migration, files, con
       assert.equal(
         (
           await call(
-            `/supplier-partnerships/${relationship.id}/suspend`,
+            `/supplier-partnerships/${relationship.id}/resume`,
             tokenA,
             "POST",
             { reason: "" },
@@ -690,14 +703,23 @@ void test("supplier onboarding with real login, PostgreSQL migration, files, con
       assert.equal(
         (
           await call(
-            `/supplier-partnerships/${relationship.id}/suspend`,
+            `/supplier-partnerships/${relationship.id}/resume`,
             tokenA,
             "POST",
-            { reason: "TEST suspend" },
+            { reason: "TEST resume active" },
           )
         ).status,
-        200,
+        409,
       );
+      // Liên kết SUSPENDED có từ trước khi bỏ nút tạm dừng.
+      await db.schoolSupplierRelationship.update({
+        where: { id: relationship.id },
+        data: {
+          status: "SUSPENDED",
+          suspendedAt: new Date(),
+          suspensionReason: "TEST suspend",
+        },
+      });
       const order = await createOrder(entryA, "AFTER-SUSPEND");
       assert.equal(
         (
@@ -740,17 +762,15 @@ void test("supplier onboarding with real login, PostgreSQL migration, files, con
         ).status,
         200,
       );
-      assert.equal(
-        (
-          await call(
-            `/supplier-partnerships/${relationship.id}/unlink`,
-            tokenA,
-            "POST",
-            { reason: "TEST unlink" },
-          )
-        ).status,
-        200,
-      );
+      // Ngừng liên kết nay chỉ xảy ra qua Chấm dứt hợp đồng; mô phỏng trạng thái UNLINKED.
+      await db.schoolSupplierRelationship.update({
+        where: { id: relationship.id },
+        data: {
+          status: "UNLINKED",
+          unlinkedAt: new Date(),
+          unlinkReason: "TEST unlink",
+        },
+      });
       assert.equal(
         (
           await call(
@@ -778,7 +798,8 @@ void test("supplier onboarding with real login, PostgreSQL migration, files, con
         await db.supplierRelationshipEvent.count({
           where: { relationshipId: relationship.id },
         }),
-        5,
+        // 2 sự kiện trước đó + RESUMED (tạm dừng/ngừng liên kết mô phỏng bằng DB, không ghi sự kiện).
+        3,
       );
       const foreignDetail = await call(
         `/supplier-directory/${supplierA}`,
@@ -2213,6 +2234,7 @@ void test("supplier onboarding with real login, PostgreSQL migration, files, con
         schoolPartners.data.items as { id: string; status: string }[]
       ).find((p) => p.status === "ACTIVE");
       assert(activePartner);
+      // BUG-14: tạm dừng thủ công đã bỏ (404); mô phỏng liên kết SUSPENDED cũ để kiểm tra khôi phục.
       assert.equal(
         (
           await call(
@@ -2222,8 +2244,16 @@ void test("supplier onboarding with real login, PostgreSQL migration, files, con
             { reason: "Compatibility check suspend" },
           )
         ).status,
-        200,
+        404,
       );
+      await db.schoolSupplierRelationship.update({
+        where: { id: activePartner.id },
+        data: {
+          status: "SUSPENDED",
+          suspendedAt: new Date(),
+          suspensionReason: "Compatibility check suspend",
+        },
+      });
       assert.equal(
         (
           await call(

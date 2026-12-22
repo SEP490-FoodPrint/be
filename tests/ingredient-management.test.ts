@@ -376,10 +376,12 @@ void test("management services enforce supplier scopes, safe serialization and P
 void test("every management operation rejects staff even with manage and inactive suppliers", async () => {
   const f = fixture();
   const staff = { ...principal, role: "INGREDIENT_SUPPLIER_STAFF" };
-  const operations = (actor: AuthPrincipal) => [
+  const reads = (actor: AuthPrincipal) => [
     () => f.service.listManagement({ page: 1, limit: 20 }, actor),
     () => f.service.listCategories({ page: 1, limit: 20 }, actor),
     () => f.service.getDetail({ ingredientId }, actor),
+  ];
+  const writes = (actor: AuthPrincipal) => [
     () =>
       f.service.create(
         validateIngredientCreate({ name: "X", defaultUnit: "kg" }),
@@ -390,8 +392,19 @@ void test("every management operation rejects staff even with manage and inactiv
       f.service.changeStatus({ ingredientId }, { status: "INACTIVE" }, actor),
     () => f.service.changeStatus({ ingredientId }, { status: "ACTIVE" }, actor),
   ];
+  const operations = (actor: AuthPrincipal) => [
+    ...reads(actor),
+    ...writes(actor),
+  ];
+  // UC-63-3: nhân viên NCC chỉ đọc danh mục của NCC mình; mọi thao tác ghi vẫn bị chặn.
+  for (const operation of writes(staff))
+    await assert.rejects(async () => operation(), statusIs(403));
+  const staffViewer = { ...staff, permissions: ["ingredient.view"] };
+  for (const operation of reads(staffViewer)) await operation();
+  for (const operation of writes(staffViewer))
+    await assert.rejects(async () => operation(), statusIs(403));
   for (const actor of [
-    staff,
+    { ...staff, permissions: [] },
     testAdmin,
     { ...principal, permissions: [] },
     { ...principal, schoolId: categoryId },
@@ -399,8 +412,10 @@ void test("every management operation rejects staff even with manage and inactiv
     for (const operation of operations(actor))
       await assert.rejects(async () => operation(), statusIs(403));
   f.setStatus("INACTIVE");
-  for (const operation of operations(principal))
-    await assert.rejects(async () => operation(), statusIs(403));
+  for (const actor of [principal, staffViewer])
+    for (const operation of operations(actor))
+      await assert.rejects(async () => operation(), statusIs(403));
+  assert.equal(f.mutationCount(), 0);
 });
 void test("write rechecks live role, membership and permissions inside the shared transaction", async () => {
   for (const actor of [
@@ -496,7 +511,19 @@ void test("HTTP routes guard all management actions and preserve validation erro
     ["PATCH", "/" + ingredientId],
     ["PATCH", "/" + ingredientId + "/status"],
   ];
-  actor = { ...principal, role: "INGREDIENT_SUPPLIER_STAFF" };
+  // UC-63-3: nhân viên NCC xem được (GET), không thêm/sửa/đổi trạng thái.
+  actor = {
+    ...principal,
+    role: "INGREDIENT_SUPPLIER_STAFF",
+    permissions: ["ingredient.view"],
+  };
+  for (const [method, suffix] of endpoints)
+    assert.equal(
+      (await http.request("/api/ingredients/management" + suffix, { method }))
+        .status,
+      method === "GET" ? 200 : 403,
+    );
+  actor = { ...principal, role: "INGREDIENT_SUPPLIER_STAFF", permissions: [] };
   for (const [method, suffix] of endpoints)
     assert.equal(
       (await http.request("/api/ingredients/management" + suffix, { method }))

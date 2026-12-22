@@ -599,7 +599,7 @@ export function renderIncidentResultEmail(input: {
       ),
       action: appAction(
         "Xem chi tiết hồ sơ và cây truy xuất",
-        `/food-safety-incidents/${input.incidentId}`,
+        `/school/incidents/${input.incidentId}`,
       ),
       outro: [
         "Vui lòng đăng nhập FoodPrint để xem đầy đủ biên bản kết quả và nhánh truy xuất liên quan.",

@@ -5716,15 +5716,23 @@ void test("authorization with real PostgreSQL, scoped HTTP APIs and concurrent a
         create: { roleId: supplierStaffA.roleId, permissionId: manage.id },
         update: {},
       });
-      for (const actor of [supplierStaffA, system, adminA]) {
-        for (const [method, suffix] of [
-          ["GET", ""],
-          ["GET", "/categories"],
-          ["GET", "/" + ingredientA.id],
-          ["POST", ""],
-          ["PATCH", "/" + ingredientA.id],
-          ["PATCH", "/" + ingredientA.id + "/status"],
-        ]) {
+      const endpoints = [
+        ["GET", ""],
+        ["GET", "/categories"],
+        ["GET", "/" + ingredientA.id],
+        ["POST", ""],
+        ["PATCH", "/" + ingredientA.id],
+        ["PATCH", "/" + ingredientA.id + "/status"],
+      ];
+      // UC-63-3 (BUG-03): nhân viên NCC có quyền chỉ đọc danh mục của NCC mình; thao tác ghi vẫn 403.
+      for (const [method, suffix] of endpoints) {
+        assert.equal(
+          (await request(base + suffix, supplierStaffA.id, method)).status,
+          method === "GET" ? 200 : 403,
+        );
+      }
+      for (const actor of [system, adminA]) {
+        for (const [method, suffix] of endpoints) {
           assert.equal(
             (await request(base + suffix, actor.id, method)).status,
             403,
@@ -6406,13 +6414,16 @@ void test("authorization with real PostgreSQL, scoped HTTP APIs and concurrent a
         where: { id: supplierA.id },
         data: { status: "ACTIVE" },
       });
-      await db.rolePermission.upsert({
-        where: {
-          roleId_permissionId: {
-            roleId: supplierStaffA.roleId,
-            permissionId: ingredientView.id,
-          },
+      const viewKey = {
+        roleId_permissionId: {
+          roleId: supplierStaffA.roleId,
+          permissionId: ingredientView.id,
         },
+      };
+      // ingredient.view có sẵn trong vai trò nhân viên NCC (BUG-03): chỉ gỡ nếu test này tự thêm.
+      const hadView = await db.rolePermission.findUnique({ where: viewKey });
+      await db.rolePermission.upsert({
+        where: viewKey,
         create: {
           roleId: supplierStaffA.roleId,
           permissionId: ingredientView.id,
@@ -6423,14 +6434,7 @@ void test("authorization with real PostgreSQL, scoped HTTP APIs and concurrent a
         (await request("/api/ingredients", supplierStaffA.id)).status,
         200,
       );
-      await db.rolePermission.delete({
-        where: {
-          roleId_permissionId: {
-            roleId: supplierStaffA.roleId,
-            permissionId: ingredientView.id,
-          },
-        },
-      });
+      if (!hadView) await db.rolePermission.delete({ where: viewKey });
       // Remove only this subtest's disposable fixture so later scope assertions keep their baseline.
       await db.ingredientEntry.delete({ where: { id: entry.id } });
       await db.ingredientEntry.delete({ where: { id: optionsEntry.id } });
@@ -9445,7 +9449,8 @@ void test("authorization with real PostgreSQL, scoped HTTP APIs and concurrent a
             "/api/roles/" + supplierStaffA.roleId + "/permissions",
             system.id,
             "PUT",
-            { permissionIds: [...grants, ingredientView.id] },
+            // ingredient.view có sẵn trong vai trò nhân viên NCC (BUG-03): bỏ trùng.
+            { permissionIds: [...new Set([...grants, ingredientView.id])] },
           )
         ).status,
         200,

@@ -1041,4 +1041,24 @@ void test("ingredient-quality-feedback scopes enforce supplier ADMIN/STAFF membe
       ),
     );
   }
+  assert.equal(
+    grants.some(
+      ([r, perm]) => r === "SCHOOL_ADMINISTRATION" && perm === "menu.view",
+    ),
+    false,
+  );
+  assert.equal(
+    grants.some(
+      ([r, perm]) =>
+        r === "INGREDIENT_SUPPLIER_ADMIN" && perm === "contract_source.request",
+    ),
+    true,
+  );
+  assert.equal(
+    grants.some(
+      ([r, perm]) =>
+        r === "INGREDIENT_SUPPLIER_STAFF" && perm === "contract_source.request",
+    ),
+    false,
+  );
 });

@@ -225,6 +225,7 @@ export function projectMaterialHistory(
       mealType: mealCodeOf(demand),
       requiredPortions: demand.totalPortions,
       allocatedPortions: allocated,
+      mealAllocationId: demand.MealAllocation?.id ?? null,
       allocationStatus: demand.MealAllocation?.status ?? null,
       demandFinalized: demand.status === "FINALIZED",
       batches: rows

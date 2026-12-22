@@ -741,9 +741,9 @@ void test("T8: Nhóm 2 rỗng, chỉ PRIMARY APPROVE là chuyển RECEIVED ngay"
 });
 
 // ==========================================
-// T9: PH REJECT khi đang PENDING_APPROVAL -> giữ nguyên status, không tăng cap3
+// T9: OPTIONAL (Phụ huynh) REJECT khi đang PENDING_APPROVAL -> REJECTED ngay, chặn các bộ phận khác
 // ==========================================
-void test("T9: Phụ huynh REJECT khi PENDING_APPROVAL không làm hỏng đợt giao", async () => {
+void test("T9: Role OPTIONAL REJECT khi PENDING_APPROVAL chuyển status thành REJECTED như REQUIRED", async () => {
   const f = createInspectionFixture({
     status: "PENDING_APPROVAL",
     deliverySnapshotTiers: [
@@ -755,31 +755,22 @@ void test("T9: Phụ huynh REJECT khi PENDING_APPROVAL không làm hỏng đợt
     approvals: [{ roleCode: ROLES.SCHOOL_KITCHEN_STAFF, decision: "APPROVE" }],
   });
 
-  // Phụ huynh REJECT
+  // Phụ huynh (OPTIONAL) REJECT -> khi đã ký, có hiệu lực như REQUIRED -> REJECTED
   const res = await f.service.decide(
     f.deliveryId,
     { decision: "REJECT", reason: "Phụ huynh thấy rau héo" },
     parentsPrincipal,
   );
 
-  // Status vẫn giữ PENDING_APPROVAL, không bị đổi thành REJECTED
-  assert.equal(res.status, "PENDING_APPROVAL");
-  assert.equal(f.getStatus(), "PENDING_APPROVAL");
+  assert.equal(res.status, "REJECTED");
+  assert.equal(f.getStatus(), "REJECTED");
+  assert.equal(res.canInspect, false);
 
-  // Các bộ phận khác (Kho, Dinh dưỡng) vẫn tiếp tục duyệt được
-  const resKho = await f.service.decide(
-    f.deliveryId,
-    approveDecision,
-    warehousePrincipal,
+  // Các bộ phận còn lại không được kiểm tra tiếp sau khi OPTIONAL đã từ chối
+  await assert.rejects(
+    f.service.decide(f.deliveryId, approveDecision, warehousePrincipal),
+    isHttp(409),
   );
-  assert.equal(resKho.status, "PENDING_APPROVAL");
-
-  const resDD = await f.service.decide(
-    f.deliveryId,
-    approveDecision,
-    nutritionPrincipal,
-  );
-  assert.equal(resDD.status, "RECEIVED");
 });
 
 // ==========================================

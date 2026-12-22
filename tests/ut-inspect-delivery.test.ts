@@ -104,11 +104,16 @@ void test("UTCID07 fresh: OPTIONAL parents approve without photo, delivery stays
   assert.equal(result.status, "PENDING_APPROVAL");
 });
 
-void test("UTCID08 fresh: OPTIONAL parents reject, delivery is not rejected and lots stay unblocked", async () => {
+void test("UTCID08 fresh: OPTIONAL parents reject acts like REQUIRED, rejecting delivery and blocking lots", async () => {
   const f = createInspectionFixture({ status: "ARRIVED", snapshot: DEFAULT });
   const result = await f.service.decide(f.deliveryId, REJECT, parents);
-  assert.equal(result.status, "ARRIVED");
-  assert.equal(f.lotsBlocked(), false);
+  assert.equal(result.status, "REJECTED");
+  assert.equal(f.lotsBlocked(), true);
+  assert.equal(result.canInspect, false);
+  await assert.rejects(
+    f.service.decide(f.deliveryId, APPROVE, kitchen),
+    rejectsWith(409, "Dữ liệu đã niêm phong, không thể sửa."),
+  );
 });
 
 void test("UTCID09 fresh: REQUIRED Ingredient Management rejects, delivery becomes REJECTED and lots blocked", async () => {
@@ -238,4 +243,30 @@ void test("UTCID20 boundary: legacy delivery without snapshot needs all 4 roles,
   });
   const result = await f.service.decide(f.deliveryId, APPROVE, parents, null);
   assert.equal(result.status, "RECEIVED");
+});
+
+void test("UTCID21 OPTIONAL signs APPROVE before PRIMARY -> waits in PENDING_APPROVAL, then PRIMARY completes RECEIVED", async () => {
+  const snapshot = snapshotOf("OPTIONAL", "PRIMARY", "OPTIONAL", "OPTIONAL");
+  const f = createInspectionFixture({ status: "ARRIVED", snapshot });
+  const r1 = await f.service.decide(f.deliveryId, APPROVE, parents, null);
+  assert.equal(r1.status, "PENDING_APPROVAL");
+  assert.equal(f.receivedLots(), 0);
+
+  const r2 = await f.service.decide(f.deliveryId, APPROVE, warehouse);
+  assert.equal(r2.status, "RECEIVED");
+  assert.equal(f.receivedLots(), 1);
+});
+
+void test("UTCID22 OPTIONAL (Kitchen/Parents) REJECT before PRIMARY (Warehouse) immediately rejects and blocks PRIMARY", async () => {
+  const snapshot = snapshotOf("OPTIONAL", "PRIMARY", "OPTIONAL", "OPTIONAL");
+  const f = createInspectionFixture({ status: "ARRIVED", snapshot });
+  const r1 = await f.service.decide(f.deliveryId, REJECT, kitchen);
+  assert.equal(r1.status, "REJECTED");
+  assert.equal(f.lotsBlocked(), true);
+  assert.equal(r1.canInspect, false);
+
+  await assert.rejects(
+    f.service.decide(f.deliveryId, APPROVE, warehouse),
+    rejectsWith(409, "Dữ liệu đã niêm phong, không thể sửa."),
+  );
 });

@@ -6,7 +6,10 @@ import {
 } from "../../middlewares/ingredient-upload.middleware";
 import { authenticate } from "../../middlewares/auth.middleware";
 import { requireResource } from "../../middlewares/permission.middleware";
-import { ingredientManagementScope } from "../../utils/resource-access";
+import {
+  ingredientCatalogViewScope,
+  ingredientManagementScope,
+} from "../../utils/resource-access";
 import { requirePrincipal } from "../../utils/authorization";
 import { createIngredientController } from "./ingredient.controller";
 import {
@@ -23,12 +26,22 @@ export function createIngredientRouter(
   const management = Router();
   management.use(authHandler, (req, _res, next) => {
     try {
-      ingredientManagementScope(requirePrincipal(req));
+      // Đọc: quản trị + nhân viên NCC (UC-63-3).
+      ingredientCatalogViewScope(requirePrincipal(req));
       next();
     } catch (error) {
       next(error);
     }
   });
+  // Ghi: chỉ quản trị NCC; chặn trước khi validate để nhân viên nhận 403 thay vì 400.
+  const manage: RequestHandler = (req, _res, next) => {
+    try {
+      ingredientManagementScope(requirePrincipal(req));
+      next();
+    } catch (error) {
+      next(error);
+    }
+  };
   management.post(
     "/upload-image",
     controller.authorizeUpload,
@@ -43,10 +56,10 @@ export function createIngredientRouter(
   );
   management.get("/categories", controller.listCategories);
   management.get("/", controller.listManagement);
-  management.post("/", controller.create);
+  management.post("/", manage, controller.create);
   management.get("/:ingredientId", controller.getDetail);
-  management.patch("/:ingredientId", controller.update);
-  management.patch("/:ingredientId/status", controller.changeStatus);
+  management.patch("/:ingredientId", manage, controller.update);
+  management.patch("/:ingredientId/status", manage, controller.changeStatus);
   router.use("/management", management);
   router.get(
     "/",

@@ -1186,7 +1186,11 @@ export function renderSchoolAlertEmail(input: {
         "Cơ quan quản lý An toàn thực phẩm vừa phát hành cảnh báo liên quan tới nguồn cung nguyên liệu đang có trong hệ thống của nhà trường. Đề nghị Ban Giám hiệu khẩn trương kiểm tra kho, tạm ngưng sử dụng các lô liên quan (nếu còn tồn) và phối hợp xử lý theo hướng dẫn.",
       ],
       fields,
-      action: appAction("Xem danh sách cảnh báo", "/incident-school-alerts"),
+      // BGH xem cảnh báo ở tab "Cảnh báo từ ATTP" của trang sự cố trường (BUG-17).
+      action: appAction(
+        "Xem danh sách cảnh báo",
+        "/school/incidents?tab=alerts",
+      ),
       outro: [
         "Đây là thông báo cảnh báo phòng ngừa nhằm bảo đảm an toàn bữa ăn học đường.",
       ],

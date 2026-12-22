@@ -86,6 +86,15 @@ const supplierAdminB: AuthPrincipal = {
   supplierId: SUPPLIER_B,
 };
 
+const supplierStaffA: AuthPrincipal = {
+  ...supplierAdminA,
+  id: uid(105),
+  username: "ncc-staff-a",
+  fullName: "Nhân viên NCC A",
+  role: ROLES.INGREDIENT_SUPPLIER_STAFF,
+  permissions: ["contract_source.request", "supplier_relationship.view"],
+};
+
 function makeTxDb(suspendedIds: Set<string> = new Set()) {
   const tx = {
     supplierRestriction: {
@@ -762,6 +771,32 @@ void test("contract-source-request full lifecycle over HTTP: create FP-CS-NNNNN,
   assert.equal(cancelData.status, "CANCELLED");
   assert.equal(cancelData.decidedAt, null);
   assert.equal(cancelData.decidedByName, null);
+
+  // 10b. Supplier Staff (NCC1S) is blocked 403 across list, create, and cancel even if granted permissions
+  currentActor = supplierStaffA;
+  assert.equal(
+    (await http.request("/api/contract-source-requests")).status,
+    403,
+  );
+  assert.equal(
+    (
+      await postJson("/api/contract-source-requests", {
+        contractId: CONTRACT_ID,
+        ingredientId: INGREDIENT_ID,
+        sourceFacilityId: FACILITY_1,
+      })
+    ).status,
+    403,
+  );
+  assert.equal(
+    (await postJson("/api/contract-source-requests", {})).status,
+    403,
+  );
+  assert.equal(
+    (await postJson(`/api/contract-source-requests/${REQUEST_ID}/cancel`))
+      .status,
+    403,
+  );
 
   // 10. List endpoint scopes by organization and passes search / filters
   currentActor = boardA;

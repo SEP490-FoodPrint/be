@@ -292,6 +292,11 @@ const TIER_ORDER: Record<DeliveryInspectionTierCode, number> = {
   OPTIONAL: 3,
 };
 
+/** Một khi bất kỳ bộ phận nào đã ký Không đạt (kể cả nhóm Tùy chọn), đợt giao bị từ chối và chặn ký tiếp. */
+function hasRejectionDecision(approvals: ReadonlyArray<{ decision: string }>) {
+  return approvals.some((approval) => approval.decision === "REJECT");
+}
+
 function inspectionDTO(
   row: DeliveryInspectionRow,
   principal: AuthPrincipal,
@@ -323,12 +328,7 @@ function inspectionDTO(
       : effectiveSchoolTiers[principal.role as DeliveryInspectionRoleCode] ===
         "PRIMARY");
 
-  const hasBlockingReject = row.deliveryApprovals.some((approval) => {
-    if (approval.decision !== "REJECT") return false;
-    const approverTier =
-      activeTiers[approval.Role.code as DeliveryInspectionRoleCode];
-    return approverTier === "PRIMARY" || approverTier === "REQUIRED";
-  });
+  const hasBlockingReject = hasRejectionDecision(row.deliveryApprovals);
 
   const canInspect =
     principal.permissions.includes("delivery.inspect") &&
@@ -1107,12 +1107,7 @@ export function createDeliveryInspectionService(
             return { ...inspectionDTO(row, actor, tiers), created: false };
           }
 
-          const hasBlockingReject = row.deliveryApprovals.some((approval) => {
-            if (approval.decision !== "REJECT") return false;
-            const approverTier =
-              tiers[approval.Role.code as DeliveryInspectionRoleCode];
-            return approverTier === "PRIMARY" || approverTier === "REQUIRED";
-          });
+          const hasBlockingReject = hasRejectionDecision(row.deliveryApprovals);
 
           // Kiểm nhận đã xong (nhận hoặc từ chối) là đã niêm phong (specs/sealed-record-lock).
           assertNotSealed(isInspectionSealed(row.status));
@@ -1274,9 +1269,7 @@ export function createDeliveryInspectionService(
               );
             }
           } else {
-            if (actorTier !== "OPTIONAL") {
-              await inspections.setStatus(tx, id, "REJECTED", actor.id, now());
-            }
+            await inspections.setStatus(tx, id, "REJECTED", actor.id, now());
           }
           await inspections.decide(
             tx,
@@ -1287,7 +1280,7 @@ export function createDeliveryInspectionService(
             input.reason,
             photo,
           );
-          if (input.decision === "REJECT" && actorTier !== "OPTIONAL") {
+          if (input.decision === "REJECT") {
             await inspections.blockDeliveryLots(tx, id);
             const rejectedOverLimit =
               row.supplyRequestId !== null &&

@@ -4,11 +4,22 @@ import {
   requirePermission,
   requireResource,
 } from "../../middlewares/permission.middleware";
+import { requirePrincipal } from "../../utils/authorization";
 import { createContractSourceRequestController } from "./contract-source-request.controller";
 import {
+  assertSupplierRequester,
   contractSourceRequestService,
   type ContractSourceRequestService,
 } from "./contract-source-request.service";
+
+const requireSupplierAdminRequester: RequestHandler = (req, _res, next) => {
+  try {
+    assertSupplierRequester(requirePrincipal(req));
+    next();
+  } catch (error) {
+    next(error);
+  }
+};
 
 export function createContractSourceRequestRouter(
   service: ContractSourceRequestService = contractSourceRequestService,
@@ -26,7 +37,7 @@ export function createContractSourceRequestRouter(
   router.post(
     "/",
     authHandler,
-    requirePermission("contract_source.request"),
+    requireSupplierAdminRequester,
     controller.create,
   );
   router.post(
@@ -44,7 +55,7 @@ export function createContractSourceRequestRouter(
   router.post(
     "/:id/cancel",
     authHandler,
-    requirePermission("contract_source.request"),
+    requireSupplierAdminRequester,
     controller.cancel,
   );
 
