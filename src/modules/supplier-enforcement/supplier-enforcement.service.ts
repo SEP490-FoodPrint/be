@@ -229,7 +229,10 @@ export function renderSourceEnforcementEmail(input: {
         { label: "Thời điểm hiệu lực", value: input.effectiveAt.toISOString() },
         { label: "Lý do / Căn cứ", value: input.reason, block: true },
       ],
-      action: appAction("Quản lý cơ sở nguồn cung", "/source-facilities"),
+      action: appAction(
+        "Quản lý cơ sở nguồn cung",
+        "/supplier/source-facilities",
+      ),
       outro: isSuspend
         ? [
             "Trong thời gian đình chỉ, hệ thống chặn chọn cơ sở nguồn cung này khi nhận yêu cầu cung ứng tuần, lập phiếu giao, nhập kho và chế biến cho tới khi có quyết định gỡ đình chỉ từ cơ quan ATTP.",

@@ -467,6 +467,7 @@ export async function removeEntries(
     });
 
   // 2. Bỏ món khỏi thực đơn các ngày sau; thực đơn đã gửi/đã duyệt chuyển "Cần chỉnh sửa".
+  // Món đã lập mẻ nấu là dữ liệu lịch sử (FK Restrict từ mẻ nấu): giữ nguyên, không xóa.
   const menuDishes = await tx.menuDayDish.findMany({
     where: {
       MenuDay: { menuDate: { gt: lastDay }, WeeklyMenu: { schoolId } },
@@ -474,6 +475,9 @@ export async function removeEntries(
         { dishId: { in: dishIds } },
         { ingredients: { some: { ingredientId: { in: ingredientIds } } } },
       ],
+      cookingBatchDishes: { none: {} },
+      cookingBatchMenuDishes: { none: {} },
+      cookingBatches: { none: {} },
     },
     select: {
       menuDayId: true,

@@ -32,19 +32,20 @@ import type {
   ContractSourceRequestListResponseDTO,
 } from "./contract-source-request.response.dto";
 
-function assertSupplierRequester(
+export function assertSupplierRequester(
   principal: AuthPrincipal,
 ): asserts principal is AuthPrincipal & { supplierId: string } {
   assertPermission(principal, "contract_source.request");
   if (
     principal.orgType !== ORG_TYPES.SUPPLIER ||
     !principal.supplierId ||
+    principal.role !== ROLES.INGREDIENT_SUPPLIER_ADMIN ||
     principal.schoolId !== null ||
     principal.communeFoodSafetyUnitId !== null
   ) {
     throw new HttpError(
       403,
-      "Chỉ tài khoản nhà cung cấp mới được gửi hoặc hủy yêu cầu bổ sung nguồn cung.",
+      "Chỉ quản trị viên nhà cung cấp mới được gửi hoặc hủy yêu cầu bổ sung nguồn cung.",
     );
   }
 }

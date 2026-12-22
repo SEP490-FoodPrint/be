@@ -569,6 +569,101 @@ void test("FR-018: nguyên liệu không ghép được thì ngừng món, bỏ 
   assert.equal(calls.filter((call) => call === "sql").length, 2);
 });
 
+void test("FR-018: món đã lập mẻ nấu sau ngày hiệu lực được giữ nguyên, món chưa nấu vẫn bị bỏ (BUG-13)", async () => {
+  const { tx: base, calls } = recorder({
+    dish: [{ id: "dish-1", name: "Thịt kho trứng" }],
+  });
+  const menuRow = (menuDayId: string, iso: string, cooked: boolean) => ({
+    menuDayId,
+    dishId: "dish-1",
+    schoolMealId: "meal-1",
+    cooked,
+    MenuDay: {
+      menuDate: day(iso),
+      weeklyMenuId: "wm-1",
+      WeeklyMenu: { status: "APPROVED" },
+    },
+  });
+  // Ngày 21/12 đã có mẻ nấu (cooking_batch_dishes tham chiếu, FK Restrict); ngày 22/12 chưa nấu.
+  const rows = [
+    menuRow("md-21", "2026-12-21", true),
+    menuRow("md-22", "2026-12-22", false),
+  ];
+  let menuWhere: Record<string, unknown> = {};
+  const menuDayDish = {
+    findMany: (args: { where: Record<string, unknown> }) => {
+      menuWhere = args.where;
+      const excludesCooked = [
+        "cookingBatchDishes",
+        "cookingBatchMenuDishes",
+        "cookingBatches",
+      ].every(
+        (relation) => JSON.stringify(args.where[relation]) === '{"none":{}}',
+      );
+      return Promise.resolve(
+        rows.filter((row) => !excludesCooked || !row.cooked),
+      );
+    },
+    delete: (args: {
+      where: { menuDayId_dishId_schoolMealId: { menuDayId: string } };
+    }) => {
+      const id = args.where.menuDayId_dishId_schoolMealId.menuDayId;
+      // Mô phỏng Postgres: xóa món đã có mẻ nấu sẽ vi phạm khóa ngoại (P2003).
+      if (rows.find((row) => row.menuDayId === id)?.cooked)
+        return Promise.reject(
+          new Error(
+            "P2003 cooking_batch_dishes_menu_day_id_dish_id_school_meal_id_fkey",
+          ),
+        );
+      calls.push(`menuDayDish.delete ${JSON.stringify(args)}`);
+      return Promise.resolve({});
+    },
+  };
+  const tx = new Proxy(base, {
+    get: (target, name: string) =>
+      name === "menuDayDish"
+        ? menuDayDish
+        : (Reflect.get(target, name) as unknown),
+  });
+
+  const result = await removeEntries(tx, {
+    schoolId: "school",
+    terminationId: "term",
+    lastDay: day("2026-12-20"),
+    entryIds: ["A"],
+    ingredientIds: ["ingA"],
+  });
+
+  assert.ok("cookingBatchDishes" in menuWhere);
+  assert.deepEqual(result.reopenedMenuDays, ["2026-12-22"]);
+  const deletes = calls.filter((call) => call.startsWith("menuDayDish.delete"));
+  assert.equal(deletes.length, 1);
+  assert.ok(deletes[0].includes('"menuDayId":"md-22"'));
+  assert.ok(
+    !calls.some(
+      (call) =>
+        call.startsWith("menuMealPortionGroupDish.deleteMany") &&
+        call.includes('"menuDayId":"md-21"'),
+    ),
+  );
+});
+
+void test("BUG-13: completeDue ghi log kèm nguyên nhân khi chưa hoàn tất được", async () => {
+  const errors: string[] = [];
+  const service = createContractTerminationService({
+    connect: () => Promise.resolve({} as never),
+    now: () => vn("2026-12-21", "08:00"),
+    logError: (message: string) => errors.push(message),
+    repository: {
+      dueTerminations: () => Promise.resolve([{ id: "term-1" }]),
+      find: () => Promise.reject(new Error("P2003 foreign key")),
+    } as unknown as ContractTerminationRepository,
+  });
+  assert.equal(await service.completeDue(), 0);
+  assert.equal(errors.length, 1);
+  assert.match(errors[0], /term-1: P2003 foreign key/);
+});
+
 void test("FR-018: tồn kho NCC cũ ghi trả lại và về 0", async () => {
   const { tx, calls } = recorder({
     ingredientLot: [

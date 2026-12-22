@@ -1220,10 +1220,13 @@ export async function activateContract(
 
 // Trường kết thúc hợp đồng: gửi yêu cầu chấm dứt (contract-termination), không đóng ngay.
 
-export async function changeRelationship(
+/**
+ * Khôi phục liên kết đang tạm dừng. Tạm dừng và ngừng liên kết thủ công đã bỏ (BUG-14): trường dùng
+ * "Chấm dứt hợp đồng" (contract-termination). Giữ khôi phục để mở lại các liên kết SUSPENDED cũ.
+ */
+export async function resumeRelationship(
   principal: AuthPrincipal,
   id: string,
-  action: string,
   reason: string,
 ) {
   const schoolId = assertContractManager(principal);
@@ -1236,72 +1239,38 @@ export async function changeRelationship(
     const current = await tx.schoolSupplierRelationship.findFirstOrThrow({
       where: { id, schoolId },
     });
+    if (current.status !== "SUSPENDED")
+      throw new HttpError(409, "Liên kết chưa tạm dừng.");
+    const contracts = await tx.supplierContract.findMany({
+      where: { relationshipId: id, status: "ACTIVE" },
+      include: contractInclude,
+    });
+    const supplier = await tx.supplier.findUniqueOrThrow({
+      where: { id: owner.supplierId },
+      select: { status: true },
+    });
     if (
-      current.status === "UNLINKED" ||
-      !["suspend", "resume", "unlink"].includes(action)
-    )
-      throw new HttpError(409, "Không thể thay đổi trạng thái liên kết này.");
-    if (action === "suspend" && current.status !== "ACTIVE")
-      throw new HttpError(409, "Liên kết không ở trạng thái hoạt động.");
-    if (action === "resume") {
-      if (current.status !== "SUSPENDED")
-        throw new HttpError(409, "Liên kết chưa tạm dừng.");
-      const contracts = await tx.supplierContract.findMany({
-        where: { relationshipId: id, status: "ACTIVE" },
-        include: contractInclude,
-      });
-      const supplier = await tx.supplier.findUniqueOrThrow({
-        where: { id: owner.supplierId },
-        select: { status: true },
-      });
-      if (
-        supplier.status !== "ACTIVE" ||
-        !contracts.some(
-          (contract) =>
-            currentContractIssues(contract, activationDate(contract)).length ===
-            0,
-        )
+      supplier.status !== "ACTIVE" ||
+      !contracts.some(
+        (contract) =>
+          currentContractIssues(contract, activationDate(contract)).length ===
+          0,
       )
-        throw new HttpError(
-          409,
-          "Chưa có hợp đồng/hồ sơ hợp lệ để khôi phục liên kết.",
-        );
-    }
+    )
+      throw new HttpError(
+        409,
+        "Chưa có hợp đồng/hồ sơ hợp lệ để khôi phục liên kết.",
+      );
     const updated = await tx.schoolSupplierRelationship.update({
       where: { id },
-      data:
-        action === "suspend"
-          ? {
-              status: "SUSPENDED",
-              suspendedAt: new Date(),
-              suspendedByUserId: actor.id,
-              suspensionReason: reason,
-            }
-          : action === "resume"
-            ? {
-                status: "ACTIVE",
-                suspendedAt: null,
-                suspendedByUserId: null,
-                suspensionReason: null,
-              }
-            : {
-                status: "UNLINKED",
-                unlinkedAt: new Date(),
-                unlinkedByUserId: actor.id,
-                unlinkReason: reason,
-              },
+      data: {
+        status: "ACTIVE",
+        suspendedAt: null,
+        suspendedByUserId: null,
+        suspensionReason: null,
+      },
     });
-    await event(
-      tx,
-      actor,
-      id,
-      action === "suspend"
-        ? "SUSPENDED"
-        : action === "resume"
-          ? "RESUMED"
-          : "UNLINKED",
-      reason,
-    );
+    await event(tx, actor, id, "RESUMED", reason);
     return updated;
   });
 }

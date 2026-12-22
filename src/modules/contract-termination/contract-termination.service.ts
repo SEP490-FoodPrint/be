@@ -1166,8 +1166,9 @@ export function createContractTerminationService(
         if (outcome === null) continue;
         done++;
         await notify(() => notifyCompleted(db, id, outcome));
-      } catch {
-        deps.logError(`Chưa hoàn tất chấm dứt hợp đồng ${id}.`);
+      } catch (error) {
+        const reason = error instanceof Error ? error.message : String(error);
+        deps.logError(`Chưa hoàn tất chấm dứt hợp đồng ${id}: ${reason}`);
       }
     }
     return done;

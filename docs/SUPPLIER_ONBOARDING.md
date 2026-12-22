@@ -23,23 +23,23 @@ mới nhưng không tự khôi phục đặt hàng.
 
 ## API
 
-| Endpoint                                                    | Chức năng / quyền                                                                                        |
-| ----------------------------------------------------------- | -------------------------------------------------------------------------------------------------------- |
-| `GET /api/supplier-directory`                               | Danh mục toàn hệ thống; trường có `supplier.view`, `supplier.manage` hoặc `supplier_relationship.manage` |
-| `GET /api/supplier-directory/:id`                           | Hồ sơ công bố; hợp đồng/nhật ký chỉ trả cho người có quyền xem hoặc quản lý quan hệ của chính trường     |
-| `GET /api/supplier-directory-filters`                       | Nhóm nguyên liệu thực tế                                                                                 |
-| `GET /api/supplier-locations?parentId=`                     | Danh mục địa bàn đang hoạt động; không truyền parentId lấy cấp tỉnh/thành                                |
-| `GET /api/supplier-partnerships`                            | Quan hệ và điều kiện cung cấp của trường                                                                 |
-| `POST /api/supplier-contracts`                              | Tạo hồ sơ nháp                                                                                           |
-| `GET, PUT /api/supplier-contracts/:id`                      | Đọc / cập nhật nháp, PUT cần revision hiện tại                                                           |
-| `POST /api/supplier-contracts/:id/documents`                | Multipart: kind và file                                                                                  |
-| `GET, DELETE /api/supplier-contract-documents/:id`          | Tải file có xác thực / bỏ file nháp                                                                      |
-| `POST /api/supplier-contracts/:id/activate`                 | revision và verified=true; kiểm tra hồ sơ và liên kết trong transaction                                  |
-| `POST /api/supplier-contracts/:id/close`                    | Đóng hợp đồng, bắt buộc reason                                                                           |
-| `POST /api/supplier-partnerships/:id/suspend,resume,unlink` | Chuyển trạng thái, bắt buộc reason                                                                       |
-| `POST /api/supply-requests`                                 | Lập đơn nháp bằng quyền supply_request.create                                                            |
-| `POST /api/supply-requests/:id/send`                        | Gửi đơn nháp bằng quyền supply_request.create; cần contractId hợp lệ                                     |
-| `GET /api/supply-requests/:id/contract-evidence`            | Bằng chứng hợp đồng đã chốt; supply_request.view hoặc traceability.view, theo phạm vi tổ chức            |
+| Endpoint                                           | Chức năng / quyền                                                                                                 |
+| -------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------- |
+| `GET /api/supplier-directory`                      | Danh mục toàn hệ thống; trường có `supplier.view`, `supplier.manage` hoặc `supplier_relationship.manage`          |
+| `GET /api/supplier-directory/:id`                  | Hồ sơ công bố; hợp đồng/nhật ký chỉ trả cho người có quyền xem hoặc quản lý quan hệ của chính trường              |
+| `GET /api/supplier-directory-filters`              | Nhóm nguyên liệu thực tế                                                                                          |
+| `GET /api/supplier-locations?parentId=`            | Danh mục địa bàn đang hoạt động; không truyền parentId lấy cấp tỉnh/thành                                         |
+| `GET /api/supplier-partnerships`                   | Quan hệ và điều kiện cung cấp của trường                                                                          |
+| `POST /api/supplier-contracts`                     | Tạo hồ sơ nháp                                                                                                    |
+| `GET, PUT /api/supplier-contracts/:id`             | Đọc / cập nhật nháp, PUT cần revision hiện tại                                                                    |
+| `POST /api/supplier-contracts/:id/documents`       | Multipart: kind và file                                                                                           |
+| `GET, DELETE /api/supplier-contract-documents/:id` | Tải file có xác thực / bỏ file nháp                                                                               |
+| `POST /api/supplier-contracts/:id/activate`        | revision và verified=true; kiểm tra hồ sơ và liên kết trong transaction                                           |
+| `POST /api/supplier-contracts/:id/close`           | Đóng hợp đồng, bắt buộc reason                                                                                    |
+| `POST /api/supplier-partnerships/:id/resume`       | Khôi phục liên kết đang tạm dừng, bắt buộc reason. Tạm dừng/ngừng liên kết thủ công đã bỏ: dùng Chấm dứt hợp đồng |
+| `POST /api/supply-requests`                        | Lập đơn nháp bằng quyền supply_request.create                                                                     |
+| `POST /api/supply-requests/:id/send`               | Gửi đơn nháp bằng quyền supply_request.create; cần contractId hợp lệ                                              |
+| `GET /api/supply-requests/:id/contract-evidence`   | Bằng chứng hợp đồng đã chốt; supply_request.view hoặc traceability.view, theo phạm vi tổ chức                     |
 
 Thay đổi hồ sơ/quan hệ yêu cầu role BGH hoặc quản trị trường **và** grant
 `supplier_relationship.manage`. Không cấp quyền mới ngầm cho role hiện có.

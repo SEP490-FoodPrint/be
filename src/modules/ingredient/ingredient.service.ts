@@ -7,6 +7,7 @@ import { assertSupplierIngredientUnlocked } from "../supply-round/pipeline-lock"
 import {
   listScopes,
   ingredientManagementScope,
+  ingredientCatalogViewScope,
 } from "../../utils/resource-access";
 import {
   authorizationTransaction,
@@ -114,6 +115,14 @@ export function createIngredientService(
       throw new HttpError(403, "Nhà cung cấp không hoạt động");
     return value;
   }
+  /** UC-63-3: quản trị và nhân viên NCC chỉ đọc danh mục nguyên liệu của NCC mình. */
+  async function viewScope(principal: AuthPrincipal) {
+    const value = ingredientCatalogViewScope(principal);
+    const supplier = await repo.supplierStatus(value);
+    if (supplier?.status !== "ACTIVE")
+      throw new HttpError(403, "Nhà cung cấp không hoạt động");
+    return value;
+  }
   async function write<T>(
     principal: AuthPrincipal,
     operation: (
@@ -204,7 +213,10 @@ export function createIngredientService(
       principal: AuthPrincipal,
     ) {
       return databaseOperation(async () =>
-        page((await repo.list(await scope(principal), query)).map(dto), query),
+        page(
+          (await repo.list(await viewScope(principal), query)).map(dto),
+          query,
+        ),
       );
     },
     async listCategories(
@@ -213,7 +225,7 @@ export function createIngredientService(
     ) {
       return databaseOperation(async () =>
         page(
-          (await repo.categories(await scope(principal), query)).map(
+          (await repo.categories(await viewScope(principal), query)).map(
             categoryDto,
           ),
           query,
@@ -223,7 +235,9 @@ export function createIngredientService(
     async getDetail(params: IngredientParamsRequest, principal: AuthPrincipal) {
       return databaseOperation(async () =>
         dto(
-          found(await repo.find(await scope(principal), params.ingredientId)),
+          found(
+            await repo.find(await viewScope(principal), params.ingredientId),
+          ),
         ),
       );
     },

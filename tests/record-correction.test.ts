@@ -1258,3 +1258,36 @@ void test("thông báo email: gửi BGH với link duyệt cho 3 quy trình trư
     else process.env.CLIENT_URL = previousClientUrl;
   }
 });
+
+void test("BUG-11: số suất 2 chữ số thập phân không bị sai số số thực từ chối", () => {
+  const payload = (allocatedPortions: number) => ({
+    kind: "MEAL_DISTRIBUTION",
+    subjectDate: "2026-12-21",
+    mealType: "LUNCH",
+    reason: "Điều chỉnh phân bổ",
+    allocations: [
+      {
+        mealAllocationId: "00000000-0000-4000-8000-000000000001",
+        batches: [
+          {
+            cookingBatchId: "00000000-0000-4000-8000-000000000002",
+            dishId: "00000000-0000-4000-8000-000000000003",
+            allocatedPortions,
+          },
+        ],
+      },
+    ],
+  });
+  // 10.05 * 100 = 1005.0000000000001, 0.29 * 100 = 28.999999999999996 trong IEEE-754.
+  for (const value of [10.05, 0.29, 1.15, 11.05, 18.95, 30])
+    assert.doesNotThrow(
+      () => validateCorrectionCreate(payload(value)),
+      String(value),
+    );
+  for (const value of [10.055, 0.001, 1.999])
+    assert.throws(
+      () => validateCorrectionCreate(payload(value)),
+      RequestValidationError,
+      String(value),
+    );
+});

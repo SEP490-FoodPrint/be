@@ -24,7 +24,8 @@ const quantity = z
 const portionCount = z
   .number({ error: "Số suất phải là số" })
   .positive({ error: "Số suất phải lớn hơn 0" })
-  .refine((value) => Math.round(value * 100) === value * 100, {
+  // So sánh có sai số: số thực IEEE-754 làm 10.05 * 100 = 1005.0000000000001 (BUG-11).
+  .refine((value) => Math.abs(Math.round(value * 100) - value * 100) < 1e-6, {
     error: "Số suất tối đa 2 chữ số thập phân",
   });
 

@@ -334,7 +334,7 @@ Email cho NCC (E21): khi `PAUSE_INTAKE`/`LOCK_ACCOUNT` được duyệt và ch�
 
 ## Nguồn cung đã duyệt trong hợp đồng (`supplier-onboarding`, `contract-source-request`, v2)
 
-Theo [specs/food-safety-incident-v2](../specs/food-safety-incident-v2/spec.md). Quyền mới: `contract_source.request` (`INGREDIENT_SUPPLIER_ADMIN`, `INGREDIENT_SUPPLIER_STAFF`) và `contract_source.approve` (`SCHOOL_MANAGEMENT_BOARD`). Cờ môi trường `ENFORCE_CONTRACT_APPROVED_SOURCES` (mặc định `true`) kiểm tra nguồn đã duyệt khi nhận yêu cầu cung ứng tuần và lập phiếu giao mới; nguồn bị `SOURCE_SUSPENDED` luôn bị chặn toàn hệ thống ở cả 4 điểm (`409`).
+Theo [specs/food-safety-incident-v2](../specs/food-safety-incident-v2/spec.md). Quyền mới: `contract_source.request` (chỉ `INGREDIENT_SUPPLIER_ADMIN`; `INGREDIENT_SUPPLIER_STAFF` bị chặn `403` tương tự `/source-facilities` và `/supplier-staff`) và `contract_source.approve` (`SCHOOL_MANAGEMENT_BOARD`). Cờ môi trường `ENFORCE_CONTRACT_APPROVED_SOURCES` (mặc định `true`) kiểm tra nguồn đã duyệt khi nhận yêu cầu cung ứng tuần và lập phiếu giao mới; nguồn bị `SOURCE_SUSPENDED` luôn bị chặn toàn hệ thống ở cả 4 điểm (`409`).
 
 | Method | Path                                                                        | Nhóm được gọi | Quyền và phạm vi                                                                                                                                        |
 | ------ | --------------------------------------------------------------------------- | ------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------- |

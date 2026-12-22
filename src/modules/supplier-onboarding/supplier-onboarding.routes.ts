@@ -110,11 +110,12 @@ export function createSupplierOnboardingRouter(
     manage,
     controller.ingredientHandling,
   );
+  // BUG-14: bỏ tạm dừng/ngừng liên kết thủ công (dùng Chấm dứt hợp đồng); chỉ còn khôi phục liên kết SUSPENDED cũ.
   router.post(
-    "/supplier-partnerships/:id/:action",
+    "/supplier-partnerships/:id/resume",
     authHandler,
     manage,
-    controller.transition,
+    controller.resumeRelationship,
   );
   router.post("/supply-requests", authHandler, controller.createOrder);
   router.post("/supply-requests/:id/send", authHandler, controller.sendOrder);

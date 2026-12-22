@@ -51,6 +51,11 @@ const system: AuthPrincipal = {
   schoolId: null,
   permissions: [],
 };
+const schoolAdmin: AuthPrincipal = {
+  ...board,
+  role: "SCHOOL_ADMINISTRATION",
+  permissions: ["dashboard.view", "school.manage", "school_user.manage"],
+};
 
 const date = (value: string) => new Date(`${value}T00:00:00.000Z`);
 const time = (value: string) => new Date(`1970-01-01T${value}:00.000Z`);
@@ -620,6 +625,12 @@ void test("TC19-5: router requires management permission for writes and school s
   actor = system;
   assert.equal((await fetch(path)).status, 403);
   assert.equal((await fetch(`${url}/api/school-meals`)).status, 403);
+  actor = schoolAdmin;
+  assert.equal((await fetch(path)).status, 403);
+  assert.equal((await fetch(`${url}/api/school-meals`)).status, 403);
+  assert.equal((await fetch(`${url}/api/dishes/catalog`)).status, 403);
+  assert.equal((await fetch(`${url}/api/dishes/recipe-options`)).status, 403);
+  assert.equal((await fetch(`${url}/api/v1/menus/context`)).status, 403);
   actor = { ...teacher, permissions: [permission] };
   assert.equal(
     (await fetch(path, json("POST", { name: "Bữa tối" }))).status,

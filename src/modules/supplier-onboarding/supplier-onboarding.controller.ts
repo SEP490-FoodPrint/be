@@ -150,13 +150,12 @@ export const onboardingController = {
     });
     sendSuccess(res, await service.getContract(principal, id));
   }),
-  transition: asyncHandler(async (req, res) => {
+  resumeRelationship: asyncHandler(async (req, res) => {
     sendSuccess(
       res,
-      await service.changeRelationship(
+      await service.resumeRelationship(
         requirePrincipal(req),
         uuid(req.params.id),
-        String(req.params.action),
         reasonPayload(req.body as unknown),
       ),
     );
