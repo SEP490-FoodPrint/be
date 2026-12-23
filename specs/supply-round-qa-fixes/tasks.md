@@ -44,3 +44,33 @@
 - [x] TG007 Quy tắc chuyến giao lại (FR-G007).
 - [x] TG008 Gộp mẻ khi hai nguồn thành một, chặn khi mẻ đã nấu (FR-G008).
 - [x] TG009 Test (SC-G002).
+
+## Phần H - Tiến độ chế biến bỏ món suất riêng khối không có suất
+
+- [x] H1 `findDayProgress` lấy nhóm suất của món (FR-H002).
+- [x] H2 `summarizeDayProgress` bỏ món suất riêng khối chốt 0 suất, không có lô (FR-H001).
+- [x] H3 Test `tests/kitchen-day-progress.test.ts` (SC-H001).
+
+## Phần I - Thực đơn soạn chung nhiều khối bỏ suất riêng ở khối không có dị ứng
+
+- [x] I1 `keepGradePortionGroups` (src/modules/menu/grade-portion-groups.ts) và `avoidanceNames` trong repository (FR-I001).
+- [x] I2 `saveGradeBatch` lọc nhóm suất riêng theo dị ứng của từng khối trước khi lưu (FR-I001).
+- [x] I3 Test `tests/grade-portion-groups.test.ts` (SC-I001).
+
+## Phần J - Phần gộp Đợt 2 chia cho thực đơn khối theo suất món
+
+- [x] J1 `round2MenuPortions` trọng số theo món và thực đơn (FR-J001).
+- [x] J2 Bước gộp phần Đợt 2 trong `supply-round.service.ts` truyền trọng số của món cho `mergePart` (FR-J002).
+- [x] J3 Trọng số theo cặp ngày thực đơn × bữa (FR-J003).
+
+## Phần K - Dự báo nguồn cung của NCC hiện trạng thái Đã giao
+
+- [x] K1 Truy vấn đơn tuần lấy trạng thái chuyến giao; `mapWeekBatch` trả `DELIVERED` (FR-K001).
+- [x] K2 Test `tests/supplier-supply-forecast.test.ts` (SC-K001).
+- [x] K3 FE (nhánh FE): nhãn, màu và chú thích Đã giao (FR-K002).
+
+## Phần L - Dọn khoá kiểm tra hàng đợi khi khởi động
+
+- [x] L1 `clearQueueStalledChecks` và gọi trong `server.ts` (FR-L001, FR-L002).
+- [x] L2 Test `tests/queue-stalled-check.test.ts` (SC-L001).
+- [x] L3 `stalledInterval` 5 giây cho worker blockchain và email (FR-L003).

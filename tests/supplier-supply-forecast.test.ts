@@ -809,3 +809,30 @@ void test("tóm tắt tuần MEAL_PAUSED khi mọi ngày học trong hạn hợp
     false,
   );
 });
+
+void test("đợt có mọi đơn đã được trường kiểm tra nhận thì là Đã giao", async () => {
+  const withDeliveries = (day: string, id: string, statuses: string[]) => ({
+    ...requestedOrder(day, id, 1),
+    deliveries: statuses.map((status) => ({ status })),
+  });
+  const { service } = mockWeek({
+    orders: [
+      withDeliveries(weekdays[0], "received", ["RECEIVED"]),
+      withDeliveries(weekdays[1], "checking", ["RECEIVED"]),
+      withDeliveries(weekdays[1], "pending", ["PENDING_APPROVAL"]),
+      withDeliveries(weekdays[2], "rejected", ["REJECTED"]),
+      withDeliveries(weekdays[3], "redelivered", ["REJECTED", "RECEIVED"]),
+      withDeliveries(weekdays[4], "not-yet", []),
+    ],
+    loadDemand: forecastWith([demandItem()]),
+  });
+  const { days } = await service.getSchoolWeek(detailQuery, principal);
+  assert.deepEqual(
+    days.slice(0, 5).map(({ batches }) => batches[0].status),
+    ["DELIVERED", "ORDERED", "ORDERED", "DELIVERED", "ORDERED"],
+  );
+  // Đã giao vẫn liệt kê đơn để NCC xem lại.
+  assert.deepEqual(days[0].batches[0].orders, [
+    { requestId: "received", requestNo: "REQ-received" },
+  ]);
+});

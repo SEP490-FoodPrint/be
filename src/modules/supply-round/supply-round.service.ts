@@ -1497,7 +1497,7 @@ export const supplyRoundService = {
       )
     )
       return;
-    // Lô nấu chung: phần gộp Đợt 2 chia cho dòng nối theo suất Đợt 2 của từng thực đơn.
+    // Lô nấu chung: phần gộp Đợt 2 chia cho dòng nối theo suất Đợt 2 của món ở từng thực đơn.
     const menuWeights = parts.length
       ? await round2MenuPortions(
           tx,
@@ -1506,10 +1506,11 @@ export const supplyRoundService = {
             tx,
             parts.map(({ cookingBatchId }) => cookingBatchId),
           ),
+          parts.map(({ dishId }) => dishId),
         )
       : undefined;
     for (const part of parts)
-      await repository.mergePart(tx, part, at, menuWeights);
+      await repository.mergePart(tx, part, at, menuWeights?.get(part.dishId));
     // Nấu chung: phần mẫu lấy khi gộp (Đợt 2 đã đặt sẵn) hoặc cắt từ mẻ Đợt 1 khi Đợt 2 không cần (V14, V19).
     const pendingSamples = (
       await tx.cookingBatch.findMany({

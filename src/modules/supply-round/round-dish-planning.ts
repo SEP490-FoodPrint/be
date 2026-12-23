@@ -1243,16 +1243,19 @@ async function extendMealSeasonings(
 }
 
 /**
- * Suất Đợt 2 của từng thực đơn (cùng cách tính với lập lô Đợt 2): trọng số chia phần gộp Đợt 2
- * cho các dòng nối của lô nấu chung (cooking-batch-shared-planning).
+ * Suất Đợt 2 của từng món ở từng thực đơn (cùng cách tính với lập lô Đợt 2, có tính suất riêng dị ứng):
+ * trọng số chia phần gộp Đợt 2 cho các dòng nối của lô nấu chung (cooking-batch-shared-planning).
+ * Kết quả: món → (thực đơn → suất Đợt 2). Dị ứng chỉ tính ở Đợt 2 nên phải chia theo suất món, không theo
+ * suất cả bữa: suất trừ cho học sinh dị ứng chỉ thuộc thực đơn khối có học sinh đó.
  */
 export async function round2MenuPortions(
   tx: Tx,
   round2: RoundKey,
   meals: readonly RoundMeal[],
-): Promise<Map<string, number>> {
-  const weights = new Map<string, number>();
-  if (!meals.length) return weights;
+  dishIds: readonly string[],
+): Promise<Map<string, Map<string, number>>> {
+  const weights = new Map<string, Map<string, number>>();
+  if (!meals.length || !dishIds.length) return weights;
   const actualByMeal = await repository.actualMealGradePortions(
     tx,
     round2.schoolId,
@@ -1267,19 +1270,44 @@ export async function round2MenuPortions(
       round2.deliveryDate,
       actualByMeal,
     ),
+    splits: new Map<string, MealGroupSplit | null>(),
   };
+  const seen = new Set<string>();
+  // Mẻ của nhiều bữa (trưa, xế) dùng chung ngày thực đơn: tính theo từng cặp ngày thực đơn × bữa, món chỉ lấy
+  // trọng số ở bữa có món (bữa không có món không ghi đè thành 0).
   for (const meal of meals) {
-    if (weights.has(meal.menuDayId)) continue;
+    const mealKey = `${meal.menuDayId}|${meal.mealType}`;
+    if (seen.has(mealKey)) continue;
+    seen.add(mealKey);
     const menu = await kitchenRepository.findPlanMeal(
       tx,
       meal.menuDayId,
       meal.mealType,
       round2.schoolId,
     );
-    weights.set(
-      meal.menuDayId,
-      menu ? mealPortions(2, menu, context, meal.mealType) : 0,
-    );
+    const mealTotal = menu ? mealPortions(2, menu, context, meal.mealType) : 0;
+    for (const dishId of new Set(dishIds)) {
+      const byMenu = weights.get(dishId) ?? new Map<string, number>();
+      weights.set(dishId, byMenu);
+      const served = menu?.menuDayDishes.some((row) => row.dishId === dishId);
+      if (!menu || !served) {
+        if (!byMenu.has(meal.menuDayId)) byMenu.set(meal.menuDayId, 0);
+        continue;
+      }
+      byMenu.set(
+        meal.menuDayId,
+        await dishMealPortions(
+          tx,
+          round2.schoolId,
+          2,
+          menu,
+          context,
+          meal,
+          dishId,
+          mealTotal,
+        ),
+      );
+    }
   }
   return weights;
 }

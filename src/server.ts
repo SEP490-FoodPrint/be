@@ -5,7 +5,9 @@ import {
   connectRedis,
   createRedisRateLimitStore,
   disconnectRedis,
+  redis,
 } from "./config/redis";
+import { clearQueueStalledChecks } from "./utils/queue-stalled-check";
 import { readPublicTraceOrigin, readRateLimitConfig } from "./config/env";
 import { createApiRateLimiter } from "./middlewares/rate-limit.middleware";
 import { startEmailRuntime } from "./utils/email-runtime";
@@ -81,6 +83,14 @@ const startServer = async () => {
   // 1. Kiểm tra kết nối PostgreSQL
   await connectDB();
   await connectRedis();
+  // Giờ máy bị chỉnh lùi làm khoá kiểm tra job mồ côi của BullMQ sống quá lâu, hàng đợi đứng im: dọn khi khởi động.
+  try {
+    const cleared = await clearQueueStalledChecks(redis);
+    if (cleared.length)
+      console.log(`Đã dọn ${cleared.length} khoá kiểm tra hàng đợi.`);
+  } catch {
+    console.error("Chưa dọn được khoá kiểm tra hàng đợi.");
+  }
   const app = createApp(
     createApiRateLimiter(createRedisRateLimitStore("api"), rateLimitConfig),
   );

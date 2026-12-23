@@ -135,3 +135,70 @@
 
 - **SC-G002**: `tests/source-change-rules.test.ts` (chặn tách nguồn, quy tắc giao lại, gộp mẻ và chặn khi mẻ đã nấu), `tests/supply-round.test.ts` (cùng nguồn một mẫu) qua.
 - **SC-G001**: `tests/record-correction.test.ts` (lô vào mẻ chưa nấu vẫn sửa; đã vào nấu chặn tạo và duyệt), `tests/delivery-cooking.test.ts` qua.
+
+## Phần H - Tiến độ chế biến bỏ món suất riêng khối không có suất
+
+Món riêng cho nhóm dị ứng nằm trong thực đơn mọi khối, nhưng chỉ khối có học sinh dị ứng (theo điểm danh, Đợt 2) mới có suất và mẻ. Cảnh báo tiến độ trước đây đếm món đó ở khối 0 suất là "chưa nấu" mãi.
+
+### Requirements _(mandatory)_
+
+- **FR-H001**: `summarizeDayProgress` bỏ món chỉ thuộc nhóm suất riêng (không thuộc nhóm mặc định), không có lô và điểm danh đã chốt 0 suất cho mọi nhóm chứa món ở thực đơn khối đó. Chưa điểm danh (chưa có dòng suất theo nhóm) thì vẫn tính như cũ.
+- **FR-H002**: `findDayProgress` lấy thêm nhóm suất của món (`isDefault`, suất đã chốt theo nhóm).
+
+### Success Criteria _(mandatory)_
+
+- **SC-H001**: `tests/kitchen-day-progress.test.ts` (khối 0 suất bỏ món riêng; khối có suất vẫn tính; chưa điểm danh vẫn tính) qua.
+
+## Phần I - Thực đơn soạn chung nhiều khối bỏ suất riêng ở khối không có dị ứng
+
+Thực đơn soạn chung nhiều khối lưu cùng nội dung cho từng khối, kể cả nhóm suất riêng dị ứng và món thay, nên khối không có học sinh dị ứng vẫn hiện "Món cho các em bị dị ứng" khi BGH duyệt và có nhóm suất luôn 0 suất.
+
+### Requirements _(mandatory)_
+
+- **FR-I001**: `saveGradeBatch` soạn chung nhiều khối (lưu riêng từng khối): với mỗi khối, bỏ nhóm suất riêng không khớp dị ứng đã đăng ký của lớp trong khối (khớp theo mã nguyên liệu hoặc theo tên như `allergenMatches`) và bỏ món chỉ thuộc các nhóm bị bỏ. Khối có dị ứng khớp giữ nguyên. Thực đơn chung đã lưu chung nhiều khối, thực đơn toàn trường và thực đơn một khối không đổi.
+- **FR-I002**: Nội dung các khối có thể khác nhau sau khi lưu; mở lại soạn chung, sửa khi bị trả về hoặc sao chép tuần trước theo nhiều khối khi nội dung khác nhau thì soạn riêng từng khối (người dùng chấp nhận, hướng 2a).
+
+### Success Criteria _(mandatory)_
+
+- **SC-I001**: `tests/grade-portion-groups.test.ts` (khối không có dị ứng bỏ nhóm và món thay; khớp theo mã hoặc tên giữ nguyên; dị ứng không liên quan không giữ nhóm) và `tests/menu-create-allergies.test.ts` qua.
+
+## Phần J - Phần gộp Đợt 2 chia cho thực đơn khối theo suất món
+
+Phần gộp Đợt 2 vào mẻ nấu chung nhiều thực đơn khối chia theo suất cả bữa của từng khối. Dị ứng chỉ tính ở Đợt 2 nên suất trừ cho học sinh dị ứng bị rải cho mọi khối; bếp bấm nấu bị chặn "số suất đã thay đổi (253.61 → 254)".
+
+### Requirements _(mandatory)_
+
+- **FR-J001**: `round2MenuPortions` trả trọng số theo món: món → (thực đơn → suất Đợt 2 của món), tính như lập lô Đợt 2 (`dishMealPortions`, có suất riêng dị ứng). Thực đơn không có món thì trọng số 0.
+- **FR-J002**: Gộp phần Đợt 2 (`mergePart`) dùng trọng số của đúng món của phần gộp.
+- **FR-J003**: Trọng số tính theo từng cặp ngày thực đơn × bữa (trưa và xế dùng chung ngày thực đơn); món chỉ lấy trọng số ở bữa có món, bữa không có món không ghi đè thành 0 (trước đây chỉ tính bữa gặp đầu tiên, món bữa xế rơi về chia theo tỉ lệ cũ: "253.22 → 254").
+
+### Success Criteria _(mandatory)_
+
+- **SC-J001**: Dữ liệu 21/12 (chỉ đọc): phần Đợt 2 Nui nấu tôm 323 suất chia 127/196, cộng Đợt 1 (127/199) bằng suất đã chốt 254/395. `npm run test:unit` qua.
+
+## Phần K - Dự báo nguồn cung của NCC hiện trạng thái Đã giao
+
+Màn Dự báo nguồn cung theo tuần của NCC chỉ có "Dự trù" và "Đã đặt"; đợt đã được bộ phận quản lý nguyên liệu của trường kiểm tra xong vẫn hiện "Đã đặt".
+
+### Requirements _(mandatory)_
+
+- **FR-K001**: Thẻ đợt trong tuần (`getSchoolWeek`) có trạng thái `DELIVERED` khi mọi đơn của đợt có chuyến được trường kiểm tra nhận (`RECEIVED`) và không còn chuyến đang chuẩn bị, đang giao hoặc chờ kiểm tra. Chuyến bị từ chối không tính; bị từ chối mà chưa giao lại thì vẫn `ORDERED`. Chuyến hủy bỏ qua.
+- **FR-K002**: FE hiện nhãn "Đã giao" màu xanh lá, "Đã đặt" đổi sang xanh nước biển; chú thích thêm "Đã giao · Trường đã kiểm tra xong"; thẻ Đã giao vẫn có nút xem đơn và mã đơn như Đã đặt.
+
+### Success Criteria _(mandatory)_
+
+- **SC-K001**: `tests/supplier-supply-forecast.test.ts` (nhận đủ → Đã giao; còn chuyến chờ kiểm tra, chỉ bị từ chối hoặc chưa có chuyến → Đã đặt; từ chối rồi giao lại nhận → Đã giao) qua.
+
+## Phần L - Dọn khoá kiểm tra hàng đợi khi khởi động
+
+Giờ máy bị chỉnh lùi làm khoá `stalled-check` của BullMQ sống nhiều ngày; job gửi blockchain bị bỏ dở không được trả về hàng chờ, cả hàng đợi đứng im (bằng chứng mãi "đang ghi nhận", email không gửi).
+
+### Requirements _(mandatory)_
+
+- **FR-L001**: `clearQueueStalledChecks` (src/utils/queue-stalled-check.ts) xoá mọi khoá `foodprint:queue:*:stalled-check`; không đụng job hay dữ liệu.
+- **FR-L002**: `server.ts` gọi sau khi kết nối Redis; lỗi chỉ ghi log, không chặn khởi động.
+- **FR-L003**: Worker hàng đợi blockchain và email kiểm tra job bỏ dở mỗi 5 giây (`QUEUE_STALLED_INTERVAL_MS`, mặc định BullMQ 30 giây): khởi động lại BE thì job kẹt được trả về hàng chờ sau khoảng 5 giây.
+
+### Success Criteria _(mandatory)_
+
+- **SC-L001**: `tests/queue-stalled-check.test.ts` (xoá đủ, khoá trùng xoá một lần, không có khoá thì không gọi xoá) qua.
