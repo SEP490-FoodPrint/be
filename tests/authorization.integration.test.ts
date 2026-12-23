@@ -12580,7 +12580,18 @@ void test("authorization with real PostgreSQL, scoped HTTP APIs and concurrent a
       const officerTree = await request(treeRoute, receiver);
       assert.equal(officerTree.status, 200);
       assert.equal(data(officerTree).culpritsVisible, false);
-      // Bữa của phiếu này không gắn mẻ nấu nên chưa có gốc nào.
+      // Bữa của phiếu này không gắn mẻ nấu nên cây điều tra dừng ở bữa ăn; hai cây sau kết quả để trống.
+      const investigated = data(officerTree).investigationTree as {
+        type: string;
+        children: { type: string; children: unknown[] }[];
+      }[];
+      assert.deepEqual(
+        investigated.map((node) => [
+          node.type,
+          node.children.map((meal) => [meal.type, meal.children.length]),
+        ]),
+        [["CLASS", [["MEAL", 0]]]],
+      );
       assert.deepEqual(data(officerTree).affectedClassTree, []);
       assert.deepEqual(data(officerTree).violatingLotTree, []);
 
@@ -12945,6 +12956,7 @@ void test("authorization with real PostgreSQL, scoped HTTP APIs and concurrent a
         const published = await request(treeRoute, actor);
         assert.equal(published.status, 200);
         assert.equal(data(published).culpritsVisible, true);
+        assert.deepEqual(data(published).investigationTree, []);
         assert.deepEqual(data(published).affectedClassTree, []);
         assert.deepEqual(data(published).violatingLotTree, []);
       }

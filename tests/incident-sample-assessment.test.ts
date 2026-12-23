@@ -579,15 +579,11 @@ void test("trace trees: only the causal sample is a root and only its concluded 
     },
   ];
   const roots = selectSampleRoots(payload(), {
-    hasResult: true,
     assessments,
     culprits,
   });
-  const classTree = buildAffectedClassTree(payload(), roots, [], {
-    hasResult: true,
-  });
+  const classTree = buildAffectedClassTree(payload(), roots, []);
   const lotTree = buildViolatingLotTree(payload(), roots, {
-    hasResult: true,
     culprits,
     hasAssessments: true,
   });
@@ -629,7 +625,6 @@ void test("trace trees: only the causal sample is a root and only its concluded 
   // Có kết quả nhưng không mẫu nào là nguyên nhân: không có gốc, kể cả khi còn culprit cũ.
   assert.deepEqual(
     selectSampleRoots(payload(), {
-      hasResult: true,
       assessments: allNoIssue.sampleAssessments,
       culprits,
     }),
@@ -685,15 +680,14 @@ void test("getTraceTree: assessments, supplier and source appear only after INSP
   );
   const before = await service.getTraceTree(incidentId, officer);
   assert.equal(before.culpritsVisible, false);
-  assert.equal(before.affectedClassTree.length, 3);
+  assert.equal(before.investigationTree[0].type, "CLASS");
+  assert.deepEqual(before.affectedClassTree, []);
+  assert.deepEqual(before.violatingLotTree, []);
   assert.doesNotMatch(
     JSON.stringify(before),
     /NCC Thịt Sạch|NCC Rau Quả|Trang trại Minh Tâm|E\.coli/,
   );
-  for (const node of walk([
-    ...before.affectedClassTree,
-    ...before.violatingLotTree,
-  ])) {
+  for (const node of walk(before.investigationTree)) {
     assert.equal(node.flagged, false);
     if (node.type === "RETAINED_SAMPLE")
       assert.equal(node.assessmentStatus, null);
@@ -702,6 +696,7 @@ void test("getTraceTree: assessments, supplier and source appear only after INSP
     current = rowOf(incidentStatus);
     for (const actor of [teacher, board, officer]) {
       const after = await service.getTraceTree(incidentId, actor);
+      assert.deepEqual(after.investigationTree, []);
       assert.equal(after.affectedClassTree[0].assessmentStatus, "HAS_ISSUE");
       // Chỉ NCC và nguồn cung của lô nguyên nhân; NCC rau và lô rau không được nêu.
       assert.match(JSON.stringify(after), /NCC Thịt Sạch/);
