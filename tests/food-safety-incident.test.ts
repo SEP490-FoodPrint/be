@@ -719,6 +719,7 @@ void test("detail: suspected meals omit the allocation distribution status", asy
           MealAllocation: {
             DailyMealPortion: {
               mealDate: new Date("2026-11-21T00:00:00.000Z"),
+              totalPortions: 30,
               schoolMeal: { code: "LUNCH", name: "Bữa trưa" },
               Class: { id: classId, name: "1A" },
             },

@@ -20,7 +20,7 @@ Giáo viên, phụ huynh và Ban giám hiệu (BGH) đang xem được cây truy
 
 - **D1**: Cây lớp liên đới gồm mọi lớp trong trường nhận món từ cùng mẻ nấu, không chỉ lớp người báo đã chọn.
 - **D2**: Sau khi công bố, hai cây chỉ có mẫu lưu được kết luận là nguyên nhân.
-- **D3**: Trước khi công bố, cán bộ ATTP nhận hồ sơ và System Admin vẫn xem được cây để điều tra; NCC và nguồn cung vẫn ẩn như hiện tại.
+- **D3**: Trước khi công bố, cán bộ ATTP nhận hồ sơ và System Admin vẫn xem được cây để điều tra; NCC và nguồn cung vẫn ẩn như hiện tại. Cây này giữ như trước: một cây từ lớp học tới lô nguyên liệu; chỉ sau kết quả mới chia hai tab (bổ sung 2026-12-23, thay cách hiện hai tab trước kết quả ở bản đầu).
 - **D4**: Tầng thứ hai của tab "Lô vi phạm" là nguyên liệu, không phải từng lô. Mã lô bị kết luận là thông tin trên nút nguyên liệu.
 
 ## User Scenarios & Testing
@@ -61,8 +61,9 @@ Cây: mẫu lưu → nguyên liệu → nhà cung cấp → nguồn cung. Chỉ 
 
 **Acceptance Scenarios**:
 
-1. **Given** hồ sơ chưa có kết quả, **When** cán bộ ATTP nhận hồ sơ xem cây, **Then** hai tab có mọi mẫu lưu của các bữa nghi ngờ; tab hai (nhãn "Nguyên liệu") có mọi nguyên liệu và mã lô đã dùng, không có NCC, nguồn cung hay kết luận.
-2. **Given** ATTP sửa xác nhận mẫu lưu khi hồ sơ ở `INSPECTION_COMPLETED`, **When** tải lại cây, **Then** gốc, nguyên liệu và mã lô theo xác nhận mới nhất.
+1. **Given** hồ sơ chưa có kết quả, **When** cán bộ ATTP nhận hồ sơ xem cây, **Then** thấy một cây lớp học → bữa ăn → món ăn → mẻ nấu → mẫu lưu → lô nguyên liệu của các bữa trong phiếu, không chia tab, không có NCC, nguồn cung hay kết luận.
+2. **Given** ATTP vừa ghi xong kết quả, **When** tải lại cây, **Then** cây điều tra được thay bằng hai tab.
+3. **Given** ATTP sửa xác nhận mẫu lưu khi hồ sơ ở `INSPECTION_COMPLETED`, **When** tải lại cây, **Then** gốc, nguyên liệu và mã lô theo xác nhận mới nhất.
 
 ### Edge Cases
 
@@ -70,18 +71,21 @@ Cây: mẫu lưu → nguyên liệu → nhà cung cấp → nguồn cung. Chỉ 
 - Món trong mẻ không có mẫu lưu: vẫn là một gốc, nhãn "Không có mẫu lưu" (ATTP vẫn kết luận được cho món này).
 - Hồ sơ cũ không có xác nhận mẫu lưu: gốc là mẫu của các (mẻ nấu, món) có dùng lô được đánh dấu, hoặc lô của NCC/nguồn cung được đánh dấu trong `food_safety_incident_culprits`.
 - Bữa trong phiếu không gắn mẻ nấu: không có gốc nên không vào cây; vẫn có trong bảng "Bữa ăn nghi ngờ" và lý do thiếu của snapshot.
-- Không có snapshot: hai cây rỗng, giao diện ghi "Chưa có dữ liệu truy xuất".
+- Không có snapshot: mọi cây rỗng, giao diện ghi "Chưa có dữ liệu truy xuất".
 
 ## Requirements
 
 - **FR-001**: `GET /:id/trace-tree` và `GET /:id/trace-snapshots/:version` trả `409` cho vai trò trường khi hồ sơ chưa có kết quả. Kiểm tra phạm vi (`404`) và quyền (`403`) đi trước để không lộ hồ sơ ngoài phạm vi.
 - **FR-002**: Response `trace-tree` bỏ `nodes`, thay bằng `affectedClassTree` và `violatingLotTree`, mỗi trường là mảng nút gốc `RETAINED_SAMPLE`. Các trường khác ở cấp ngoài giữ nguyên.
-- **FR-003**: Một gốc ứng với đúng một cặp (mẻ nấu, món). Nút gốc có tên món, mã mẻ nấu, thời điểm lấy mẫu, trạng thái mẫu; sau khi có kết quả thêm kết luận và mô tả vấn đề.
+- **FR-003**: Một gốc ứng với đúng một cặp (mẻ nấu, món). Nút gốc có tên món, mã mẻ nấu, thời điểm lấy mẫu, trạng thái mẫu, kết luận và mô tả vấn đề.
 - **FR-004**: Lớp trong `affectedClassTree` là hợp của lớp trong snapshot và lớp cùng trường có suất ăn `DISTRIBUTED`/`FINALIZED` nhận món từ mẻ đó. Nút lớp có `portionCount` (số suất món đó từ mẻ đó) và `reported` (lớp và bữa có trong phiếu).
 - **FR-005**: Sau khi có kết quả, `affectedClassTree` và `violatingLotTree` chỉ có mẫu nguyên nhân; `violatingLotTree` chỉ dựng từ lô nguyên nhân của chính mẫu đó: mỗi nguyên liệu một nút `INGREDIENT` kèm danh sách lô, dưới là NCC rồi nguồn cung của các lô đó, không trùng nút. Lô không bị kết luận không xuất hiện ở bất kỳ nút nào.
 - **FR-006**: `flagged` chỉ còn đúng với đối tượng được kết luận (mẫu nguyên nhân, nguyên liệu có lô nguyên nhân; NCC, nguồn cung được đánh dấu ở hồ sơ cũ), không lan theo đường đi. Bỏ `directCulprit`.
 - **FR-007**: Snapshot đã lưu, payload và hash không đổi. Lớp bổ sung ở FR-004 đọc từ dữ liệu phân bổ lúc xem, không ghi vào snapshot.
-- **FR-008**: Giao diện: hai tab trong khối cây truy xuất và trong chế độ toàn màn hình; bỏ nút "Chỉ nhánh nguyên nhân" vì cây sau kết quả chỉ còn nhánh nguyên nhân.
+- **FR-008**: Giao diện sau kết quả: hai tab trong khối cây truy xuất và trong chế độ toàn màn hình; bỏ nút "Chỉ nhánh nguyên nhân" vì cây sau kết quả chỉ còn nhánh nguyên nhân.
+
+- **FR-009**: Response `trace-tree` có thêm `investigationTree`, gốc `CLASS`, dựng từ snapshot. Trước kết quả chỉ trường này có dữ liệu; sau kết quả chỉ `affectedClassTree` và `violatingLotTree` có dữ liệu. Giao diện trước kết quả hiện một cây, không có tab.
+- **FR-010**: Số suất ăn của một lớp trong một bữa (`exposedPortionCount` ở danh sách, chi tiết, cây truy xuất và `portionCount` của nút `CLASS` trong `investigationTree`) không vượt số suất đã chốt của bữa đó (`totalPortions`), kể cả khi một món bị ghi đủ suất ở nhiều mẻ nấu. Số suất trên từng nút mẻ nấu giữ đúng số đã ghi.
 
 ## Success Criteria
 

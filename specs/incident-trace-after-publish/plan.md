@@ -28,9 +28,10 @@ Không có vi phạm cần ghi Complexity Tracking.
 1. **Điều kiện xem (FR-001)**: thêm `assertTraceVisible(principal, status)` cạnh `hasInspectionResult`: `orgType === "SCHOOL"` và chưa có kết quả thì ném `409` "Cây truy xuất chỉ hiển thị sau khi cơ quan ATTP công bố kết quả". Gọi trong `getTraceTree` và `getTraceSnapshot` sau khi đã tìm thấy hồ sơ.
 2. **Repository (FR-004)**: thêm `findBatchDishServings(db, schoolId, batchDishes)` đọc `meal_allocation_batches` theo các cặp (mẻ nấu, món), `MealAllocation.status` thuộc `DISTRIBUTED`/`FINALIZED`, lớp thuộc `schoolId`; trả lớp, ngày, bữa, số suất. Chỉ truy vấn cho các gốc sẽ hiện; không có gốc thì không truy vấn.
 3. **Dựng cây (FR-002, FR-003, FR-005, FR-006)**: bỏ `buildTraceTreeFromSnapshot`, thay bằng các hàm thuần:
-   - `selectSampleRoots(payload, options)`: liệt kê (mẻ nấu, món) từ `allocationBatches`; có kết quả thì giữ mẫu `HAS_ISSUE`, hồ sơ cũ suy từ `culprits`; kèm tập lô nguyên nhân của từng gốc.
+   - `buildInvestigationTree(payload, mealNames)` (FR-009): cây trước kết quả, cùng thứ tự tầng và sắp xếp với cây trước đây, bỏ phần tô đỏ, NCC và nguồn cung vì chỉ có sau kết quả.
+   - `selectSampleRoots(payload, options)`: chỉ chạy khi có kết quả; liệt kê (mẻ nấu, món) từ `allocationBatches`, giữ mẫu `HAS_ISSUE`, hồ sơ cũ suy từ `culprits`; kèm tập lô nguyên nhân của từng gốc.
    - `buildAffectedClassTree(payload, roots, allocations, mealNames)`: gộp snapshot với dữ liệu phân bổ theo `mealAllocationId` (trùng thì lấy snapshot); nhóm bữa theo (ngày, bữa).
-   - `buildViolatingLotTree(payload, roots, options)`: gom lô nguyên nhân của gốc theo `ingredientId` thành nút `INGREDIENT`, rồi theo NCC, rồi theo nguồn cung; giữ dấu đình chỉ. Trước kết quả gom mọi lô đã dùng và dừng ở nguyên liệu.
+   - `buildViolatingLotTree(payload, roots, options)`: gom lô nguyên nhân của gốc theo `ingredientId` thành nút `INGREDIENT`, rồi theo NCC, rồi theo nguồn cung; giữ dấu đình chỉ.
    - Sắp xếp cố định: gốc theo tên món rồi mã mẻ; bữa theo ngày rồi mã bữa; lớp theo tên; nguyên liệu, NCC, nguồn cung theo tên; lô trong nút theo mã lô.
 4. **DTO**: `TraceTreeNodeDTO` bỏ `directCulprit`, thêm `reported?` và `lots?` (`id`, `lotCode`, số lượng đã dùng, hạn dùng) cho nút nguyên liệu và NCC; loại nút `INGREDIENT_LOT` đổi thành `INGREDIENT`; response bỏ `nodes`, thêm hai trường cây. `exposedPortionCount` vẫn là số suất của các lớp trong phiếu.
 
@@ -49,7 +50,7 @@ affectedClassTree                      violatingLotTree
 ### Frontend (repo `fe`, nhánh cùng tên, tách từ `main`)
 
 5. `IncidentDetailView`: `canViewTrace = isAuthority || hasResult`; không đủ điều kiện thì hiện dòng chờ công bố (trừ hồ sơ đã hủy) và ẩn `TraceSnapshotSection`.
-6. `TraceTreeView`, `TraceTreeFullscreen`: MUI `Tabs` "Lớp liên đới" và "Lô vi phạm" ("Nguyên liệu" khi chưa có kết quả); trạng thái mở nhánh, ghim và thu phóng riêng từng tab; thông báo rỗng theo spec.
+6. `TraceTreeView`, `TraceTreeFullscreen`: MUI `Tabs` "Lớp liên đới" và "Lô vi phạm" khi có kết quả, một cây `investigationTree` không tab khi chưa có; trạng thái mở nhánh, ghim và thu phóng riêng từng tab; thông báo rỗng theo spec.
 7. `traceTreeModel`, `TraceOrgChart`: bỏ lọc nhánh và đường nối đỏ; nút mẫu có tên món, mã mẻ, thời điểm lấy mẫu; nút lớp có dấu "Có trong phiếu báo cáo"; nút nguyên liệu có trường "Mã lô", nút NCC chỉ hiện trường này khi nguyên liệu có từ hai NCC.
 8. `RequestEnforcementDialog`: lấy danh sách NCC, nguồn cung từ `violatingLotTree`.
 9. `ReportIncidentDialog`: sửa câu "tự động dựng cây truy xuất" để không hứa BGH xem được cây ngay.

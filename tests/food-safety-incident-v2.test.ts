@@ -13,7 +13,9 @@ import type {
 import { createFoodSafetyIncidentRouter } from "../src/modules/food-safety-incident/food-safety-incident.routes";
 import {
   buildAffectedClassTree,
+  buildInvestigationTree,
   buildViolatingLotTree,
+  computeAllocationExposedPortions,
   classifyRelatedSchools,
   createFoodSafetyIncidentService,
   isMealWithin24HoursBefore,
@@ -475,8 +477,6 @@ void test("GĐ1: router exposes GET /meal-options before /:id and removes POST /
 
 const walkTree = (nodes: TraceTreeNodeDTO[]): TraceTreeNodeDTO[] =>
   nodes.flatMap((node) => [node, ...walkTree(node.children)]);
-const typesOf = (nodes: TraceTreeNodeDTO[]) =>
-  new Set(walkTree(nodes).map((node) => node.type));
 const serving = (
   mealAllocationId: string,
   classId: string,
@@ -495,50 +495,71 @@ const serving = (
   mealType: "LUNCH",
 });
 
-void test("incident-trace-after-publish: before the result every sample is a root, all used ingredients are listed, no conclusion, supplier or source", () => {
+void test("incident-trace-after-publish: before the result one tree goes from class to ingredient lot, no conclusion, supplier or source", () => {
   const payload = sampleSnapshotPayload();
-  const culprits = [
-    {
-      nodeType: "SUPPLIER" as const,
-      ingredientLotId: null,
-      supplierId: supplier1,
-      sourceFacilityId: null,
-    },
-  ];
-  const roots = selectSampleRoots(payload, { hasResult: false, culprits });
-  // Sắp theo tên món rồi mã mẻ; món không có mẫu lưu vẫn là một gốc.
+  const tree = buildInvestigationTree(
+    payload,
+    new Map([[`${schoolA}:LUNCH`, "Bữa trưa"]]),
+  );
+  const path: TraceTreeNodeDTO[] = [];
+  for (let node: TraceTreeNodeDTO | undefined = tree[0]; node;) {
+    path.push(node);
+    // Món cuối theo tên là "Thịt kho", món có ghi lô.
+    node = node.type === "MEAL" ? node.children.at(-1) : node.children[0];
+  }
   assert.deepEqual(
-    roots.map((root) => [root.dishName, root.batchCode, root.sample]),
+    path.map((node) => [node.type, node.label]),
     [
-      ["Canh cải", "FP-CB-00002", null],
-      ["Thịt kho", "FP-CB-00001", null],
-      ["Thịt kho", "FP-CB-00002", null],
+      ["CLASS", "Lớp 1A"],
+      ["MEAL", "Bữa trưa (2026-11-22)"],
+      ["DISH", "Thịt kho"],
+      ["COOKING_BATCH", "FP-CB-00001"],
+      ["RETAINED_SAMPLE", "Không có mẫu lưu"],
+      ["INGREDIENT_LOT", "Thịt heo — LOT-MEAT-01"],
     ],
   );
-  const classTree = buildAffectedClassTree(payload, roots, [], {
-    hasResult: false,
-  });
-  const lotTree = buildViolatingLotTree(payload, roots, {
-    hasResult: false,
-    culprits,
-  });
+  assert.equal(path[0].portionCount, 30);
+  assert.equal(path[3].portionCount, 18);
+  assert.equal(path[4].id, `${batch1}:${dish1}`);
+  assert.equal(path[4].hasRetainedSample, false);
   assert.deepEqual(
-    typesOf(lotTree),
-    new Set(["RETAINED_SAMPLE", "INGREDIENT"]),
+    path[1].children.map((node) => node.label),
+    ["Canh cải", "Thịt kho"],
   );
-  for (const node of walkTree([...classTree, ...lotTree]))
+  for (const node of walkTree(tree)) {
     assert.equal(node.flagged, false);
-  assert.equal(classTree[0].label, "Không có mẫu lưu");
-  assert.equal(classTree[0].id, `${batch2}:${dish2}`);
-  assert.equal(classTree[0].hasRetainedSample, false);
-  // Mẻ 2 không ghi lô nào cho món Thịt kho.
-  assert.deepEqual(lotTree[2].children, []);
+    assert.notEqual(node.type, "SUPPLIER");
+    assert.notEqual(node.type, "SOURCE_FACILITY");
+  }
+  assert.deepEqual(buildInvestigationTree(null), []);
+});
+
+void test("incident-trace-after-publish: a dish recorded in full in two batches does not push the class above its confirmed portions", () => {
+  const full = [
+    { dishId: dish1, allocatedPortions: "30.00" },
+    { dishId: dish1, allocatedPortions: "30.00" },
+    { dishId: dish2, allocatedPortions: "30.00" },
+  ];
+  assert.equal(computeAllocationExposedPortions(full, 30), 30);
+  // Một món chia thật cho hai mẻ vẫn cộng dồn; phát ít hơn số đã chốt thì giữ số đã phát.
+  const split = [
+    { dishId: dish1, allocatedPortions: "12.50" },
+    { dishId: dish1, allocatedPortions: "15.00" },
+  ];
+  assert.equal(computeAllocationExposedPortions(split, 30), 27.5);
+  assert.equal(computeAllocationExposedPortions([], 30), 0);
+
+  const payload = sampleSnapshotPayload();
+  const [allocation] = payload.allocations;
+  for (const link of payload.allocationBatches) link.allocatedPortions = "30";
+  allocation.totalPortions = 30;
+  const [classNode] = buildInvestigationTree(payload);
+  assert.equal(classNode.portionCount, 30);
 });
 
 void test("incident-trace-after-publish: classes sharing the batch are added to the reported ones; other batches and duplicates are not", () => {
   const payload = sampleSnapshotPayload();
   const roots = selectSampleRoots(payload, {
-    hasResult: true,
     assessments: [
       {
         cookingBatchId: batch1,
@@ -567,10 +588,7 @@ void test("incident-trace-after-publish: classes sharing the batch are added to 
       // Cùng món nhưng khác mẻ.
       serving(alloc2, "class-1c", "Lớp 1C", batch2, dish1),
     ],
-    {
-      hasResult: true,
-      mealNames: new Map([[`${schoolA}:LUNCH`, "Bữa trưa"]]),
-    },
+    new Map([[`${schoolA}:LUNCH`, "Bữa trưa"]]),
   );
   const [sample] = tree;
   const [batch] = sample.children;
@@ -632,7 +650,6 @@ void test("incident-trace-after-publish: lots of one ingredient merge into one n
   extra("lot-other-supplier", "LOT-MEAT-09", supplier2);
   extra("lot-cleared", "LOT-MEAT-CLEARED", supplier2);
   const roots = selectSampleRoots(payload, {
-    hasResult: true,
     assessments: [
       {
         cookingBatchId: batch1,
@@ -644,7 +661,6 @@ void test("incident-trace-after-publish: lots of one ingredient merge into one n
     ],
   });
   const tree = buildViolatingLotTree(payload, roots, {
-    hasResult: true,
     hasAssessments: true,
     suspendedSourceFacilityIds: new Set([source1]),
   });
@@ -696,13 +712,12 @@ void test("incident-trace-after-publish: legacy incidents without assessments de
       sourceFacilityId: source1,
     },
   ];
-  const roots = selectSampleRoots(payload, { hasResult: true, culprits });
+  const roots = selectSampleRoots(payload, { culprits });
   assert.deepEqual(
     roots.map((root) => [root.cookingBatchId, root.dishId]),
     [[batch1, dish1]],
   );
   const [sample] = buildViolatingLotTree(payload, roots, {
-    hasResult: true,
     culprits,
   });
   assert.equal(sample.assessmentStatus, null);
@@ -711,13 +726,10 @@ void test("incident-trace-after-publish: legacy incidents without assessments de
   assert.equal(supplier.flagged, false);
   assert.equal(supplier.children[0].flagged, true);
 
-  assert.deepEqual(selectSampleRoots(payload, { hasResult: true }), []);
-  assert.deepEqual(selectSampleRoots(null, { hasResult: false }), []);
-  assert.deepEqual(
-    buildAffectedClassTree(null, [], [], { hasResult: true }),
-    [],
-  );
-  assert.deepEqual(buildViolatingLotTree(null, [], { hasResult: true }), []);
+  assert.deepEqual(selectSampleRoots(payload, {}), []);
+  assert.deepEqual(selectSampleRoots(null, {}), []);
+  assert.deepEqual(buildAffectedClassTree(null, [], []), []);
+  assert.deepEqual(buildViolatingLotTree(null, [], {}), []);
 });
 
 void test("getTraceTree: school roles get 409 until the result is published, ATTP and System Admin keep access, SUPPLIER 403, out of scope 404", async () => {
@@ -826,10 +838,15 @@ void test("getTraceTree: school roles get 409 until the result is published, ATT
     const tree = await service.getTraceTree(incidentId, actor);
     assert.equal(tree.culpritsVisible, false);
     assert.deepEqual(tree.culprits, []);
-    assert.equal(tree.affectedClassTree.length, 3);
+    assert.deepEqual(
+      tree.investigationTree.map((node) => [node.type, node.label]),
+      [["CLASS", "Lớp 1A"]],
+    );
+    assert.deepEqual(tree.affectedClassTree, []);
+    assert.deepEqual(tree.violatingLotTree, []);
     assert.equal(tree.exposedPortionCount, 30);
-    assert.equal("nodes" in tree, false);
   }
+  assert.equal(servingCalls.length, 0, "cây điều tra chỉ đọc snapshot");
 
   row.status = "INSPECTION_COMPLETED";
   servingCalls.length = 0;
@@ -837,6 +854,7 @@ void test("getTraceTree: school roles get 409 until the result is published, ATT
     const tree = await service.getTraceTree(incidentId, actor);
     assert.equal(tree.culpritsVisible, true);
     assert.equal(tree.culprits.length, 1);
+    assert.deepEqual(tree.investigationTree, []);
     assert.equal(tree.affectedClassTree.length, 1);
     assert.deepEqual(
       walkTree(tree.affectedClassTree)
