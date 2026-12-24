@@ -3,6 +3,7 @@ import { createClient } from "redis";
 import type { PrismaClient } from "../generated/prisma/client";
 import { requireRedisUrl } from "../config/env";
 import { sendMail, type MailOptions } from "./mailer";
+import { QUEUE_STALLED_INTERVAL_MS } from "./queue-stalled-check";
 
 export const EMAIL_ATTEMPTS = 5;
 const prefix = "foodprint:queue";
@@ -143,6 +144,7 @@ export function createEmailWorker(
       prefix: queuePrefix,
       connection,
       concurrency: 1,
+      stalledInterval: QUEUE_STALLED_INTERVAL_MS,
     },
   );
   connections.set(worker, connection);

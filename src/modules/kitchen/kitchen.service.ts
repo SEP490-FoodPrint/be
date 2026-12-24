@@ -1470,6 +1470,25 @@ function dishProgress(
   return "DONE";
 }
 
+type ProgressDish = KitchenDayProgressRow["menuDayDishes"][number];
+
+/**
+ * Món chỉ thuộc nhóm suất riêng (dị ứng) mà điểm danh đã chốt 0 suất cho khối này và không có lô: khối không
+ * cần nấu món nên không tính vào tiến độ. Món riêng nằm trong thực đơn mọi khối nhưng chỉ khối có học sinh dị
+ * ứng mới có suất và lô (dị ứng lập ở Đợt 2). Chưa điểm danh thì vẫn tính như cũ.
+ */
+function servedToNobody(dish: ProgressDish) {
+  if (dish.cookingBatchMenuDishes.length) return false;
+  const groups = (dish.portionGroups ?? []).map(
+    ({ portionGroup }) => portionGroup,
+  );
+  if (!groups.length || groups.some((group) => group.isDefault)) return false;
+  const counts = groups.flatMap((group) =>
+    group.dailyPortions.map(({ portionCount }) => portionCount),
+  );
+  return counts.length > 0 && counts.every((count) => count === 0);
+}
+
 /** Gom tiến độ chế biến theo thực đơn (khối) và bữa; bữa không có món thì bỏ qua. */
 export function summarizeDayProgress(
   rows: KitchenDayProgressRow[],
@@ -1487,11 +1506,13 @@ export function summarizeDayProgress(
         name: grade.name,
       })),
       meals: orderedMealCodes(
-        row.menuDayDishes.map(mealCodeOf),
+        row.menuDayDishes
+          .filter((dish) => !servedToNobody(dish))
+          .map(mealCodeOf),
         schoolMeals,
       ).map((mealType) => {
         const dishes = row.menuDayDishes.filter(
-          (dish) => mealCodeOf(dish) === mealType,
+          (dish) => mealCodeOf(dish) === mealType && !servedToNobody(dish),
         );
         const statuses = dishes.map((dish) =>
           dishProgress(

@@ -7,7 +7,9 @@ import type {
 } from "../src/modules/supply-order/auto-send.repository";
 import {
   AUTO_SEND_REFRESH_MS,
+  CLOCK_CHECK_MS,
   autoSendDelay,
+  clockJumped,
   startAutoSendRuntime,
 } from "../src/modules/supply-order/auto-send.runtime";
 import {
@@ -244,6 +246,74 @@ void test("runtime does not overlap runs, schedules the next run and stop waits 
   release();
   await stopped;
   assert.deepEqual(delays, [8 * 60 * 1000], "đã dừng thì không hẹn thêm");
+});
+
+// specs/supply-round-qa-fixes phần C: chỉnh giờ máy (vd. lùi về 07:56 để thử mốc 08:00) thì hẹn lại theo giờ mới.
+void test("runtime: giờ máy bị chỉnh thì chạy lại ngay và hẹn theo giờ mới; giờ không đổi thì không làm gì", async () => {
+  let wall = vn("2026-12-22", "08:07").getTime();
+  let real = 0;
+  let runs = 0;
+  let watch: (() => void) | undefined;
+  let watchCancelled = false;
+  const delays: number[] = [];
+  const cancelled: number[] = [];
+  const runtime = startAutoSendRuntime(undefined, {
+    run: () => {
+      runs++;
+      return Promise.resolve();
+    },
+    // Lượt kế tiếp: mốc 07:58 gần nhất sau giờ máy hiện tại.
+    nextRunAt: () =>
+      Promise.resolve(
+        wall < vn("2026-12-22", "07:58").getTime()
+          ? vn("2026-12-22", "07:58")
+          : vn("2026-12-23", "07:58"),
+      ),
+    now: () => new Date(wall),
+    monotonic: () => real,
+    setTimer: (_callback, delayMs) => {
+      const id = delays.push(delayMs);
+      return () => cancelled.push(id);
+    },
+    setInterval: (callback, intervalMs) => {
+      assert.equal(intervalMs, CLOCK_CHECK_MS);
+      watch = callback;
+      return () => {
+        watchCancelled = true;
+      };
+    },
+  });
+  const settle = () => new Promise((resolve) => setImmediate(resolve));
+  await settle();
+  // Khởi động lúc 08:07: mốc hôm nay đã qua, hẹn tối đa 30 phút.
+  assert.equal(runs, 1);
+  assert.deepEqual(delays, [AUTO_SEND_REFRESH_MS]);
+
+  // Một phút trôi bình thường: không chạy lại.
+  wall += 60_000;
+  real += 60_000;
+  watch!();
+  await settle();
+  assert.equal(runs, 1);
+
+  // Người dùng lùi giờ máy về 07:56: chạy lại ngay, hủy lượt cũ, hẹn tới 07:58 (2 phút).
+  real += 60_000;
+  wall = vn("2026-12-22", "07:56").getTime();
+  watch!();
+  await settle();
+  assert.equal(runs, 2);
+  assert.deepEqual(cancelled, [1]);
+  assert.deepEqual(delays, [AUTO_SEND_REFRESH_MS, 2 * 60 * 1000]);
+
+  await runtime.stop();
+  assert.equal(watchCancelled, true);
+});
+
+void test("clockJumped: lệch quá 1 phút giữa giờ máy và thời gian thật", () => {
+  assert.equal(clockJumped(60_000, 60_000), false);
+  assert.equal(clockJumped(60_000 + 30_000, 60_000), false);
+  assert.equal(clockJumped(-11 * 60_000, 60_000), true);
+  assert.equal(clockJumped(3 * 60 * 60_000, 60_000), true);
 });
 
 void test("missing milestones: BGH is emailed once per school day, weekly mode only needs Đợt 2", async () => {

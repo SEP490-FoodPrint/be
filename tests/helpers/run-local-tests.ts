@@ -1,8 +1,9 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { parseEnv } from "node:util";
 import { Client } from "pg";
 import {
   assertOwnedTestDatabaseName,
@@ -63,6 +64,20 @@ export async function createRecordedDatabase(
   recordLocalTestDatabase(name, manifest);
 }
 
+/**
+ * File của `npm run test:unit` (script dạng `tsx --test a.ts b.ts ...`). Runner chạy thẳng bằng node thay vì
+ * spawn "npm": trên Windows npm là npm.cmd nên spawn không tìm thấy.
+ */
+export function unitTestFiles(directory = root): string[] {
+  const pkg = JSON.parse(
+    readFileSync(path.join(directory, "package.json"), "utf8"),
+  ) as { scripts?: Record<string, string> };
+  const script = pkg.scripts?.["test:unit"] ?? "";
+  if (!script.startsWith("tsx --test "))
+    throw new Error("Script test:unit phải có dạng `tsx --test <file...>`.");
+  return script.slice("tsx --test ".length).split(/\s+/).filter(Boolean);
+}
+
 export async function runSuite(
   suite: Suite,
   env: NodeJS.ProcessEnv,
@@ -71,12 +86,14 @@ export async function runSuite(
 ) {
   const commands =
     suite === "unit"
-      ? [["run", "test:unit"]]
+      ? [["--import", "tsx", "--test", ...unitTestFiles()]]
       : files[suite].map((file) => ["--import", "tsx", "--test", file]);
   for (const args of commands) {
-    console.log(`Chạy test local: ${suite} (${args.at(-1)})`);
+    console.log(
+      `Chạy test local: ${suite} (${suite === "unit" ? "test:unit" : args.at(-1)})`,
+    );
     const code = await new Promise<number>((resolve, reject) => {
-      const child = launch(suite === "unit" ? "npm" : process.execPath, args, {
+      const child = launch(process.execPath, args, {
         cwd: root,
         env,
         stdio: "inherit",
@@ -91,6 +108,31 @@ export async function runSuite(
     if (code !== 0) return code;
   }
   return 0;
+}
+
+/**
+ * Không có .env.test.local: lấy PostgreSQL và Redis local từ DATABASE_URL, REDIS_URL của .env.
+ * Chỉ đọc hai biến này (không nạp khóa Cloudinary, email... vào test); `readLocalTestConfig` vẫn chỉ nhận
+ * loopback nên không bao giờ chạy test trên database ngoài máy. Test tạo database tạm riêng rồi xóa.
+ */
+export function localTestEnvFromDotEnv(directory: string): NodeJS.ProcessEnv {
+  const file = path.join(directory, ".env");
+  if (!existsSync(file))
+    throw new Error(
+      "Không có .env hoặc .env.test.local để lấy PostgreSQL local.",
+    );
+  const parsed = parseEnv(readFileSync(file, "utf8"));
+  if (!parsed.DATABASE_URL)
+    throw new Error("Điền DATABASE_URL (PostgreSQL local) trong .env.");
+  const url = new URL(parsed.DATABASE_URL);
+  const env: NodeJS.ProcessEnv = {
+    TEST_DB_HOST: url.hostname.replace(/^\[|\]$/g, ""),
+    TEST_DB_PORT: url.port || "5432",
+    TEST_DB_USER: decodeURIComponent(url.username),
+    TEST_DB_PASSWORD: decodeURIComponent(url.password),
+  };
+  if (parsed.REDIS_URL) env.TEST_REDIS_URL = parsed.REDIS_URL;
+  return env;
 }
 
 async function main() {
@@ -108,11 +150,8 @@ async function main() {
     return;
   }
   const envFile = path.join(root, ".env.test.local");
-  if (!existsSync(envFile))
-    throw new Error(
-      "Tạo .env.test.local theo .env.test.example trước khi chạy.",
-    );
-  process.loadEnvFile(envFile);
+  if (existsSync(envFile)) process.loadEnvFile(envFile);
+  else Object.assign(process.env, localTestEnvFromDotEnv(root));
   const config = readLocalTestConfig(process.env);
   const admin = new Client({
     connectionString: localTestDatabaseUrl(config, "postgres"),

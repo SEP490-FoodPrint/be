@@ -16,6 +16,7 @@ import {
   resolveSupplierDeliveryNextAction,
 } from "../../utils/delivery-status";
 import { HttpError } from "../../utils/http-error";
+import { deliveryCookingStarted } from "../../utils/delivery-cooking";
 import {
   isDeclarationSealed,
   sealedError,
@@ -245,6 +246,62 @@ function mapSupplierOrderSummary(
     createdAt: row.createdAt.toISOString(),
     updatedAt: row.updatedAt.toISOString(),
   };
+}
+
+/**
+ * Chuyến giao lại (thay chuyến bị từ chối) giữ cách chia mẻ của món (specs/supply-round-qa-fixes FR-G007), theo
+ * từng mặt hàng: cùng tổng lượng; không tách nguồn (số cơ sở không nhiều hơn); giữ số cơ sở thì lượng từng nguồn
+ * giữ nguyên, chỉ đổi cơ sở; gộp về ít cơ sở hơn thì chỉ cần cùng tổng lượng.
+ */
+export function assertRedeliveryMatches(
+  original: readonly {
+    supplyRequestItemId: string | null;
+    sourceFacilityId: string | null;
+    quantity: Prisma.Decimal;
+  }[],
+  sources: readonly {
+    supplyRequestItemId: string;
+    sourceFacilityId: string;
+    actualQuantity: string | number;
+  }[],
+  nameOf: (supplyRequestItemId: string) => string,
+) {
+  const sorted = (values: Prisma.Decimal[]) =>
+    [...values].sort((a, b) => a.comparedTo(b)).map((v) => v.toFixed(3));
+  const itemIds = new Set(
+    original
+      .map((item) => item.supplyRequestItemId)
+      .filter((id): id is string => Boolean(id)),
+  );
+  for (const itemId of itemIds) {
+    const before = original
+      .filter((item) => item.supplyRequestItemId === itemId)
+      .map((item) => item.quantity);
+    const after = sources
+      .filter((source) => source.supplyRequestItemId === itemId)
+      .map((source) => new Prisma.Decimal(source.actualQuantity));
+    const total = (values: Prisma.Decimal[]) =>
+      values.reduce((sum, value) => sum.add(value), new Prisma.Decimal(0));
+    const name = nameOf(itemId);
+    if (!total(after).eq(total(before)))
+      throw new HttpError(
+        409,
+        `Giao lại phải cùng lượng với chuyến bị từ chối: ${name} ${total(before).toFixed(3)}.`,
+      );
+    if (after.length > before.length)
+      throw new HttpError(
+        409,
+        `Giao lại không được tách ${name} thành nhiều nguồn cung hơn chuyến bị từ chối.`,
+      );
+    if (
+      after.length === before.length &&
+      sorted(after).join("|") !== sorted(before).join("|")
+    )
+      throw new HttpError(
+        409,
+        `Giao lại phải giữ lượng của từng nguồn cung như chuyến bị từ chối (${name}); chỉ được đổi cơ sở.`,
+      );
+  }
 }
 
 function mapSupplierOrderDetail(
@@ -781,6 +838,13 @@ export function createSupplierOrderService(
       ) {
         throw new HttpError(409, "Chuyến này đã giao lại hoặc không hợp lệ.");
       }
+      if (target.items?.length)
+        assertRedeliveryMatches(target.items, body.sources, (itemId) => {
+          const item = requestRow.supplyRequestItems.find(
+            (row) => row.id === itemId,
+          );
+          return item?.IngredientEntry.Ingredient?.name ?? "nguyên liệu";
+        });
     }
     if (requestRow.supplyRequestItems.length === 0) {
       throw new HttpError(
@@ -1548,6 +1612,8 @@ export function createSupplierOrderService(
           lots: lotsByItem.get(item.id) ?? [],
         }));
       }
+      // Phần G: FE ẩn nút "Điều chỉnh khai báo" khi mẻ dùng hàng của chuyến đã vào nấu.
+      detail.cookingStarted = await deliveryCookingStarted(db, params.id);
       if (row.status === "PREPARING" && row.expectedArrivalAt === null) {
         const dueAt = await repository.findDispatchDueAt(db, params.id, now());
         detail.dispatchDueAt = dueAt?.toISOString() ?? null;

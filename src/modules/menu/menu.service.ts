@@ -65,6 +65,7 @@ import { listScopes } from "../../utils/resource-access";
 import { readListPage } from "../../utils/list-query";
 
 import { mealPauseRepository } from "../meal-pause/meal-pause.repository";
+import { keepGradePortionGroups } from "./grade-portion-groups";
 import { MENU_PAUSE_REASON } from "../meal-pause/meal-pause.rules";
 import {
   assertPortionGroupSafety,
@@ -2764,7 +2765,47 @@ function createMenuOperations(
             input.days.flatMap((day) => day.meals.map((meal) => meal.mealType)),
           ))
             mealForWrite(code, mealIds);
+          // Soạn chung nhiều khối, lưu riêng từng khối: khối không có dị ứng khớp thì bỏ nhóm suất riêng và món thay.
+          const avoidedIds = [
+            ...new Set(
+              input.days.flatMap((day) =>
+                day.meals.flatMap((meal) =>
+                  (meal.portionGroups ?? []).flatMap(
+                    (group) => group.avoidedIngredientEntryIds,
+                  ),
+                ),
+              ),
+            ),
+          ];
+          const avoidanceNames = new Map(
+            avoidedIds.length && input.gradeIds.length > 1
+              ? (await repository.avoidanceNames(tx, avoidedIds, schoolId)).map(
+                  (row) => [row.id, row.Ingredient.name] as const,
+                )
+              : [],
+          );
           for (const target of targets) {
+            let days = structuredClone(input.days);
+            if (
+              avoidedIds.length &&
+              input.gradeIds.length > 1 &&
+              target.saveGradeIds.length === 1
+            ) {
+              const allergies = await repository.classAllergies(
+                tx,
+                schoolId,
+                undefined,
+                target.saveGradeIds,
+              );
+              days = keepGradePortionGroups(
+                days,
+                allergies.map((row) => ({
+                  ingredientEntryId: row.ingredientEntryId,
+                  name: row.IngredientEntry.Ingredient.name,
+                })),
+                avoidanceNames,
+              );
+            }
             try {
               const saved = await saveDraft(
                 tx,
@@ -2775,7 +2816,7 @@ function createMenuOperations(
                   title: input.title,
                   gradeIds: target.saveGradeIds,
                   optionalMealIds: input.optionalMealIds,
-                  days: structuredClone(input.days),
+                  days,
                 },
                 true,
                 validationCache,

@@ -22,11 +22,14 @@ export function plannedTopUp(lot: TopUpLot) {
  * TASK-30 phần B: khi mẻ của chuyến đã duyệt, hệ thống tự cộng phần lấy thêm cho lưu mẫu vào lô,
  * dòng giao và dòng đơn rồi cho chuyến sẵn sàng giao (thay bước NCC xác nhận bổ sung lưu mẫu).
  * Chỉ cộng một lần: chuyến đã có `topUpConfirmedAt` thì chỉ chuyển giai đoạn.
+ * `actorId`: người làm bước khiến chuyến sẵn sàng (NCC khai báo lô, kho duyệt/đồng bộ); DB đòi người và thời điểm
+ * xác nhận cùng có (`deliveries_top_up_confirmed_check`, specs/supply-round-qa-fixes phần A).
  */
 export async function applySampleTopUp(
   db: SupplierOrderDb,
   deliveryId: string,
   confirmedAt: Date,
+  actorId: string,
 ): Promise<boolean> {
   const delivery = await db.delivery.findUnique({
     where: { id: deliveryId },
@@ -66,7 +69,7 @@ export async function applySampleTopUp(
     data: {
       preparationStage: "READY_TO_DISPATCH",
       ...(delivery.topUpConfirmedAt === null
-        ? { topUpConfirmedAt: confirmedAt }
+        ? { topUpConfirmedAt: confirmedAt, topUpConfirmedByUserId: actorId }
         : {}),
     },
   });

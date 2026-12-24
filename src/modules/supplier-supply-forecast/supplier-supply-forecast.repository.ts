@@ -204,6 +204,11 @@ export async function loadSupplierSchoolWeek(
         requestNo: true,
         requestedDeliveryDate: true,
         batchNo: true,
+        // Chuyến giao của đơn: đợt "Đã giao" khi trường đã kiểm tra xong (RECEIVED).
+        deliveries: {
+          where: { status: { notIn: ["CANCELLED", "CANCELLED_MEAL"] } },
+          select: { status: true },
+        },
         supplyRequestItems: {
           where: { IngredientEntry: { schoolId, Ingredient: { supplierId } } },
           select: {

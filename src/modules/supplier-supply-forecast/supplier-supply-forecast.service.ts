@@ -107,6 +107,28 @@ function summarizeDayMenus(
       };
 }
 
+/** Chuyến còn đang chuẩn bị, đang giao hoặc chờ trường kiểm tra. */
+const OPEN_DELIVERY_STATUSES = new Set([
+  "CREATED",
+  "PREPARING",
+  "IN_TRANSIT",
+  "ARRIVED",
+  "PENDING_APPROVAL",
+  "APPROVED",
+]);
+
+/**
+ * Đơn đã giao xong: có chuyến được trường kiểm tra nhận (RECEIVED) và không còn chuyến nào đang giao hay chờ
+ * kiểm tra. Chuyến bị từ chối không tính; bị từ chối mà chưa giao lại thì đơn vẫn là "Đã đặt".
+ */
+function orderDelivered(order: { deliveries?: { status: string }[] }) {
+  const deliveries = order.deliveries ?? [];
+  return (
+    deliveries.some(({ status }) => status === "RECEIVED") &&
+    !deliveries.some(({ status }) => OPEN_DELIVERY_STATUSES.has(status))
+  );
+}
+
 function mapWeekBatch(
   batchNo: 1 | 2,
   deliveryTime: Date | undefined,
@@ -132,7 +154,11 @@ function mapWeekBatch(
   }
   return {
     batchNo,
-    status: orders.length ? "ORDERED" : "NONE",
+    status: !orders.length
+      ? "NONE"
+      : orders.every(orderDelivered)
+        ? "DELIVERED"
+        : "ORDERED",
     deliveryTime: formatMealTime(deliveryTime ?? null),
     items: [...items.values()],
     orders: orders.map(({ id, requestNo }) => ({ requestId: id, requestNo })),
@@ -379,7 +405,12 @@ export function createSupplierSupplyForecastService(
 
             let menu: SupplierForecastDayMenu | undefined;
             for (const batch of batches) {
-              if (batch.status === "ORDERED" || forecastPaused) continue;
+              if (
+                batch.status === "ORDERED" ||
+                batch.status === "DELIVERED" ||
+                forecastPaused
+              )
+                continue;
               const demand = await loadDemand(
                 db,
                 schoolId,

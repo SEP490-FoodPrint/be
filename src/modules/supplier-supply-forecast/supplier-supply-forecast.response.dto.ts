@@ -36,7 +36,7 @@ export type SupplierForecastWeekItem = SupplierForecastIngredient & {
 
 export interface SupplierForecastWeekBatch {
   batchNo: 1 | 2;
-  status: "FORECAST" | "ORDERED" | "NONE";
+  status: "FORECAST" | "ORDERED" | "DELIVERED" | "NONE";
   deliveryTime: string | null;
   items: SupplierForecastWeekItem[];
   orders: { requestId: string; requestNo: string }[];

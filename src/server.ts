@@ -5,7 +5,9 @@ import {
   connectRedis,
   createRedisRateLimitStore,
   disconnectRedis,
+  redis,
 } from "./config/redis";
+import { clearQueueStalledChecks } from "./utils/queue-stalled-check";
 import { readPublicTraceOrigin, readRateLimitConfig } from "./config/env";
 import { createApiRateLimiter } from "./middlewares/rate-limit.middleware";
 import { startEmailRuntime } from "./utils/email-runtime";
@@ -19,6 +21,7 @@ import { startBatch1AttendanceRuntime } from "./modules/meal-attendance/batch1-a
 import { startAutoSendRuntime } from "./modules/supply-order/auto-send.runtime";
 import { startContractTerminationRuntime } from "./modules/contract-termination/contract-termination.runtime";
 import { startWasteRateApplyRuntime } from "./modules/waste-rate-request/waste-rate-request.runtime";
+import { startCloudinaryClock } from "./utils/cloudinary-clock";
 
 const PORT = Number(process.env.PORT || 5000);
 let emailRuntime: Awaited<ReturnType<typeof startEmailRuntime>> | undefined;
@@ -80,6 +83,14 @@ const startServer = async () => {
   // 1. Kiểm tra kết nối PostgreSQL
   await connectDB();
   await connectRedis();
+  // Giờ máy bị chỉnh lùi làm khoá kiểm tra job mồ côi của BullMQ sống quá lâu, hàng đợi đứng im: dọn khi khởi động.
+  try {
+    const cleared = await clearQueueStalledChecks(redis);
+    if (cleared.length)
+      console.log(`Đã dọn ${cleared.length} khoá kiểm tra hàng đợi.`);
+  } catch {
+    console.error("Chưa dọn được khoá kiểm tra hàng đợi.");
+  }
   const app = createApp(
     createApiRateLimiter(createRedisRateLimitStore("api"), rateLimitConfig),
   );
@@ -94,6 +105,8 @@ const startServer = async () => {
   supplyWeekDispatchRuntime = startSupplyWeekDispatchRuntime();
   batch1AttendanceRuntime = startBatch1AttendanceRuntime();
   autoSendRuntime = startAutoSendRuntime();
+  // Đo độ lệch giờ với Cloudinary ngay khi chạy để link tải ảnh/tài liệu có hạn đúng.
+  if (process.env.CLOUDINARY_CLOUD_NAME) void startCloudinaryClock();
   // Hết ngày hiệu lực: đóng hợp đồng, áp dụng bảng ghép nguyên liệu (specs/supplier-contract-termination)
   contractTerminationRuntime = startContractTerminationRuntime();
   // Áp dụng tỷ lệ hao hụt BGH đã duyệt khi nguyên liệu mở khoá (TASK-30)

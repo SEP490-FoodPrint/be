@@ -8,6 +8,7 @@ import {
   type ProofRef,
 } from "./blockchain-proof.service";
 import type { ProofKind } from "./blockchain-proof.repository";
+import { QUEUE_STALLED_INTERVAL_MS } from "../../utils/queue-stalled-check";
 
 /**
  * Sends blockchain proofs from one BullMQ queue (specs/blockchain-anchor-worker).
@@ -93,6 +94,7 @@ export function createAnchorWorker(
       // A send waits for its receipt; keep the job locked well past that wait.
       lockDuration: receiptTimeoutMs() + 60_000,
       maxStalledCount: 1,
+      stalledInterval: QUEUE_STALLED_INTERVAL_MS,
     },
   );
   connections.set(worker, connection);

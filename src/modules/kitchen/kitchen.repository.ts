@@ -691,6 +691,17 @@ export const kitchenRepository = {
             ...mealCodeSelect,
             dishId: true,
             Dish: { select: { name: true } },
+            // Nhóm suất chứa món: món chỉ của suất riêng mà khối không có suất thì không tính tiến độ.
+            portionGroups: {
+              select: {
+                portionGroup: {
+                  select: {
+                    isDefault: true,
+                    dailyPortions: { select: { portionCount: true } },
+                  },
+                },
+              },
+            },
             // Lô phục vụ món của thực đơn này (bảng nối), kể cả lô nấu chung với khối khác.
             cookingBatchMenuDishes: {
               select: {

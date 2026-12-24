@@ -134,13 +134,10 @@ void test("UTCID10 delivery still PREPARING (not dispatched) cannot be confirmed
   );
 });
 
-void test("UTCID11 weekly batch-1 delivery arriving after the 06:15 deadline is refused", async () => {
+void test("UTCID11 weekly batch-1 delivery arriving after the 06:15 delivery time is still received", async () => {
   const f = createInspectionFixture({ supplyRequest: weekly("06:15") });
-  await assert.rejects(
-    f.service.arrive(f.deliveryId, {}, {}, kitchen),
-    rejectsWith(409, /quá hạn giao 06:15 ngày 19\/11\/2026/),
-  );
-  assert.equal(f.getStatus(), "IN_TRANSIT");
+  const result = await f.service.arrive(f.deliveryId, {}, {}, kitchen);
+  assert.equal(result.status, "ARRIVED");
 });
 
 void test("UTCID12 legacy delivery (traceabilityVersion 0) cannot be confirmed", async () => {

@@ -686,9 +686,13 @@ void test("recalculating a legacy g batch uses its stored ratio and still rounds
   assert.equal(cut.get("entry")?.quantity.toString(), "1");
 });
 
-// specs/allergy-batch2-only: hai lô khác nguồn trong cùng mẻ thì lưu hai mẫu, mỗi lô một mẫu.
-void test("mẻ có hai lô của cùng nguyên liệu lấy một phần mẫu trên từng lô", async () => {
-  const batchWithLots = (status: string) => ({
+// specs/supply-round-qa-fixes FR-B004: mỗi nguồn cung trong mẻ một mẫu; hai lô khác nguồn lưu hai mẫu,
+// hai lô cùng nguồn (vd. Đợt 1 và Đợt 2) chung một mẫu.
+void test("mẻ có hai lô của cùng nguyên liệu: khác nguồn hai mẫu, cùng nguồn một mẫu", async () => {
+  const batchWithLots = (
+    status: string,
+    facilities: (string | null)[] = [null, null],
+  ) => ({
     status: "ROUND1_APPROVED",
     schoolMeal: { code: "LUNCH" },
     dishes: [
@@ -714,22 +718,31 @@ void test("mẻ có hai lô của cùng nguyên liệu lấy một phần mẫu 
         },
       },
     ],
-    cookingBatchLots: ["farm-a", "farm-b"].map((lot) => ({
+    cookingBatchLots: ["farm-a", "farm-b"].map((lot, index) => ({
       dishId: "dish",
       ingredientLotId: lot,
       quantityUsed: new Prisma.Decimal(5),
       unit: "kg",
-      IngredientLot: { status, DeliveryItem: { ingredientEntryId: "pork" } },
+      IngredientLot: {
+        status,
+        sourceFacilityId: facilities[index],
+        DeliveryItem: {
+          ingredientEntryId: "pork",
+          sourceFacilityId: facilities[index],
+        },
+      },
     })),
   });
   const run = async (
     status: string,
     policy: { fresh: "CUT" | "TOP_UP"; stock: "CUT" | "STOCK" },
+    facilities?: (string | null)[],
   ) => {
     const updates: { lot: string; data: unknown }[] = [];
     const tx = {
       cookingBatch: {
-        findUniqueOrThrow: () => Promise.resolve(batchWithLots(status)),
+        findUniqueOrThrow: () =>
+          Promise.resolve(batchWithLots(status, facilities)),
       },
       menuMealSeasoning: { findMany: () => Promise.resolve([]) },
       cookingBatchLot: {
@@ -750,7 +763,7 @@ void test("mẻ có hai lô của cùng nguyên liệu lấy một phần mẫu 
     );
     return { updates, cut };
   };
-  // Mẫu 0,15 kg (300 g × 0,5): cắt trên cả lô trại A và lô trại B.
+  // Mẫu 0,15 kg (300 g × 0,5). Hai lô khác nguồn (không khai cơ sở = nguồn riêng): cắt trên cả hai lô.
   const cutting = await run("RECEIVED", { fresh: "CUT", stock: "CUT" });
   assert.deepEqual(
     cutting.updates.map(({ lot }) => lot),
@@ -769,6 +782,19 @@ void test("mẻ có hai lô của cùng nguyên liệu lấy một phần mẫu 
       data: { sampleQuantity: { increment: new Prisma.Decimal("0.15") } },
     },
   ]);
+  // Hai lô cùng cơ sở cung ứng (vd. hàng Đợt 1 và Đợt 2 gộp một mẻ): chỉ một mẫu.
+  const sameSource = await run("RECEIVED", { fresh: "CUT", stock: "CUT" }, [
+    "facility-1",
+    "facility-1",
+  ]);
+  assert.equal(sameSource.updates.length, 1);
+  assert.equal(sameSource.cut.get("pork")?.quantity.toString(), "0.15");
+  const sameSourceTopUp = await run(
+    "BLOCKED",
+    { fresh: "TOP_UP", stock: "STOCK" },
+    ["facility-1", "facility-1"],
+  );
+  assert.equal(sameSourceTopUp.updates.length, 1);
 });
 
 void test("TCB-5: the active order locks the rate used to plan the cooking batch", async () => {

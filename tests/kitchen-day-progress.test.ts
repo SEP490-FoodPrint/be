@@ -181,3 +181,63 @@ void test("T21-5: tiến độ bếp chỉ có việc ở các bữa thực đơ
     [a, b, c],
   );
 });
+
+void test("món chỉ của suất riêng mà khối chốt 0 suất, không có lô: không tính tiến độ khối đó", () => {
+  const special = (
+    counts: number[],
+    batches: ReturnType<typeof batch>[] = [],
+  ) => ({
+    ...dish("LUNCH", "Thịt kho tàu", batches),
+    portionGroups: [
+      {
+        portionGroup: {
+          isDefault: false,
+          dailyPortions: counts.map((portionCount) => ({ portionCount })),
+        },
+      },
+    ],
+  });
+  const normal = (name: string) => ({
+    ...dish("LUNCH", name, [batch("COMPLETED", true)]),
+    portionGroups: [
+      {
+        portionGroup: {
+          isDefault: true,
+          dailyPortions: [{ portionCount: 30 }],
+        },
+      },
+    ],
+  });
+  const result = summarizeDayProgress(
+    [
+      menu("m1", [{ id: "g1", name: "Khối 4–5" }], [
+        normal("Nui"),
+        special([0, 0, 0]),
+      ] as never),
+      menu("m2", [{ id: "g2", name: "Khối 1–3" }], [
+        normal("Nui"),
+        special([1, 0]),
+      ] as never),
+      menu("m3", [{ id: "g3", name: "Khối 6" }], [
+        normal("Nui"),
+        special([]),
+      ] as never),
+    ],
+    "2026-12-21",
+    schoolMeals,
+  );
+  const [noAllergy, withAllergy, notYet] = result.menus.map(
+    (menu) => menu.meals[0],
+  );
+  // Khối không có em dị ứng: món riêng không tính, bữa đã xong.
+  assert.equal(noAllergy.dishCount, 1);
+  assert.equal(noAllergy.status, "DONE");
+  assert.deepEqual(noAllergy.pendingDishes, []);
+  // Khối có em dị ứng: món riêng chưa có lô Đợt 2 vẫn là chưa nấu.
+  assert.equal(withAllergy.dishCount, 2);
+  assert.deepEqual(withAllergy.pendingDishes, [
+    { name: "Thịt kho tàu", status: "NOT_STARTED" },
+  ]);
+  // Chưa điểm danh: vẫn tính như cũ.
+  assert.equal(notYet.dishCount, 2);
+});

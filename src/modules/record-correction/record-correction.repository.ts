@@ -2,6 +2,7 @@ import { Prisma } from "../../generated/prisma/client";
 import type { PrismaClient } from "../../generated/prisma/client";
 import { getPrisma } from "../../utils/database";
 import { mealCodeWhere } from "../../utils/school-meal-code";
+import { mergeSameSourceBatches } from "../supply-round/batch-source-merge";
 
 type Db = PrismaClient | Prisma.TransactionClient;
 
@@ -240,6 +241,7 @@ export function createRecordCorrectionRepository() {
           deliveryItems: {
             select: {
               id: true,
+              ingredientEntryId: true,
               actualQuantity: true,
               unit: true,
               sourceFacilityId: true,
@@ -842,9 +844,23 @@ export function createRecordCorrectionRepository() {
         }
       }
       for (const [itemId, facilityId] of itemSources) {
+        // Đổi nguồn cung: cập nhật cả tên/mã nguồn lưu sẵn để truy xuất, phiếu giao hiện đúng nguồn mới.
+        // Mẻ nấu giữ nguyên, không lập lại (specs/supply-round-qa-fixes phần G).
+        const facility = await tx.sourceFacility.findUnique({
+          where: { id: facilityId },
+          select: { name: true, facilityCode: true },
+        });
         await tx.deliveryItem.update({
           where: { id: itemId },
-          data: { sourceFacilityId: facilityId },
+          data: {
+            sourceFacilityId: facilityId,
+            ...(facility
+              ? {
+                  sourceFacilityNameSnapshot: facility.name,
+                  sourceFacilityCodeSnapshot: facility.facilityCode,
+                }
+              : {}),
+          },
           select: { id: true },
         });
         await tx.ingredientLot.updateMany({
@@ -859,6 +875,8 @@ export function createRecordCorrectionRepository() {
           select: { id: true },
         });
       }
+      // Đổi nguồn làm hai nguồn thành một: gộp các mẻ cùng món, cùng bữa có cùng nguồn (FR-G008).
+      if (itemSources.size) await mergeSameSourceBatches(tx, deliveryId);
     },
 
     async applyInspectionDecision(

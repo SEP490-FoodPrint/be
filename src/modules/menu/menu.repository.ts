@@ -553,6 +553,13 @@ export const menuRepository = {
       select: { id: true },
     });
   },
+  /** Tên nguyên liệu cần tránh của các nhóm suất riêng (để so với dị ứng đã đăng ký theo tên). */
+  avoidanceNames(client: Tx, ids: string[], schoolId: string) {
+    return client.ingredientEntry.findMany({
+      where: { id: { in: ids }, schoolId },
+      select: { id: true, Ingredient: { select: { name: true } } },
+    });
+  },
   activeAvoidanceCount(client: Tx, avoided: string[], schoolId: string) {
     return client.ingredientEntry.count({
       where: { id: { in: avoided }, schoolId, status: "ACTIVE" },

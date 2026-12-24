@@ -272,6 +272,7 @@ async function refreshStages(
   round: Round,
   requests: RoundRequest[],
   dishes: Map<string, RoundOccurrence[]>,
+  actorId: string,
   events?: RoundEvents,
 ) {
   const hasStagedBatch1 =
@@ -313,7 +314,7 @@ async function refreshStages(
       if (!next || next === delivery.preparationStage) continue;
       if (next === "READY_TO_DISPATCH") {
         // Chuyến cũ đang dừng ở TOP_UP_PENDING cũng đi qua đây và được cộng phần lưu mẫu.
-        if (await applySampleTopUp(tx, delivery.id, new Date()))
+        if (await applySampleTopUp(tx, delivery.id, new Date(), actorId))
           events?.stageChanges.push({
             deliveryId: delivery.id,
             from: delivery.preparationStage,
@@ -521,7 +522,7 @@ async function planOne(
       actorId,
       round.batchNo === 1 ? "ROUND1_APPROVED" : "ROUND2_APPROVED",
     );
-  await refreshStages(tx, round, requests, occurrences, events);
+  await refreshStages(tx, round, requests, occurrences, actorId, events);
 }
 
 /** Đợt 1 xong lập mẻ: ghi phần bù (chỉ khi Đợt 2 chưa có đơn, V7 khóa phần bù đã đặt). */
@@ -1496,7 +1497,7 @@ export const supplyRoundService = {
       )
     )
       return;
-    // Lô nấu chung: phần gộp Đợt 2 chia cho dòng nối theo suất Đợt 2 của từng thực đơn.
+    // Lô nấu chung: phần gộp Đợt 2 chia cho dòng nối theo suất Đợt 2 của món ở từng thực đơn.
     const menuWeights = parts.length
       ? await round2MenuPortions(
           tx,
@@ -1505,10 +1506,11 @@ export const supplyRoundService = {
             tx,
             parts.map(({ cookingBatchId }) => cookingBatchId),
           ),
+          parts.map(({ dishId }) => dishId),
         )
       : undefined;
     for (const part of parts)
-      await repository.mergePart(tx, part, at, menuWeights);
+      await repository.mergePart(tx, part, at, menuWeights?.get(part.dishId));
     // Nấu chung: phần mẫu lấy khi gộp (Đợt 2 đã đặt sẵn) hoặc cắt từ mẻ Đợt 1 khi Đợt 2 không cần (V14, V19).
     const pendingSamples = (
       await tx.cookingBatch.findMany({
@@ -1877,6 +1879,7 @@ export const supplyRoundService = {
           current,
           await repository.requests(tx, current),
           groupOccurrences(await repository.occurrences(tx, current)),
+          actor.id,
           events,
         );
         if (current.batchNo === 1)

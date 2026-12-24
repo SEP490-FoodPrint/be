@@ -1,6 +1,8 @@
 import { v2 as cloudinary } from "cloudinary";
 import type { UploadApiResponse } from "cloudinary";
 import { HttpError } from "./http-error";
+import { refreshCloudinaryClock } from "./cloudinary-clock";
+import { logUploadError } from "./upload-error-log";
 import type {
   DocumentAsset,
   ImageAsset,
@@ -112,14 +114,17 @@ export const cloudinaryTransport: UploadTransport = {
       !key ||
       !secret ||
       [cloud, key, secret].some((v) => !v.trim() || v.startsWith("replace-"))
-    )
+    ) {
+      logUploadError("image upload", new Error("Cloudinary not configured"));
       throw new HttpError(
         503,
         "Chưa lưu được tệp. Vui lòng thử lại sau.",
         "UPLOAD_NOT_CONFIGURED",
       );
+    }
     return {
       async upload(file, options) {
+        refreshCloudinaryClock();
         const response = await new Promise<UploadApiResponse>(
           (resolve, reject) => {
             let settled = false;
@@ -134,6 +139,9 @@ export const cloudinaryTransport: UploadTransport = {
               else resolve(result);
             };
             const timer = setTimeout(() => {
+              logUploadError("image upload", new Error("timeout after 30s"), {
+                bytes: file.buffer.length,
+              });
               finish(uploadFailure("UPLOAD_TIMEOUT"));
               stream?.destroy();
             }, 30000);
@@ -149,13 +157,23 @@ export const cloudinaryTransport: UploadTransport = {
                   overwrite: false,
                   timeout: 30000,
                 },
-                (error, result) =>
+                (error, result) => {
+                  if (error)
+                    logUploadError("image upload", error, {
+                      bytes: file.buffer.length,
+                    });
                   finish(
                     error ? uploadFailure("UPLOAD_FAILED") : undefined,
                     result,
-                  ),
+                  );
+                },
               );
-              stream.on("error", () => finish(uploadFailure("UPLOAD_FAILED")));
+              stream.on("error", (error) => {
+                logUploadError("image upload", error, {
+                  bytes: file.buffer.length,
+                });
+                finish(uploadFailure("UPLOAD_FAILED"));
+              });
               stream.end(file.buffer);
             } catch {
               finish(uploadFailure("UPLOAD_FAILED"));
